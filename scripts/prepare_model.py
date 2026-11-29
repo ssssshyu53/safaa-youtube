@@ -39,9 +39,9 @@ ASSETS_DIR = REPO_ROOT / "app" / "src" / "main" / "assets"
 REPORT_PATH = REPO_ROOT / "model_report.md"
 
 MODEL_SOURCES = [
+    "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx",
     "https://huggingface.co/Derur/UVR-models/resolve/main/Kim_Vocal_2.onnx",
     "https://huggingface.co/seanghay/uvr_models/resolve/main/Kim_Vocal_2.onnx",
-    "https://huggingface.co/diarizeapp/uvr-kim-vocal-2/resolve/main/Kim_Vocal_2.onnx",
     "https://huggingface.co/Politrees/UVR_resources/resolve/main/MDXNet_models/Kim_Vocal_2.onnx",
 ]
 

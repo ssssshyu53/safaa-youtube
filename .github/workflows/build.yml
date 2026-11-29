@@ -16,6 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
+    env:
+      KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+      STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,11 +33,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: "scripts/requirements.txt"
 
       - name: Install Python ML & ONNX dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install onnx onnxruntime onnxconverter-common numpy scipy requests
+          pip install -r scripts/requirements.txt
 
       - name: Prepare, convert, and quality-gate Kim_Vocal_2.onnx
         run: |
@@ -44,28 +50,31 @@ jobs:
           cat model_report.md >> "$GITHUB_STEP_SUMMARY"
 
       # ====================================================================
-      # Stage 2: JDK 17, Android SDK & JUnit Verification Tests
+      # Stage 2: JDK 21, Android SDK, Gradle 9.3.1 & Unit Tests
       # ====================================================================
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
-          java-version: "17"
+          java-version: "21"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Set up Gradle with Caching
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle 9.3.1 with Caching
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Ensure Gradle wrapper is executable
+      - name: Ensure Debug & Release Keystores Exist
         run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
+          if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
           fi
-
-      - name: Generate CI Debug & Release Keystores if missing
-        run: |
           if [ ! -f "debug.keystore" ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -78,35 +87,23 @@ jobs:
           if [ ! -f "my-upload-key.jks" ]; then
             keytool -genkeypair -v \
               -keystore my-upload-key.jks \
-              -storepass "${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}" \
+              -storepass "$STORE_PASSWORD" \
               -alias upload \
-              -keypass "${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}" \
+              -keypass "$KEY_PASSWORD" \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Safaa Release,O=SafaaAudio,C=US"
           fi
 
-      - name: Run Unit Tests (STFT/iSTFT, Virtual WAV Seek, SponsorBlock)
+      - name: Run Unit Tests (STFT/iSTFT, Virtual WAV Seek, SponsorBlock, Hybrid Security)
         run: |
-          if [ -f "./gradlew" ]; then
-            ./gradlew :app:testDebugUnitTest --stacktrace
-          else
-            gradle :app:testDebugUnitTest --stacktrace
-          fi
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       # ====================================================================
       # Stage 3: Build Signed Debug & Release APKs (arm64-v8a & armeabi-v7a)
       # ====================================================================
       - name: Build Debug & Release APKs
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}
         run: |
-          if [ -f "./gradlew" ]; then
-            ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
-          else
-            gradle :app:assembleDebug :app:assembleRelease --stacktrace
-          fi
+          gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
           mkdir -p release-apks
           cp app/build/outputs/apk/release/app-release.apk release-apks/Safaa-VocalSeparator-v1.0.0-release.apk
           cp app/build/outputs/apk/debug/app-debug.apk release-apks/Safaa-VocalSeparator-v1.0.0-debug.apk
