@@ -196,7 +196,10 @@ def build_mdx_tensor(
 
 
 def inspect_onnx(model_path: Path) -> dict[str, Any]:
-    """Inspect real input/output names and dimensions using onnxruntime."""
+    """Validate ONNX graph integrity via onnx.checker and inspect real I/O tensor dimensions."""
+    print(f"[prepare_model] Validating ONNX graph with onnx.checker: {model_path.name}")
+    onnx.checker.check_model(str(model_path))
+
     sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
     inp = sess.get_inputs()[0]
     out = sess.get_outputs()[0]
@@ -205,8 +208,12 @@ def inspect_onnx(model_path: Path) -> dict[str, Any]:
     print(f"[prepare_model] Input: name={inp.name}, shape={in_shape}, type={inp.type}")
     print(f"[prepare_model] Output: name={out.name}, shape={out_shape}, type={out.type}")
 
+    dim_c = int(in_shape[1]) if len(in_shape) >= 4 and isinstance(in_shape[1], int) else 4
     dim_f = int(in_shape[2]) if len(in_shape) >= 4 and isinstance(in_shape[2], int) else 3072
     dim_t = int(in_shape[3]) if len(in_shape) >= 4 and isinstance(in_shape[3], int) else 256
+
+    if dim_c != 4:
+        raise RuntimeError(f"Expected 4-channel stereo complex STFT input (dim_c=4), got dim_c={dim_c}")
 
     # Derive n_fft consistent with Kim_Vocal_2 (n_fft=6144 has n_fft/2=3072 bins)
     n_fft = DEFAULT_N_FFT
@@ -218,6 +225,7 @@ def inspect_onnx(model_path: Path) -> dict[str, Any]:
         "output_name": out.name,
         "input_shape": [str(x) for x in in_shape],
         "output_shape": [str(x) for x in out_shape],
+        "dim_c": dim_c,
         "dim_f": dim_f,
         "dim_t": dim_t,
         "n_fft": n_fft,
@@ -271,6 +279,8 @@ def run_quality_gate(
         raise RuntimeError("FP32 reference model produced NaN or Inf values!")
 
     fp32_rms = float(np.sqrt(np.mean(out_fp32.astype(np.float64) ** 2)))
+    if fp32_rms <= 1e-6:
+        raise RuntimeError(f"FP32 reference model produced near-zero output (rms={fp32_rms})")
     print(f"[prepare_model] FP32 output OK | shape={out_fp32.shape}, rms={fp32_rms:.6f}")
 
     gate_result: dict[str, Any] = {
@@ -286,16 +296,20 @@ def run_quality_gate(
 
     if fp16_path is not None and fp16_path.exists():
         try:
-            print("[prepare_model] Running FP16 inference for Quality Gate...")
+            print("[prepare_model] Validating FP16 ONNX graph and running Quality Gate...")
+            onnx.checker.check_model(str(fp16_path))
             sess_fp16 = ort.InferenceSession(str(fp16_path), providers=["CPUExecutionProvider"])
             out_fp16 = sess_fp16.run([meta["output_name"]], {meta["input_name"]: input_tensor})[0]
 
             has_bad = bool(np.isnan(out_fp16).any() or np.isinf(out_fp16).any())
+            fp16_rms = float(np.sqrt(np.mean(out_fp16.astype(np.float64) ** 2))) if not has_bad else 0.0
             gate_result["has_nan_or_inf"] = has_bad
 
-            if has_bad:
-                print("[prepare_model] FP16 FAILED Quality Gate: NaN/Inf detected! Falling back to FP32.")
-                gate_result["status"] = "fp16_failed_nan_fallback_fp32"
+            if has_bad or fp16_rms <= 1e-6:
+                print(
+                    f"[prepare_model] FP16 FAILED Quality Gate (nan/inf={has_bad}, rms={fp16_rms:.6f})! Falling back to FP32."
+                )
+                gate_result["status"] = "fp16_failed_nan_or_zero_fallback_fp32"
                 return gate_result
 
             a = out_fp32.reshape(-1).astype(np.float64)
@@ -312,7 +326,7 @@ def run_quality_gate(
 
             print(
                 f"[prepare_model] Quality Gate Metrics: "
-                f"cosine_similarity={cos_sim:.6f}, max_abs_error={max_err:.6f}, mean_abs_error={mean_err:.6f}"
+                f"cosine_similarity={cos_sim:.6f}, max_abs_error={max_err:.6f}, mean_abs_error={mean_err:.6f}, fp16_rms={fp16_rms:.6f}"
             )
 
             if cos_sim >= MIN_COSINE_SIMILARITY and max_err <= MAX_ABS_ERROR_THRESHOLD:
@@ -436,6 +450,7 @@ def main() -> int:
             "sha256": final_sha,
             "input_name": meta["input_name"],
             "output_name": meta["output_name"],
+            "dim_c": meta["dim_c"],
             "dim_f": meta["dim_f"],
             "dim_t": meta["dim_t"],
             "n_fft": meta["n_fft"],

@@ -36,23 +36,43 @@ class HybridWebViewSecurityAndAdBlockTest {
       "https://googleads.g.doubleclick.net/pagead/id",
       "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
       "https://www.googleadservices.com/pagead/conversion/",
+      "https://adservice.google.com/adsid/integrator.js",
       "https://m.youtube.com/pagead/adview?ai=123",
       "https://m.youtube.com/api/stats/ads?cpn=abc",
       "https://www.youtube.com/ptracking?html5=1",
+      "https://m.youtube.com/youtubei/v1/player/ad_break",
+      "https://m.youtube.com/get_midroll_info?v=dQw4w9WgXcQ",
+      "https://www.youtube.com/pcs/activeview?xai=1",
     )
     for (url in adUrls) {
       assertTrue("Expected ad URL to be blocked: $url", WebViewAdBlocker.shouldBlockRequest(url))
     }
 
-    val contentUrls = listOf(
+    val safeAllowlistedUrls = listOf(
       "https://m.youtube.com/",
       "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://m.youtube.com/youtubei/v1/browse?prettyPrint=false",
+      "https://m.youtube.com/youtubei/v1/next?prettyPrint=false",
+      "https://m.youtube.com/youtubei/v1/search?prettyPrint=false",
+      "https://m.youtube.com/youtubei/v1/guide?prettyPrint=false",
       "https://accounts.google.com/v3/signin/identifier",
+      "https://www.gstatic.com/youtube/img/branding/favicon/favicon_144x144.png",
       "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
     )
-    for (url in contentUrls) {
-      assertFalse("Expected legitimate URL not to be blocked: $url", WebViewAdBlocker.shouldBlockRequest(url))
+    for (url in safeAllowlistedUrls) {
+      assertFalse("Expected safe allowlisted URL not to be blocked: $url", WebViewAdBlocker.shouldBlockRequest(url))
     }
+
+    assertTrue(
+      WebViewAdBlocker.isLikelyAdMediaPlaybackUrl(
+        "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=18&ctier=L&oad=5000"
+      )
+    )
+    assertFalse(
+      WebViewAdBlocker.isLikelyAdMediaPlaybackUrl(
+        "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4"
+      )
+    )
   }
 
   @Test
@@ -152,15 +172,28 @@ class HybridWebViewSecurityAndAdBlockTest {
 
   @Test
   fun playbackUrlSanitizer_stripsTransientRangeParamsAndCapturesVideoAudioPair() {
+    // Unsigned ump=1 / srfvp=1 appended client-side by WebView should be cleanly stripped while preserving pot=
+    val unsignedUmpVideo =
+      "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1999999999&itag=136&mime=video%2Fmp4&sparams=expire%2Citag%2Cmime&ump=1&srfvp=1&pot=abc123"
+    val strippedUmp = com.example.data.InnerTubeFallbackExtractor.stripVideoPlaybackRangeParams(unsignedUmpVideo)
+    assertTrue("Expected unsigned ump=1 URL to be stripped cleanly", strippedUmp != null)
+    assertFalse(strippedUmp!!.contains("ump=1"))
+    assertFalse(strippedUmp.contains("srfvp=1"))
+    assertTrue(strippedUmp.contains("pot=abc123"))
+
+    // Cryptographically signed ump inside sparams MUST still be rejected
+    val signedUmpVideo =
+      "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1999999999&itag=136&mime=video%2Fmp4&sparams=expire%2Citag%2Cump&ump=1"
+    assertTrue(com.example.data.InnerTubeFallbackExtractor.stripVideoPlaybackRangeParams(signedUmpVideo) == null)
+
     val rawVideo =
-      "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1999999999&itag=136&mime=video%2Fmp4&range=0-65535&rn=1&rbuf=0&ump=1&srfvp=1&pot=abc123"
+      "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1999999999&itag=136&mime=video%2Fmp4&sparams=expire%2Citag%2Cmime&range=0-65535&rn=1&rbuf=0&pot=abc123"
     val rawAudio =
       "https://rr2---sn-xyz.googlevideo.com/videoplayback?expire=1999999999&itag=140&mime=audio%2Fmp4&range=0-32767&rn=2&rbuf=0&pot=abc123"
 
     val cleanedVideo = com.example.data.InnerTubeFallbackExtractor.stripVideoPlaybackRangeParams(rawVideo)
     assertTrue(cleanedVideo != null)
     assertFalse(cleanedVideo!!.contains("range="))
-    assertFalse(cleanedVideo.contains("ump="))
     assertTrue(cleanedVideo.contains("pot=abc123"))
 
     val cache = com.example.data.WebViewStreamCaptureCache()
@@ -170,6 +203,155 @@ class HybridWebViewSecurityAndAdBlockTest {
     assertTrue(completed != null)
     assertTrue(completed!!.title == "Sample")
     assertTrue(completed.customUserAgent == "TestUA")
+    assertTrue(completed.originUrl == "https://m.youtube.com")
     assertTrue(completed.attachCookies)
+  }
+
+  @Test
+  fun innerTubeCandidates_returnsAdaptiveProgressiveAndHlsTiersInOrder() {
+    val multiTierJson = """
+      {
+        "playabilityStatus": { "status": "OK" },
+        "videoDetails": {
+          "videoId": "dQw4w9WgXcQ",
+          "title": "Multi Tier Test",
+          "author": "Channel",
+          "lengthSeconds": "180"
+        },
+        "streamingData": {
+          "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/source/youtube/file/index.m3u8",
+          "formats": [
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=18&mime=video%2Fmp4",
+              "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+              "height": 360,
+              "fps": 30,
+              "bitrate": 500000
+            }
+          ],
+          "adaptiveFormats": [
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4",
+              "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
+              "height": 720,
+              "fps": 30,
+              "bitrate": 1500000
+            },
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4",
+              "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+              "averageBitrate": 128000
+            }
+          ]
+        }
+      }
+    """.trimIndent()
+
+    val candidates = com.example.data.InnerTubeFallbackExtractor.parsePlayerResponseCandidates(
+      rawJson = multiTierJson,
+      expectedVideoId = "dQw4w9WgXcQ",
+    )
+    assertTrue("Expected 3 fallback tiers (Adaptive, Progressive, HLS)", candidates.size == 3)
+    assertTrue(candidates[0].selectedVideo.isVideoOnly && candidates[0].selectedVideo.resolutionHeight == 720)
+    assertTrue(!candidates[1].selectedVideo.isVideoOnly && candidates[1].selectedVideo.url.contains("itag=18"))
+    assertTrue(
+      com.example.data.InnerTubeFallbackExtractor.isHlsUrl(
+        candidates[2].selectedVideo.url,
+        candidates[2].selectedVideo.mimeType,
+      )
+    )
+  }
+
+  @Test
+  fun streamUrlUserAgentInference_matchesClientParameter() {
+    val androidUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=18&c=ANDROID&mime=video%2Fmp4"
+    val vrUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&c=ANDROID_VR&mime=video%2Fmp4"
+    val iosUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&c=IOS&mime=video%2Fmp4"
+    val mwebUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=18&c=MWEB&mime=video%2Fmp4"
+
+    assertTrue(
+      com.example.data.InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(androidUrl)
+        .contains("com.google.android.youtube")
+    )
+    assertTrue(
+      com.example.data.InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(vrUrl)
+        .contains("youtube.vr.oculus")
+    )
+    assertTrue(
+      com.example.data.InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(iosUrl)
+        .contains("com.google.ios.youtube")
+    )
+    assertFalse(com.example.data.InnerTubeFallbackExtractor.shouldSendOriginHeadersForStreamUrl(androidUrl))
+    assertFalse(com.example.data.InnerTubeFallbackExtractor.shouldSendOriginHeadersForStreamUrl(iosUrl))
+    assertTrue(com.example.data.InnerTubeFallbackExtractor.shouldSendOriginHeadersForStreamUrl(mwebUrl))
+  }
+
+  @Test
+  fun spectralVocalIsolator_suppressesStereoAndSubBassMusicWhilePreservingCenterVocals() {
+    val stft = com.example.audio.StftProcessor(nFft = 6144, hopLength = 1024)
+    val sampleRate = 44_100
+    val numFrames = 44_100 // 1 second
+
+    fun rms(stereo: FloatArray): Double {
+      var sum = 0.0
+      for (s in stereo) sum += s.toDouble() * s.toDouble()
+      return kotlin.math.sqrt(sum / stereo.size.coerceAtLeast(1))
+    }
+
+    // 1. Anti-phase wide stereo music (L = +sin, R = -sin) -> should be suppressed > 90%
+    val stereoMusic = FloatArray(numFrames * 2)
+    for (i in 0 until numFrames) {
+      val v = (0.5 * kotlin.math.sin(2.0 * Math.PI * 600.0 * i / sampleRate)).toFloat()
+      stereoMusic[i * 2] = v
+      stereoMusic[i * 2 + 1] = -v
+    }
+    val isolatedFromStereo = com.example.audio.SpectralVocalIsolator.isolateVocalsStereo(
+      interleavedStereo = stereoMusic,
+      stftProcessor = stft,
+      sampleRate = sampleRate,
+    )
+    assertTrue(
+      "Expected stereo music RMS to drop > 90%",
+      rms(isolatedFromStereo) < rms(stereoMusic) * 0.10,
+    )
+
+    // 2. Sub-bass 50Hz kick/bass (L = R) -> should be suppressed > 85%
+    val subBass = FloatArray(numFrames * 2)
+    for (i in 0 until numFrames) {
+      val v = (0.5 * kotlin.math.sin(2.0 * Math.PI * 50.0 * i / sampleRate)).toFloat()
+      subBass[i * 2] = v
+      subBass[i * 2 + 1] = v
+    }
+    val isolatedFromBass = com.example.audio.SpectralVocalIsolator.isolateVocalsStereo(
+      interleavedStereo = subBass,
+      stftProcessor = stft,
+      sampleRate = sampleRate,
+    )
+    assertTrue(
+      "Expected sub-bass RMS to drop > 85%",
+      rms(isolatedFromBass) < rms(subBass) * 0.15,
+    )
+
+    // 3. Modulated center speech-like vocal (440Hz + 880Hz AM @ 4Hz) -> retains strong vocal energy
+    val vocal = FloatArray(numFrames * 2)
+    for (i in 0 until numFrames) {
+      val env = 0.5 + 0.5 * kotlin.math.sin(2.0 * Math.PI * 4.0 * i / sampleRate)
+      val sig = env * (
+        0.35 * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) +
+          0.25 * kotlin.math.sin(2.0 * Math.PI * 880.0 * i / sampleRate)
+        )
+      vocal[i * 2] = sig.toFloat()
+      vocal[i * 2 + 1] = sig.toFloat()
+    }
+    val isolatedVocal = com.example.audio.SpectralVocalIsolator.isolateVocalsStereo(
+      interleavedStereo = vocal,
+      stftProcessor = stft,
+      sampleRate = sampleRate,
+    )
+    assertTrue(
+      "Expected center vocal RMS to be preserved (> 40%)",
+      rms(isolatedVocal) > rms(vocal) * 0.40,
+    )
+    assertTrue(isolatedVocal.all { it.isFinite() && it in -1.0f..1.0f })
   }
 }

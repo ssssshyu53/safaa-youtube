@@ -11,14 +11,17 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.example.audio.AudioChunkPipeline
@@ -27,6 +30,7 @@ import com.example.audio.SeparationTelemetry
 import com.example.audio.VirtualVocalWavDataSource
 import com.example.audio.WavHeaderBuilder
 import com.example.data.ExtractedStreamBundle
+import com.example.data.InnerTubeFallbackExtractor
 import com.example.data.OkHttpDownloader
 import com.example.data.SponsorSegment
 import com.example.data.VideoQualityOption
@@ -105,6 +109,9 @@ class PlaybackController(
   private var desiredAudioMode: AudioMode = AudioMode.ORIGINAL
   private var tracksAppliedForCurrentMedia = false
 
+  @Volatile
+  var onPlaybackSourceError: ((videoId: String, httpStatusCode: Int?, errorMessage: String) -> Unit)? = null
+
   private val playerListener = object : Player.Listener {
     override fun onIsPlayingChanged(isPlaying: Boolean) {
       _snapshot.update { it.copy(isPlaying = isPlaying) }
@@ -140,6 +147,28 @@ class PlaybackController(
       }
       _snapshot.update { it.copy(currentPositionMs = newPosition.positionMs) }
     }
+
+    override fun onPlayerError(error: PlaybackException) {
+      val videoId = _snapshot.value.currentBundle?.videoId ?: return
+      val httpCode = findHttpStatusCode(error)
+      val msg = error.localizedMessage ?: "Playback source error"
+      mainHandler.post {
+        onPlaybackSourceError?.invoke(videoId, httpCode, msg)
+      }
+    }
+  }
+
+  private fun findHttpStatusCode(throwable: Throwable?): Int? {
+    var cursor = throwable
+    var depth = 0
+    while (cursor != null && depth < 6) {
+      if (cursor is HttpDataSource.InvalidResponseCodeException) {
+        return cursor.responseCode
+      }
+      cursor = cursor.cause
+      depth++
+    }
+    return null
   }
 
   init {
@@ -186,11 +215,21 @@ class PlaybackController(
       null
     }
 
+    val defaultProps = mutableMapOf<String, String>()
+    if (bundle.sendOriginHeaders) {
+      val cleanOrigin = bundle.originUrl.trimEnd('/')
+      defaultProps["Origin"] = cleanOrigin
+      defaultProps["Referer"] = "$cleanOrigin/"
+    }
+    if (!effectiveCookie.isNullOrBlank() && OkHttpDownloader.isEligibleForYouTubeCookie(qualityOption.url)) {
+      defaultProps["Cookie"] = effectiveCookie
+    }
+
     val bundleDataSourceFactory = OkHttpDataSource.Factory(downloader.client)
       .setUserAgent(effectiveUserAgent)
       .apply {
-        if (!effectiveCookie.isNullOrBlank() && OkHttpDownloader.isEligibleForYouTubeCookie(qualityOption.url)) {
-          setDefaultRequestProperties(mapOf("Cookie" to effectiveCookie))
+        if (defaultProps.isNotEmpty()) {
+          setDefaultRequestProperties(defaultProps)
         }
       }
 
@@ -201,6 +240,8 @@ class PlaybackController(
       quality = separationQuality,
       customUserAgent = effectiveUserAgent,
       cookieHeader = effectiveCookie,
+      sendOriginHeaders = bundle.sendOriginHeaders,
+      originUrl = bundle.originUrl,
     )
 
     tracksAppliedForCurrentMedia = false
@@ -211,52 +252,65 @@ class PlaybackController(
       .setArtworkUri(bundle.thumbnailUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
       .build()
 
-    // Track 1: Silent Video-only stream (or progressive fallback if video-only unavailable)
-    val videoMediaItem = MediaItem.Builder()
-      .setUri(qualityOption.url)
-      .setMediaId("${bundle.videoId}_video")
-      .setMediaMetadata(metadata)
-      .build()
-    val videoSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
-      .createMediaSource(videoMediaItem)
+    val isHlsStream = InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)
 
-    // Track 2: Original Audio-only stream
-    val originalAudioItem = MediaItem.Builder()
-      .setUri(bundle.audioStreamUrl)
-      .setMediaId("${bundle.videoId}_original_audio")
-      .build()
-    val originalAudioSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
-      .createMediaSource(originalAudioItem)
-
-    // Track 3: Studio AI Vocals virtual seekable WAV track
-    val aiVocalItem = MediaItem.Builder()
-      .setUri(VirtualVocalWavDataSource.buildUri(bundle.videoId))
-      .setMimeType(MimeTypes.AUDIO_WAV)
-      .setMediaId("${bundle.videoId}_ai_vocals")
-      .build()
-    val aiVocalFactory = VirtualVocalWavDataSource.Factory(
-      pipeline = pipeline,
-      durationMs = bundle.durationMs,
-    )
-    val aiVocalSource = ProgressiveMediaSource.Factory(aiVocalFactory)
-      .createMediaSource(aiVocalItem)
-
-    val mergingSource = if (!qualityOption.isVideoOnly && qualityOption.url == bundle.audioStreamUrl) {
-      // Progressive stream already contains original audio; merge with virtual AI Vocals WAV track
-      MergingMediaSource(
-        /* adjustPeriodTimeOffsets = */ true,
-        /* clipDurations = */ true,
-        videoSource,
-        aiVocalSource,
-      )
+    val finalMediaSource = if (isHlsStream) {
+      val hlsMediaItem = MediaItem.Builder()
+        .setUri(qualityOption.url)
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setMediaId("${bundle.videoId}_hls")
+        .setMediaMetadata(metadata)
+        .build()
+      HlsMediaSource.Factory(bundleDataSourceFactory)
+        .setAllowChunklessPreparation(true)
+        .createMediaSource(hlsMediaItem)
     } else {
-      MergingMediaSource(
-        /* adjustPeriodTimeOffsets = */ true,
-        /* clipDurations = */ true,
-        videoSource,
-        originalAudioSource,
-        aiVocalSource,
+      // Track 1: Silent Video-only stream (or progressive fallback if video-only unavailable)
+      val videoMediaItem = MediaItem.Builder()
+        .setUri(qualityOption.url)
+        .setMediaId("${bundle.videoId}_video")
+        .setMediaMetadata(metadata)
+        .build()
+      val videoSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
+        .createMediaSource(videoMediaItem)
+
+      // Track 2: Original Audio-only stream
+      val originalAudioItem = MediaItem.Builder()
+        .setUri(bundle.audioStreamUrl)
+        .setMediaId("${bundle.videoId}_original_audio")
+        .build()
+      val originalAudioSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
+        .createMediaSource(originalAudioItem)
+
+      // Track 3: Studio AI Vocals virtual seekable WAV track
+      val aiVocalItem = MediaItem.Builder()
+        .setUri(VirtualVocalWavDataSource.buildUri(bundle.videoId))
+        .setMimeType(MimeTypes.AUDIO_WAV)
+        .setMediaId("${bundle.videoId}_ai_vocals")
+        .build()
+      val aiVocalFactory = VirtualVocalWavDataSource.Factory(
+        pipeline = pipeline,
+        durationMs = bundle.durationMs,
       )
+      val aiVocalSource = ProgressiveMediaSource.Factory(aiVocalFactory)
+        .createMediaSource(aiVocalItem)
+
+      if (!qualityOption.isVideoOnly && qualityOption.url == bundle.audioStreamUrl) {
+        MergingMediaSource(
+          /* adjustPeriodTimeOffsets = */ true,
+          /* clipDurations = */ true,
+          videoSource,
+          aiVocalSource,
+        )
+      } else {
+        MergingMediaSource(
+          /* adjustPeriodTimeOffsets = */ true,
+          /* clipDurations = */ true,
+          videoSource,
+          originalAudioSource,
+          aiVocalSource,
+        )
+      }
     }
 
     _snapshot.update {
@@ -270,7 +324,7 @@ class PlaybackController(
       )
     }
 
-    player.setMediaSource(mergingSource, startPositionMs)
+    player.setMediaSource(finalMediaSource, startPositionMs)
     player.prepare()
     player.playWhenReady = true
 

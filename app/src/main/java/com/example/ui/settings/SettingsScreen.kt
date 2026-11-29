@@ -328,7 +328,10 @@ fun SettingsScreen(
             accent = AcousticEmerald,
           ) {
             DiagnosticLine("النموذج", cfg.modelName)
-            DiagnosticLine("حالة التضمين", if (viewModel.isModelBundled) "مضمّن وجاهز للعمل محلياً" else "غير مضمّن (ينتظر GitHub Actions)")
+            DiagnosticLine(
+              "حالة المحرك",
+              if (viewModel.isModelBundled) "Kim_Vocal_2.onnx مضمّن وجاهز محلياً" else "العزل الطيفي الفوري نشط (STFT DSP) · جاهز لـ ONNX",
+            )
             DiagnosticLine("الدقة المختارة", cfg.precision)
             DiagnosticLine("أبعاد STFT", "n_fft=${cfg.nFft} · hop=${cfg.hopLength}")
             DiagnosticLine("أبعاد Tensor", "[1, 4, ${cfg.dimF}, ${cfg.dimT}]")

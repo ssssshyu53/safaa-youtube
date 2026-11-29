@@ -17,6 +17,9 @@ import com.example.player.AudioMode
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.web.WebViewUserAgentMode
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -44,6 +48,7 @@ enum class PlayerPresentation {
   DOCKED,
   MINI,
   FULLSCREEN,
+  WEB_FALLBACK,
 }
 
 sealed interface HybridStreamState {
@@ -75,13 +80,23 @@ class HybridViewModel(
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
+  private val _webVocalIsolationEnabled = MutableStateFlow(false)
+  val webVocalIsolationEnabled: StateFlow<Boolean> = _webVocalIsolationEnabled.asStateFlow()
+
   private val captureCache = WebViewStreamCaptureCache()
   private val metadataJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
   private var loadJob: Job? = null
   private var activeRequestedVideoId: String? = null
+  private val autoRecoveryAttemptedIds = mutableSetOf<String>()
+  private val verifyingCaptureIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
   init {
+    // Wire automatic self-healing recovery if ExoPlayer encounters a 403/410 stream error
+    playbackController.onPlaybackSourceError = { failedVideoId, httpStatusCode, _ ->
+      handlePlaybackSourceError(failedVideoId, httpStatusCode)
+    }
+
     // Keep account cookie safety flag in OkHttpDownloader strictly synced with Settings (default OFF)
     viewModelScope.launch {
       settingsRepository.settingsFlow.collect { appSettings ->
@@ -107,8 +122,38 @@ class HybridViewModel(
     }
   }
 
+  private fun handlePlaybackSourceError(failedVideoId: String, httpStatusCode: Int?) {
+    if (failedVideoId != activeRequestedVideoId) return
+    captureCache.invalidate(failedVideoId)
+    val shouldAutoRecover = (httpStatusCode == 403 || httpStatusCode == 410 || httpStatusCode == null) &&
+      autoRecoveryAttemptedIds.add(failedVideoId)
+
+    if (shouldAutoRecover) {
+      loadVideoByUrlOrId(failedVideoId, forceReload = true, skipNewPipe = true)
+    } else {
+      playbackController.stopAndClear()
+      val msg = if (httpStatusCode == 403) {
+        "يوتيوب قيّد البث المباشر (403) — تم التحويل تلقائياً للتشغيل بدون إعلانات بالأسفل"
+      } else {
+        "تعذّر البث المباشر — تم التحويل تلقائياً للتشغيل بدون إعلانات بالأسفل"
+      }
+      _streamState.value = HybridStreamState.Error(videoId = failedVideoId, message = msg)
+      _presentation.value = PlayerPresentation.WEB_FALLBACK
+      _browseMode.value = BrowseMode.HYBRID_YOUTUBE
+    }
+  }
+
+  override fun onCleared() {
+    playbackController.onPlaybackSourceError = null
+    super.onCleared()
+  }
+
   fun setBrowseMode(mode: BrowseMode) {
     _browseMode.value = mode
+  }
+
+  fun setWebVocalIsolationEnabled(enabled: Boolean) {
+    _webVocalIsolationEnabled.value = enabled
   }
 
   /**
@@ -152,6 +197,8 @@ class HybridViewModel(
       expectedVideoId = videoId,
       customUserAgent = userAgent,
       attachCookies = true,
+      sendOriginHeaders = true,
+      originUrl = "https://m.youtube.com",
     ) ?: return
 
     captureCache.putFullBundle(parsed)
@@ -161,7 +208,8 @@ class HybridViewModel(
   /**
    * Called on WebView background thread from `shouldInterceptRequest` when YouTube's web player
    * requests a deciphered `googlevideo.com/videoplayback` stream.
-   * Returns true once we already have playable streams so redundant WebView bytes are dropped.
+   * Returns true ONLY once Native ExoPlayer already owns playback so WebView fallback never stalls
+   * while a captured stream pair is still being verified.
    */
   fun onWebViewSniffedPlaybackUrl(
     videoId: String,
@@ -170,9 +218,6 @@ class HybridViewModel(
   ): Boolean {
     val currentState = _streamState.value
     if (currentState is HybridStreamState.Ready && currentState.bundle.videoId == videoId) {
-      return true
-    }
-    if (captureCache.hasCompleteCapture(videoId)) {
       return true
     }
 
@@ -185,7 +230,6 @@ class HybridViewModel(
       viewModelScope.launch {
         maybeRecoverActiveVideoWithCapturedBundle(completedBundle)
       }
-      return true
     }
     return false
   }
@@ -193,11 +237,57 @@ class HybridViewModel(
   private fun maybeRecoverActiveVideoWithCapturedBundle(bundle: ExtractedStreamBundle) {
     if (activeRequestedVideoId != bundle.videoId) return
     val state = _streamState.value
-    if (state is HybridStreamState.Error || state is HybridStreamState.Loading) {
-      loadJob?.cancel()
-      viewModelScope.launch {
-        val currentSettings = settingsRepository.settingsFlow.first()
-        startBundlePlayback(bundle, currentSettings, preserveAudioMode = false)
+    val canUpgrade = state is HybridStreamState.Error ||
+      state is HybridStreamState.Loading ||
+      _presentation.value == PlayerPresentation.WEB_FALLBACK
+    if (!canUpgrade) return
+    if (!verifyingCaptureIds.add(bundle.videoId)) return
+
+    viewModelScope.launch {
+      try {
+        val verified = withContext(Dispatchers.IO) {
+          val downloader = OkHttpDownloader.getInstance()
+          val ua = bundle.customUserAgent?.takeIf { it.isNotBlank() } ?: OkHttpDownloader.USER_AGENT
+          val webCookie = if (bundle.attachCookies) {
+            runCatching {
+              downloader.cookieProvider?.invoke(bundle.selectedVideo.url)?.takeIf { it.isNotBlank() }
+                ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
+            }.getOrNull()
+          } else {
+            null
+          }
+          val vOk = InnerTubeFallbackExtractor.verifyStreamPlayable(
+            streamUrl = bundle.selectedVideo.url,
+            userAgent = ua,
+            cookieHeader = webCookie,
+            sendOriginHeaders = bundle.sendOriginHeaders,
+            originUrl = bundle.originUrl,
+            client = downloader.client,
+          )
+          if (!vOk) return@withContext false
+          if (bundle.audioStreamUrl == bundle.selectedVideo.url) return@withContext true
+          InnerTubeFallbackExtractor.verifyStreamPlayable(
+            streamUrl = bundle.audioStreamUrl,
+            userAgent = ua,
+            cookieHeader = webCookie,
+            sendOriginHeaders = bundle.sendOriginHeaders,
+            originUrl = bundle.originUrl,
+            client = downloader.client,
+          )
+        }
+
+        if (verified && activeRequestedVideoId == bundle.videoId && _streamState.value !is HybridStreamState.Ready) {
+          loadJob?.cancel()
+          val currentSettings = settingsRepository.settingsFlow.first()
+          val shouldCarryOverVocalIsolation = _webVocalIsolationEnabled.value
+          _presentation.value = PlayerPresentation.DOCKED
+          startBundlePlayback(bundle, currentSettings, preserveAudioMode = false)
+          if (shouldCarryOverVocalIsolation) {
+            playbackController.setAudioMode(AudioMode.AI_VOCALS)
+          }
+        }
+      } finally {
+        verifyingCaptureIds.remove(bundle.videoId)
       }
     }
   }
@@ -224,6 +314,11 @@ class HybridViewModel(
    * (or hides it completely if an error was showing).
    */
   fun onWebViewNonWatchPage() {
+    if (_presentation.value == PlayerPresentation.WEB_FALLBACK) {
+      _streamState.value = HybridStreamState.Idle
+      _presentation.value = PlayerPresentation.HIDDEN
+      return
+    }
     if (_presentation.value == PlayerPresentation.DOCKED) {
       if (_streamState.value is HybridStreamState.Error) {
         _streamState.value = HybridStreamState.Idle
@@ -250,12 +345,27 @@ class HybridViewModel(
     val target = activeRequestedVideoId
       ?: playbackController.snapshot.value.currentBundle?.videoId
       ?: return
+    autoRecoveryAttemptedIds.remove(target)
+    captureCache.invalidate(target)
+    _presentation.value = PlayerPresentation.DOCKED
     loadVideoByUrlOrId(target, forceReload = true)
   }
 
-  private fun loadVideoByUrlOrId(urlOrId: String, forceReload: Boolean = false) {
+  fun dismissWebFallbackBanner() {
+    _streamState.value = HybridStreamState.Idle
+    _presentation.value = PlayerPresentation.HIDDEN
+  }
+
+  private fun loadVideoByUrlOrId(
+    urlOrId: String,
+    forceReload: Boolean = false,
+    skipNewPipe: Boolean = false,
+  ) {
     val videoId = NewPipeRepository.extractYouTubeVideoId(urlOrId) ?: urlOrId
     activeRequestedVideoId = videoId
+    if (!forceReload) {
+      autoRecoveryAttemptedIds.remove(videoId)
+    }
     loadJob?.cancel()
     loadJob = viewModelScope.launch {
       _streamState.value = HybridStreamState.Loading(videoId)
@@ -267,23 +377,28 @@ class HybridViewModel(
         newPipeRepository.extractStreamBundleResilient(
           urlOrId = videoId,
           capturedWebBundle = cachedWebBundle,
+          skipNewPipe = skipNewPipe,
         )
       }
 
-      val resolvedBundle = result.getOrNull() ?: captureCache.getFreshBundle(videoId)
+      val resolvedBundle = result.getOrNull() ?: if (forceReload) null else captureCache.getFreshBundle(videoId)
       if (resolvedBundle != null) {
+        _presentation.value = PlayerPresentation.DOCKED
         startBundlePlayback(
           bundle = resolvedBundle,
           currentSettings = currentSettings,
           preserveAudioMode = forceReload && playbackController.snapshot.value.audioMode == AudioMode.AI_VOCALS,
         )
       } else {
+        playbackController.stopAndClear()
         val err = result.exceptionOrNull()
         _streamState.value = HybridStreamState.Error(
           videoId = videoId,
           message = err?.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: "تعذّر تشغيل الفيديو حالياً. يرجى إعادة المحاولة.",
+            ?: "تم التحويل للتشغيل بدون إعلانات بالمتصفح",
         )
+        _presentation.value = PlayerPresentation.WEB_FALLBACK
+        _browseMode.value = BrowseMode.HYBRID_YOUTUBE
       }
     }
   }

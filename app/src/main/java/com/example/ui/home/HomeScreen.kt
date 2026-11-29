@@ -457,7 +457,7 @@ private fun StudioHeroHeader(
               text = if (isModelBundled) {
                 "Kim_Vocal_2 · $modelPrecision محلي"
               } else {
-                "MDX-Net جاهز للتهيئة"
+                "عزل فوري نشط · STFT DSP"
               },
               style = MaterialTheme.typography.labelSmall,
               color = AcousticEmerald,

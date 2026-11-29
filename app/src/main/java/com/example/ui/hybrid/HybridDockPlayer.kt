@@ -1,5 +1,6 @@
 package com.example.ui.hybrid
 
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -114,6 +117,8 @@ fun DockedExoPlayerSection(
   onToggleFullscreen: () -> Unit,
   onMinimize: () -> Unit,
   onRetry: () -> Unit,
+  onFallbackToWebPlayer: () -> Unit = {},
+  onSignInInWebView: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var showOverlayControls by remember { mutableStateOf(true) }
@@ -123,7 +128,7 @@ fun DockedExoPlayerSection(
       .fillMaxWidth()
       .background(ObsidianSurface),
   ) {
-    // 1. Native ExoPlayer Video Viewport (16:9 Docked or Fullscreen)
+    // 1. Native ExoPlayer Video Viewport (16:9 Docked or Fullscreen, TextureView-backed for Compose + WebView harmony)
     Box(
       modifier = if (isFullscreen) {
         Modifier
@@ -146,7 +151,7 @@ fun DockedExoPlayerSection(
     ) {
       AndroidView(
         factory = { ctx ->
-          PlayerView(ctx).apply {
+          (LayoutInflater.from(ctx).inflate(R.layout.safaa_texture_player_view, null) as PlayerView).apply {
             this.player = player
             useController = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -218,13 +223,42 @@ fun DockedExoPlayerSection(
               text = streamState.message,
               style = MaterialTheme.typography.bodySmall,
               color = Color.White,
-              maxLines = 3,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onRetry) {
-              Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmerald)
-              Spacer(Modifier.width(4.dp))
-              Text("إعادة المحاولة", color = AcousticEmerald)
+            Spacer(Modifier.height(6.dp))
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              TextButton(
+                onClick = onRetry,
+                modifier = Modifier.testTag("dock_error_retry_button"),
+              ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("إعادة المحاولة", color = AcousticEmerald, style = MaterialTheme.typography.labelMedium)
+              }
+
+              TextButton(
+                onClick = onFallbackToWebPlayer,
+                modifier = Modifier.testTag("dock_error_web_fallback_button"),
+              ) {
+                Icon(Icons.Filled.Language, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("تشغيل بالمتصفح", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
+              }
+
+              if (streamState.message.contains("التحقق") || streamState.message.contains("دخول")) {
+                TextButton(
+                  onClick = onSignInInWebView,
+                  modifier = Modifier.testTag("dock_error_sign_in_button"),
+                ) {
+                  Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = SponsorAmber, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("تسجيل الدخول", color = SponsorAmber, style = MaterialTheme.typography.labelMedium)
+                }
+              }
             }
           }
         }

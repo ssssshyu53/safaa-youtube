@@ -47,6 +47,12 @@ class SafaaPlaybackService : MediaSessionService() {
   }
 
   override fun onDestroy() {
+    val player = mediaSession?.player
+    if (player == null || !player.isPlaying) {
+      val container = SafaaContainer.get(applicationContext)
+      container.audioPipeline.pauseProcessing()
+      container.vocalSeparator.close()
+    }
     mediaSession?.run {
       release()
       mediaSession = null

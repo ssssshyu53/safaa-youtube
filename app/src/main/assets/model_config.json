@@ -4,6 +4,7 @@
   "precision": "FP16",
   "input_name": "input",
   "output_name": "output",
+  "dim_c": 4,
   "dim_f": 3072,
   "dim_t": 256,
   "n_fft": 6144,

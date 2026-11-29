@@ -21,6 +21,7 @@ data class ModelConfig(
   @SerialName("model_size_bytes") val modelSizeBytes: Long = 0L,
   @SerialName("input_name") val inputName: String = "input",
   @SerialName("output_name") val outputName: String = "output",
+  @SerialName("dim_c") val dimC: Int = 4,
   @SerialName("dim_f") val dimF: Int = 3072,
   @SerialName("dim_t") val dimT: Int = 256,
   @SerialName("n_fft") val nFft: Int = 6144,

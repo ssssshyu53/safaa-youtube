@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.coroutineContext
 
 enum class EnginePhase {
   IDLE,
@@ -83,6 +85,8 @@ class AudioChunkPipeline(
   @Volatile private var quality: SeparationQuality = SeparationQuality.HIGH_OVERLAP
   @Volatile private var streamUserAgent: String = USER_AGENT
   @Volatile private var streamCookieHeader: String? = null
+  @Volatile private var streamSendOriginHeaders: Boolean = false
+  @Volatile private var streamOriginUrl: String = "https://www.youtube.com"
 
   val config: ModelConfig
     get() = separator.config
@@ -96,9 +100,9 @@ class AudioChunkPipeline(
 
   private val _telemetry = MutableStateFlow(
     SeparationTelemetry(
-      phase = if (separator.isModelBundled) EnginePhase.PAUSED_ORIGINAL_AUDIO else EnginePhase.MODEL_MISSING,
+      phase = EnginePhase.PAUSED_ORIGINAL_AUDIO,
       delegateName = separator.activeExecutionProvider,
-      precision = config.precision,
+      precision = separator.activeModeLabel,
     )
   )
   val telemetry: StateFlow<SeparationTelemetry> = _telemetry.asStateFlow()
@@ -110,6 +114,8 @@ class AudioChunkPipeline(
     quality: SeparationQuality,
     customUserAgent: String? = null,
     cookieHeader: String? = null,
+    sendOriginHeaders: Boolean = false,
+    originUrl: String = "https://www.youtube.com",
   ) {
     cancelAllInFlight()
     overlapTailCache.clear()
@@ -119,19 +125,19 @@ class AudioChunkPipeline(
     this.quality = quality
     this.streamUserAgent = customUserAgent?.takeIf { it.isNotBlank() } ?: USER_AGENT
     this.streamCookieHeader = cookieHeader?.takeIf { it.isNotBlank() }
+    this.streamSendOriginHeaders = sendOriginHeaders
+    this.streamOriginUrl = originUrl.ifBlank { "https://www.youtube.com" }
     currentTargetChunk.set(0)
 
     _telemetry.value = SeparationTelemetry(
-      phase = if (!separator.isModelBundled) {
-        EnginePhase.MODEL_MISSING
-      } else if (isPausedForOriginalAudio.get()) {
+      phase = if (isPausedForOriginalAudio.get()) {
         EnginePhase.PAUSED_ORIGINAL_AUDIO
       } else {
         EnginePhase.IDLE
       },
       totalChunks = totalChunks,
       delegateName = separator.activeExecutionProvider,
-      precision = config.precision,
+      precision = separator.activeModeLabel,
     )
   }
 
@@ -148,7 +154,7 @@ class AudioChunkPipeline(
     cancelAllInFlight()
     _telemetry.update {
       it.copy(
-        phase = if (separator.isModelBundled) EnginePhase.PAUSED_ORIGINAL_AUDIO else EnginePhase.MODEL_MISSING,
+        phase = EnginePhase.PAUSED_ORIGINAL_AUDIO,
         bufferedAheadSeconds = 0f,
       )
     }
@@ -157,15 +163,6 @@ class AudioChunkPipeline(
   /** Called when user activates "AI Vocals (No Music)" — starts look-ahead pre-fetching immediately. */
   fun resumeProcessing(currentPositionMs: Long) {
     isPausedForOriginalAudio.set(false)
-    if (!separator.isModelBundled) {
-      _telemetry.update {
-        it.copy(
-          phase = EnginePhase.MODEL_MISSING,
-          errorMessage = "ملف النموذج kim_vocal_2.onnx غير مضمّن في هذه النسخة التجريبية — شغّل GitHub Actions لتجهيزه",
-        )
-      }
-      return
-    }
     val startChunk = WavHeaderBuilder.positionMsToChunkIndex(currentPositionMs, config.chunkSamples)
     onSeekToChunk(startChunk)
   }
@@ -187,7 +184,7 @@ class AudioChunkPipeline(
       }
     }
 
-    if (!isPausedForOriginalAudio.get() && separator.isModelBundled && audioStreamUrl.isNotBlank()) {
+    if (!isPausedForOriginalAudio.get() && audioStreamUrl.isNotBlank()) {
       scheduleLookAhead(safeChunk)
     }
   }
@@ -215,13 +212,7 @@ class AudioChunkPipeline(
       return cached
     }
 
-    // 2. If user switched away or model missing, return silence cleanly instead of crashing ExoPlayer
-    if (!separator.isModelBundled) {
-      _telemetry.update { it.copy(phase = EnginePhase.MODEL_MISSING) }
-      return ByteArray(expectedChunkByteSize(chunkIndex))
-    }
-
-    // 3. Cancel stale jobs if this request represents a seek jump
+    // 2. Cancel stale jobs if this request represents a seek jump
     val prevTarget = currentTargetChunk.get()
     if (chunkIndex < prevTarget || chunkIndex > prevTarget + LOOK_AHEAD_CHUNKS + 1) {
       onSeekToChunk(chunkIndex)
@@ -305,26 +296,34 @@ class AudioChunkPipeline(
     chunkIndex: Int,
     qual: SeparationQuality,
   ): ByteArray {
+    coroutineContext.ensureActive()
     val chunkSamples = config.chunkSamples
     val overlapSamples = qual.overlapSamples(config.sampleRate).coerceAtMost(chunkSamples / 4)
     val startSample = chunkIndex.toLong() * chunkSamples.toLong()
 
-    // Decode exact chunk + trailing overlap tail so the next chunk can crossfade smoothly
-    val decodeStartSample = (startSample - if (chunkIndex > 0) overlapSamples else 0).coerceAtLeast(0L)
-    val leadingPadSamples = (startSample - decodeStartSample).toInt()
-    val decodeTotalSamples = leadingPadSamples + chunkSamples + overlapSamples
-
+    // Decode exact chunk + trailing overlapSamples of real audio so shifted window covers
+    // [startSample + overlapSamples, startSample + chunkSamples + overlapSamples) with zero trailing silence.
+    val decodeTotalSamples = chunkSamples + overlapSamples
     val decodedStereoFloat = decodeAudioWindowTo44100Stereo(
       streamUrl = url,
-      startSample44100 = decodeStartSample,
+      startSample44100 = startSample,
       targetFrames = decodeTotalSamples,
     )
+
+    coroutineContext.ensureActive()
+    if (vid != videoId || isPausedForOriginalAudio.get()) {
+      throw CancellationException("Audio chunk $chunkIndex obsolete after seek or track switch")
+    }
 
     val startTimeMs = System.currentTimeMillis()
     val separatedCore: FloatArray
     val nextTail: FloatArray
 
     inferenceSemaphore.withPermit {
+      coroutineContext.ensureActive()
+      if (vid != videoId || isPausedForOriginalAudio.get()) {
+        throw CancellationException("Audio chunk $chunkIndex cancelled prior to ONNX inference")
+      }
       if (!separator.ensureInitialized()) {
         throw IllegalStateException("ONNX Runtime failed to initialize Kim_Vocal_2.onnx")
       }
@@ -333,38 +332,41 @@ class AudioChunkPipeline(
           phase = EnginePhase.PROCESSING,
           activeChunkIndex = chunkIndex,
           delegateName = separator.activeExecutionProvider,
-          precision = config.precision,
+          precision = separator.activeModeLabel,
         )
       }
 
-      // Main chunk slice (exact chunkSamples frames)
+      // Main chunk slice: exact [startSample, startSample + chunkSamples)
       val mainInput = FloatArray(chunkSamples * 2)
-      val mainSrcOffset = leadingPadSamples * 2
-      val mainCopyLen = minOf(mainInput.size, (decodedStereoFloat.size - mainSrcOffset).coerceAtLeast(0))
+      val mainCopyLen = minOf(mainInput.size, decodedStereoFloat.size)
       if (mainCopyLen > 0) {
-        decodedStereoFloat.copyInto(mainInput, 0, mainSrcOffset, mainSrcOffset + mainCopyLen)
+        decodedStereoFloat.copyInto(mainInput, 0, 0, mainCopyLen)
       }
       separatedCore = separator.separateStereoChunk(mainInput)
 
-      // Compute overlapping transition tail with shifted window so boundary artifacts are eliminated
-      if (overlapSamples > 0 && decodedStereoFloat.size >= (leadingPadSamples + chunkSamples) * 2) {
+      // Shifted boundary slice: full chunkSamples covering [startSample + overlapSamples, startSample + chunkSamples + overlapSamples)
+      // Its trailing overlapSamples [chunkSamples - overlapSamples .. chunkSamples) align sample-for-sample with chunk (k+1)'s head.
+      val hasNextChunk = chunkIndex + 1 < totalChunks
+      if (overlapSamples > 0 && hasNextChunk && decodedStereoFloat.size >= (chunkSamples + overlapSamples) * 2) {
+        coroutineContext.ensureActive()
         val shiftedInput = FloatArray(chunkSamples * 2)
-        val shiftedOffset = (leadingPadSamples + chunkSamples - overlapSamples).coerceAtLeast(0) * 2
-        val shiftedLen = minOf(shiftedInput.size, (decodedStereoFloat.size - shiftedOffset).coerceAtLeast(0))
-        if (shiftedLen > 0) {
-          decodedStereoFloat.copyInto(shiftedInput, 0, shiftedOffset, shiftedOffset + shiftedLen)
-        }
+        val shiftedOffset = overlapSamples * 2
+        decodedStereoFloat.copyInto(
+          destination = shiftedInput,
+          destinationOffset = 0,
+          startIndex = shiftedOffset,
+          endIndex = shiftedOffset + chunkSamples * 2,
+        )
         val shiftedSeparated = separator.separateStereoChunk(shiftedInput)
-        // Extract the trailing overlapSamples of the current chunk blended with shifted inference
         nextTail = FloatArray(overlapSamples * 2)
-        val tailStart = (overlapSamples * 2).coerceAtMost(shiftedSeparated.size - overlapSamples * 2).coerceAtLeast(0)
+        val tailStart = (chunkSamples - overlapSamples) * 2
         shiftedSeparated.copyInto(nextTail, 0, tailStart, tailStart + overlapSamples * 2)
       } else {
         nextTail = FloatArray(0)
       }
     }
 
-    // Apply Hann Window Crossfade with the previous chunk's overlap tail to prevent clicks/pops
+    // Apply Hann Window Crossfade with the previous chunk's sample-aligned overlap tail
     val prevTail = overlapTailCache.remove(chunkIndex - 1)
     if (prevTail != null && prevTail.size >= overlapSamples * 2 && overlapSamples > 0) {
       val currentHead = separatedCore.copyOfRange(0, overlapSamples * 2)
@@ -407,6 +409,11 @@ class AudioChunkPipeline(
     var codec: MediaCodec? = null
     try {
       val headers = mutableMapOf("User-Agent" to streamUserAgent)
+      if (streamSendOriginHeaders) {
+        val cleanOrigin = streamOriginUrl.trimEnd('/')
+        headers["Origin"] = cleanOrigin
+        headers["Referer"] = "$cleanOrigin/"
+      }
       val cookie = streamCookieHeader
       if (!cookie.isNullOrBlank() && com.example.data.OkHttpDownloader.isEligibleForYouTubeCookie(streamUrl)) {
         headers["Cookie"] = cookie

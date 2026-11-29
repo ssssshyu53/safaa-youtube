@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -23,6 +24,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +55,12 @@ class HybridWebViewController {
   var isOnGoogleAuthPage: Boolean by mutableStateOf(false)
     internal set
 
+  var isWebVocalIsolationEnabled: Boolean by mutableStateOf(false)
+    internal set
+
+  @Volatile
+  internal var webPlaybackFallbackVideoId: String? = null
+
   fun goBack(): Boolean {
     val wv = webView ?: return false
     if (wv.canGoBack()) {
@@ -67,25 +75,77 @@ class HybridWebViewController {
   }
 
   fun loadHome() {
+    webPlaybackFallbackVideoId = null
     webView?.loadUrl(YOUTUBE_MOBILE_HOME)
   }
 
   fun loadWatchPage(videoId: String) {
     if (!WebViewAdBlocker.isValidVideoId(videoId)) return
-    val target = "https://m.youtube.com/watch?v=$videoId"
-    if (currentUrl != target) {
-      webView?.loadUrl(target)
+    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
+    if (currentId != videoId) {
+      webView?.loadUrl("https://m.youtube.com/watch?v=$videoId")
     }
   }
 
   fun stopWebVideo(videoId: String) {
     if (!WebViewAdBlocker.isValidVideoId(videoId)) return
+    webPlaybackFallbackVideoId = null
     webView?.post {
       webView?.evaluateJavascript(
-        "window.__safaaStopWebVideo && window.__safaaStopWebVideo('$videoId');",
+        "window.__safaaFallbackVideoId = ''; window.__safaaStopWebVideo && window.__safaaStopWebVideo('$videoId');",
         null,
       )
     }
+  }
+
+  fun setWebVocalIsolationEnabled(enabled: Boolean) {
+    isWebVocalIsolationEnabled = enabled
+    webView?.post {
+      webView?.evaluateJavascript(
+        "window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($enabled);",
+        null,
+      )
+    }
+  }
+
+  fun enableWebFallbackForVideo(videoId: String) {
+    if (!WebViewAdBlocker.isValidVideoId(videoId)) return
+    webPlaybackFallbackVideoId = videoId
+    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
+    if (currentId != videoId) {
+      webView?.loadUrl("https://m.youtube.com/watch?v=$videoId")
+    }
+    val vocalFlag = isWebVocalIsolationEnabled
+    webView?.post {
+      webView?.evaluateJavascript(
+        "window.__safaaFallbackVideoId = '$videoId'; window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
+        null,
+      )
+    }
+  }
+
+  fun allowWebPlayback() {
+    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
+    if (currentId != null) {
+      enableWebFallbackForVideo(currentId)
+    } else {
+      val vocalFlag = isWebVocalIsolationEnabled
+      webView?.post {
+        webView?.evaluateJavascript(
+          "window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
+          null,
+        )
+      }
+    }
+  }
+
+  fun clearWebFallback() {
+    webPlaybackFallbackVideoId = null
+  }
+
+  fun loadGoogleSignIn() {
+    webPlaybackFallbackVideoId = null
+    webView?.loadUrl(GOOGLE_YOUTUBE_SIGN_IN_URL)
   }
 
   fun applyUserAgentAndReload(mode: WebViewUserAgentMode) {
@@ -99,6 +159,8 @@ class HybridWebViewController {
 
   companion object {
     const val YOUTUBE_MOBILE_HOME = "https://m.youtube.com"
+    const val GOOGLE_YOUTUBE_SIGN_IN_URL =
+      "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
   }
 }
 
@@ -157,6 +219,12 @@ private class YouTubeAndroidBridge(
       }
     }
   }
+
+  @JavascriptInterface
+  fun onVisitorData(visitorData: String?) {
+    if (visitorData.isNullOrBlank() || visitorData.length > 220) return
+    com.example.data.InnerTubeFallbackExtractor.updateVisitorData(visitorData)
+  }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -192,22 +260,44 @@ fun YouTubeHybridWebView(
     value = WebViewUserAgentMode.sanitizeWebViewMarkers(userAgentMode.userAgentString)
   }
 
+  var webViewGeneration by remember { mutableIntStateOf(0) }
+
   Box(modifier = modifier.fillMaxSize()) {
-    AndroidView(
-      modifier = Modifier
-        .fillMaxSize()
-        .testTag("youtube_hybrid_webview"),
-      factory = { context ->
-        WebView(context).apply {
-          setBackgroundColor(Color.parseColor("#0A0D12"))
+    key(webViewGeneration) {
+      AndroidView(
+        modifier = Modifier
+          .fillMaxSize()
+          .testTag("youtube_hybrid_webview"),
+        factory = { context ->
+          WebView(context).apply {
+            setBackgroundColor(Color.parseColor("#0A0D12"))
 
           val cookieManager = CookieManager.getInstance()
           cookieManager.setAcceptCookie(true)
           cookieManager.setAcceptThirdPartyCookies(this, true)
-          // Request native Dark Theme + Arabic UI on m.youtube.com without touching existing auth cookies
+          // Request native YouTube Dark Theme + Arabic UI AND bypass EU GDPR consent overlay safely
           val existingCookies = cookieManager.getCookie("https://m.youtube.com").orEmpty()
+          var cookiesModified = false
           if (!existingCookies.contains("PREF=")) {
             cookieManager.setCookie("https://m.youtube.com", "PREF=f6=400&hl=ar; Domain=.youtube.com; Path=/; Secure")
+            cookiesModified = true
+          }
+          if (!existingCookies.contains("SOCS=")) {
+            cookieManager.setCookie(
+              "https://m.youtube.com",
+              "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmFyIAEaBgiA_LyaBg; Domain=.youtube.com; Path=/; Secure",
+            )
+            cookieManager.setCookie(
+              "https://www.youtube.com",
+              "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmFyIAEaBgiA_LyaBg; Domain=.youtube.com; Path=/; Secure",
+            )
+            cookiesModified = true
+          }
+          if (!existingCookies.contains("CONSENT=")) {
+            cookieManager.setCookie("https://m.youtube.com", "CONSENT=YES+cb; Domain=.youtube.com; Path=/; Secure")
+            cookiesModified = true
+          }
+          if (cookiesModified) {
             cookieManager.flush()
           }
 
@@ -227,10 +317,7 @@ fun YouTubeHybridWebView(
             userAgentString = activeUaRef.value
           }
 
-          // Apply AndroidX WebKit dark mode & suppress X-Requested-With header when supported
-          if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
-          }
+          // Suppress X-Requested-With header when supported (do NOT apply ALGORITHMIC_DARKENING since YouTube uses native PREF dark mode)
           @Suppress("DEPRECATION")
           if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
@@ -261,7 +348,9 @@ fun YouTubeHybridWebView(
               request: WebResourceRequest?,
             ): WebResourceResponse? {
               val reqUrl = request?.url?.toString()
-              if (WebViewAdBlocker.shouldBlockRequest(reqUrl)) {
+              if (WebViewAdBlocker.shouldBlockRequest(reqUrl) ||
+                WebViewAdBlocker.isLikelyAdMediaPlaybackUrl(reqUrl)
+              ) {
                 return WebViewAdBlocker.emptyBlockedResponse()
               }
               if (!reqUrl.isNullOrBlank() && reqUrl.contains("googlevideo.com/videoplayback", ignoreCase = true)) {
@@ -315,7 +404,21 @@ fun YouTubeHybridWebView(
                 controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                 controller.canGoBack = view?.canGoBack() == true
                 if (WebViewAdBlocker.isYouTubeHost(url)) {
-                  view?.evaluateJavascript(WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                  val fallbackVid = controller.webPlaybackFallbackVideoId
+                  val loadedVid = com.example.data.NewPipeRepository.extractYouTubeVideoId(url)
+                  val prefixJs = if (fallbackVid != null && fallbackVid == loadedVid) {
+                    "window.__safaaFallbackVideoId = '$fallbackVid';"
+                  } else {
+                    ""
+                  }
+                  view?.evaluateJavascript(prefixJs + WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                  if (fallbackVid != null && fallbackVid == loadedVid) {
+                    val vocalFlag = controller.isWebVocalIsolationEnabled
+                    view?.evaluateJavascript(
+                      "window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
+                      null,
+                    )
+                  }
                 }
               }
             }
@@ -327,14 +430,43 @@ fun YouTubeHybridWebView(
                 controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                 controller.canGoBack = view?.canGoBack() == true
                 if (WebViewAdBlocker.isYouTubeHost(url)) {
-                  view?.evaluateJavascript(WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                  val fallbackVid = controller.webPlaybackFallbackVideoId
+                  val loadedVid = com.example.data.NewPipeRepository.extractYouTubeVideoId(url)
+                  val prefixJs = if (fallbackVid != null && fallbackVid == loadedVid) {
+                    "window.__safaaFallbackVideoId = '$fallbackVid';"
+                  } else {
+                    ""
+                  }
+                  view?.evaluateJavascript(prefixJs + WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                  if (fallbackVid != null && fallbackVid == loadedVid) {
+                    val vocalFlag = controller.isWebVocalIsolationEnabled
+                    view?.evaluateJavascript(
+                      "window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
+                      null,
+                    )
+                  }
                 }
               }
+            }
+
+            override fun onRenderProcessGone(
+              view: WebView?,
+              detail: RenderProcessGoneDetail?,
+            ): Boolean {
+              // Automatically recover from Chromium renderer crashes (prevents permanent black screen)
+              val lastUrl = controller.currentUrl.takeIf { it.isNotBlank() }
+                ?: HybridWebViewController.YOUTUBE_MOBILE_HOME
+              controller.currentUrl = lastUrl
+              controller.webView = null
+              webViewGeneration++
+              return true
             }
           }
 
           controller.webView = this
-          loadUrl(HybridWebViewController.YOUTUBE_MOBILE_HOME)
+          val initialUrl = controller.currentUrl.takeIf { it.isNotBlank() }
+            ?: HybridWebViewController.YOUTUBE_MOBILE_HOME
+          loadUrl(initialUrl)
         }
       },
       update = { wv ->
@@ -347,6 +479,7 @@ fun YouTubeHybridWebView(
         }
       },
     )
+    }
 
     if (controller.loadingProgress in 1..99) {
       LinearProgressIndicator(

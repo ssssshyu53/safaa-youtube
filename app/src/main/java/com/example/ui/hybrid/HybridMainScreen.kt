@@ -24,10 +24,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -42,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,7 +58,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -98,6 +103,7 @@ fun HybridMainScreen(
   val snapshot by hybridViewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val telemetry by hybridViewModel.separationTelemetry.collectAsStateWithLifecycle()
   val settings by hybridViewModel.settings.collectAsStateWithLifecycle()
+  val webVocalIsolationEnabled by hybridViewModel.webVocalIsolationEnabled.collectAsStateWithLifecycle()
 
   val webViewController = remember { HybridWebViewController() }
   val snackbarHostState = remember { SnackbarHostState() }
@@ -111,6 +117,7 @@ fun HybridMainScreen(
   val isFullscreen = presentation == PlayerPresentation.FULLSCREEN
   val isDocked = presentation == PlayerPresentation.DOCKED
   val isMini = presentation == PlayerPresentation.MINI
+  val isWebFallback = presentation == PlayerPresentation.WEB_FALLBACK
 
   // Request POST_NOTIFICATIONS runtime permission on Android 13+ when a video starts playing
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -141,10 +148,20 @@ fun HybridMainScreen(
     }
   }
 
-  // Immediately stop hidden WebView <video> once native ExoPlayer receives playable streams
-  LaunchedEffect(streamState) {
-    if (streamState is HybridStreamState.Ready) {
-      webViewController.stopWebVideo((streamState as HybridStreamState.Ready).bundle.videoId)
+  // Sync WebView playback ownership: kill WebView video when native ExoPlayer succeeds,
+  // or seamlessly reveal ad-free WebView playback if YouTube blocked native extraction (403 / LOGIN_REQUIRED).
+  LaunchedEffect(presentation, streamState) {
+    when {
+      streamState is HybridStreamState.Ready -> {
+        webViewController.stopWebVideo((streamState as HybridStreamState.Ready).bundle.videoId)
+      }
+      presentation == PlayerPresentation.WEB_FALLBACK && streamState is HybridStreamState.Error -> {
+        val fallbackVid = (streamState as HybridStreamState.Error).videoId
+        webViewController.enableWebFallbackForVideo(fallbackVid)
+      }
+      presentation == PlayerPresentation.DOCKED -> {
+        webViewController.clearWebFallback()
+      }
     }
   }
 
@@ -273,11 +290,42 @@ fun HybridMainScreen(
           onToggleFullscreen = { hybridViewModel.setFullscreen(!isFullscreen) },
           onMinimize = hybridViewModel::minimizeDockedPlayer,
           onRetry = hybridViewModel::retryCurrentVideo,
+          onFallbackToWebPlayer = {
+            hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
+            hybridViewModel.minimizeDockedPlayer()
+            webViewController.allowWebPlayback()
+          },
+          onSignInInWebView = {
+            hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
+            hybridViewModel.minimizeDockedPlayer()
+            webViewController.loadGoogleSignIn()
+          },
           modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
         )
         if (!isFullscreen) {
           HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
         }
+      }
+
+      // 2b. Compact Ad-Free Web Fallback Studio Bar with live Vocal Isolation ("بدون موسيقى") toggle
+      if (isWebFallback && !isFullscreen) {
+        WebFallbackStatusBanner(
+          isVocalIsolationEnabled = webVocalIsolationEnabled,
+          onToggleVocalIsolation = { enabled ->
+            hybridViewModel.setWebVocalIsolationEnabled(enabled)
+            webViewController.setWebVocalIsolationEnabled(enabled)
+          },
+          onRetryNative = {
+            webViewController.clearWebFallback()
+            hybridViewModel.retryCurrentVideo()
+          },
+          onSignIn = {
+            hybridViewModel.dismissWebFallbackBanner()
+            webViewController.loadGoogleSignIn()
+          },
+          onDismiss = hybridViewModel::dismissWebFallbackBanner,
+        )
+        HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
       }
 
       // 4. Main Content Viewport: Persistent YouTubeHybridWebView + Direct Search Tab
@@ -287,12 +335,11 @@ fun HybridMainScreen(
             .fillMaxWidth()
             .weight(1f),
         ) {
-          // Keep YouTubeHybridWebView alive in composition so switching tabs never loses login/scroll
+          // Keep YouTubeHybridWebView at full opacity (avoid alpha(0f) blanking hardware layers)
           Box(
             modifier = Modifier
               .fillMaxSize()
-              .alpha(if (browseMode == BrowseMode.HYBRID_YOUTUBE) 1f else 0f)
-              .zIndex(if (browseMode == BrowseMode.HYBRID_YOUTUBE) 1f else 0f),
+              .zIndex(if (browseMode == BrowseMode.HYBRID_YOUTUBE) 2f else 1f),
           ) {
             YouTubeHybridWebView(
               controller = webViewController,
@@ -311,7 +358,7 @@ fun HybridMainScreen(
               modifier = Modifier
                 .fillMaxSize()
                 .background(ObsidianBackground)
-                .zIndex(2f),
+                .zIndex(3f),
             ) {
               HomeScreen(
                 viewModel = homeViewModel,
@@ -480,6 +527,169 @@ private fun ModeTabChip(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
+    }
+  }
+}
+
+@Composable
+private fun WebFallbackStatusBanner(
+  isVocalIsolationEnabled: Boolean,
+  onToggleVocalIsolation: (Boolean) -> Unit,
+  onRetryNative: () -> Unit,
+  onSignIn: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  Surface(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("web_fallback_status_banner"),
+    color = ObsidianSurface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      // Prominent real-time Vocal Isolation ("بدون موسيقى") toggle working directly in WebView Fallback
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(12.dp))
+          .background(ObsidianSurfaceElevated)
+          .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Surface(
+          modifier = Modifier
+            .weight(1.3f)
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onToggleVocalIsolation(true) }
+            .testTag("web_fallback_vocal_isolation_on_button"),
+          shape = RoundedCornerShape(10.dp),
+          color = if (isVocalIsolationEnabled) AcousticEmerald else Color.Transparent,
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.GraphicEq,
+              contentDescription = null,
+              tint = if (isVocalIsolationEnabled) AcousticEmeraldDark else AcousticEmerald,
+              modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+              text = "بدون موسيقى (عزل فوري)",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = if (isVocalIsolationEnabled) AcousticEmeraldDark else MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Surface(
+          modifier = Modifier
+            .weight(0.85f)
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onToggleVocalIsolation(false) }
+            .testTag("web_fallback_original_audio_button"),
+          shape = RoundedCornerShape(10.dp),
+          color = if (!isVocalIsolationEnabled) ObsidianSurface else Color.Transparent,
+          border = if (!isVocalIsolationEnabled) BorderStroke(1.dp, ObsidianBorder) else null,
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.MusicNote,
+              contentDescription = null,
+              tint = if (!isVocalIsolationEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              text = stringResource(R.string.mode_original_audio),
+              style = MaterialTheme.typography.labelMedium,
+              color = if (!isVocalIsolationEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Icon(
+          imageVector = if (isVocalIsolationEnabled) Icons.Filled.GraphicEq else Icons.Filled.Language,
+          contentDescription = null,
+          tint = AcousticEmerald,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = if (isVocalIsolationEnabled) {
+            "عزل الموسيقى نشط (Web DSP) · بدون إعلانات"
+          } else {
+            "تشغيل بدون إعلانات (المتصفح)"
+          },
+          style = MaterialTheme.typography.labelSmall,
+          color = if (isVocalIsolationEnabled) AcousticEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(
+          onClick = onRetryNative,
+          modifier = Modifier.testTag("web_fallback_retry_native_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Refresh,
+            contentDescription = null,
+            tint = AcousticEmerald,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(Modifier.width(3.dp))
+          Text("مشغّل AI", color = AcousticEmerald, style = MaterialTheme.typography.labelSmall)
+        }
+        IconButton(
+          onClick = onSignIn,
+          modifier = Modifier
+            .size(34.dp)
+            .testTag("web_fallback_sign_in_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.AccountCircle,
+            contentDescription = "تسجيل الدخول",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier
+            .size(34.dp)
+            .testTag("web_fallback_dismiss_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Close,
+            contentDescription = stringResource(R.string.minimize_player_desc),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
     }
   }
 }

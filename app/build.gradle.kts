@@ -145,8 +145,9 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Media3 (ExoPlayer + UI + Background MediaSessionService + OkHttp DataSource)
+  // Media3 (ExoPlayer + HLS + UI + Background MediaSessionService + OkHttp DataSource)
   implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.datasource.okhttp)

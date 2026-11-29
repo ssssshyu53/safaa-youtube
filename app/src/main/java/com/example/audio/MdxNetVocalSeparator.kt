@@ -30,12 +30,15 @@ class MdxNetVocalSeparator(
   private var ortSession: OrtSession? = null
 
   @Volatile
-  var activeExecutionProvider: String = "غير مهيّأ"
+  var isModelBundled: Boolean = checkModelAssetExists()
     private set
 
   @Volatile
-  var isModelBundled: Boolean = checkModelAssetExists()
+  var activeExecutionProvider: String = if (isModelBundled) "جاهز (MDX-Net)" else "العزل الطيفي الفوري (STFT DSP)"
     private set
+
+  val activeModeLabel: String
+    get() = if (isModelBundled) config.precision else "STFT DSP"
 
   private fun checkModelAssetExists(): Boolean {
     return runCatching {
@@ -48,15 +51,15 @@ class MdxNetVocalSeparator(
   }
 
   /**
-   * Lazily initializes ONNX Runtime session using an extracted cache file to avoid copying large
-   * byte arrays onto the JVM heap.
+   * Lazily initializes ONNX Runtime session when `kim_vocal_2.onnx` is bundled; otherwise activates
+   * the built-in real-time JTransforms STFT Spectral Vocal Isolator immediately.
    */
   fun ensureInitialized(): Boolean {
     synchronized(lock) {
       if (ortSession != null) return true
       if (!isModelBundled) {
-        activeExecutionProvider = "النموذج غير مضمّن"
-        return false
+        activeExecutionProvider = "العزل الطيفي الفوري (STFT DSP)"
+        return true
       }
       val env = OrtEnvironment.getEnvironment()
       ortEnv = env
@@ -83,27 +86,27 @@ class MdxNetVocalSeparator(
     enableXnnpack: Boolean,
   ): OrtSession? {
     return try {
-      val opts = OrtSession.SessionOptions().apply {
+      OrtSession.SessionOptions().use { opts ->
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-        setIntraOpNumThreads(threads)
-        setInterOpNumThreads(1)
-        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        opts.setIntraOpNumThreads(threads)
+        opts.setInterOpNumThreads(1)
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         if (enableXnnpack) {
           runCatching {
-            addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+            opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
           }.onFailure {
             Log.w(TAG, "XNNPACK provider unavailable: ${it.message}")
           }
         }
         if (enableNnapi) {
           runCatching {
-            addNnapi()
+            opts.addNnapi()
           }.onFailure {
             Log.w(TAG, "NNAPI delegate unavailable, falling back: ${it.message}")
           }
         }
+        env.createSession(modelFile.absolutePath, opts)
       }
-      env.createSession(modelFile.absolutePath, opts)
     } catch (t: Throwable) {
       Log.w(
         TAG,
@@ -116,7 +119,12 @@ class MdxNetVocalSeparator(
   private fun extractModelToCacheIfNeeded(): File? {
     val targetDir = File(context.filesDir, "mdx_models").apply { mkdirs() }
     val targetFile = File(targetDir, "${config.modelName}_${config.precision}_${config.assetFile}")
-    if (targetFile.exists() && targetFile.length() > 1_000_000L) {
+    val sizeMatches = if (config.modelSizeBytes > 0L) {
+      targetFile.length() == config.modelSizeBytes
+    } else {
+      targetFile.length() > 1_000_000L
+    }
+    if (targetFile.exists() && sizeMatches) {
       return targetFile
     }
     return runCatching {
@@ -149,6 +157,20 @@ class MdxNetVocalSeparator(
     val inputFrames = interleavedStereo.size / 2
     require(inputFrames > 0) { "Input audio chunk is empty" }
 
+    // If Kim_Vocal_2.onnx is not bundled yet, run the real-time STFT Spectral Vocal Isolator
+    val activeSession = synchronized(lock) {
+      if (isModelBundled && ortSession == null) ensureInitialized()
+      ortSession
+    }
+    if (activeSession == null) {
+      activeExecutionProvider = "العزل الطيفي الفوري (STFT DSP)"
+      return SpectralVocalIsolator.isolateVocalsStereo(
+        stftProcessor = stftProcessor,
+        interleavedStereo = interleavedStereo,
+        sampleRate = config.sampleRate,
+      )
+    }
+
     // De-interleave and pad/crop to exact model chunkSamples
     val leftIn = FloatArray(chunkSamples)
     val rightIn = FloatArray(chunkSamples)
@@ -180,13 +202,10 @@ class MdxNetVocalSeparator(
       }
     }
 
-    val session = synchronized(lock) {
-      if (ortSession == null) ensureInitialized()
-      ortSession
-    } ?: throw IllegalStateException("ONNX Runtime session unavailable (kim_vocal_2.onnx missing)")
-
+    val session = activeSession
     val env = ortEnv ?: OrtEnvironment.getEnvironment()
-    val shape = longArrayOf(1L, 4L, dimF.toLong(), dimT.toLong())
+    val dimC = config.dimC.coerceAtLeast(4)
+    val shape = longArrayOf(1L, dimC.toLong(), dimF.toLong(), dimT.toLong())
 
     val outputData: FloatArray = synchronized(lock) {
       OnnxTensor.createTensor(env, FloatBuffer.wrap(inputTensorData), shape).use { tensor ->
@@ -200,6 +219,10 @@ class MdxNetVocalSeparator(
       }
     }
 
+    check(outputData.size >= 4 * planeSize) {
+      "Unexpected ONNX output tensor size ${outputData.size}, expected >= ${4 * planeSize}"
+    }
+
     // Unpack [1, 4, dim_f, dim_t] back to [dim_t][n_fft/2 + 1] with zero-padded upper frequency bins
     val totalBins = stftProcessor.numBins
     val outLeftReal = Array(dimT) { FloatArray(totalBins) }
@@ -210,10 +233,14 @@ class MdxNetVocalSeparator(
     for (f in 0 until availableBins) {
       val rowOffset = f * dimT
       for (t in 0 until dimT) {
-        outLeftReal[t][f] = outputData[rowOffset + t]
-        outLeftImag[t][f] = outputData[planeSize + rowOffset + t]
-        outRightReal[t][f] = outputData[2 * planeSize + rowOffset + t]
-        outRightImag[t][f] = outputData[3 * planeSize + rowOffset + t]
+        val lr = outputData[rowOffset + t]
+        val li = outputData[planeSize + rowOffset + t]
+        val rr = outputData[2 * planeSize + rowOffset + t]
+        val ri = outputData[3 * planeSize + rowOffset + t]
+        outLeftReal[t][f] = if (lr.isFinite()) lr else 0f
+        outLeftImag[t][f] = if (li.isFinite()) li else 0f
+        outRightReal[t][f] = if (rr.isFinite()) rr else 0f
+        outRightImag[t][f] = if (ri.isFinite()) ri else 0f
       }
     }
 
@@ -224,8 +251,10 @@ class MdxNetVocalSeparator(
     val gain = config.compensate
     val result = FloatArray(inputFrames * 2)
     for (i in 0 until copyFrames) {
-      result[i * 2] = (vocalsLeft[i] * gain).coerceIn(-1f, 1f)
-      result[i * 2 + 1] = (vocalsRight[i] * gain).coerceIn(-1f, 1f)
+      val lSample = vocalsLeft[i] * gain
+      val rSample = vocalsRight[i] * gain
+      result[i * 2] = if (lSample.isFinite()) lSample.coerceIn(-1f, 1f) else 0f
+      result[i * 2 + 1] = if (rSample.isFinite()) rSample.coerceIn(-1f, 1f) else 0f
     }
     return result
   }

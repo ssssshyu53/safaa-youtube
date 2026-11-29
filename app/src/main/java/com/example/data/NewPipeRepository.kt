@@ -44,6 +44,8 @@ data class ExtractedStreamBundle(
   val audioMimeType: String,
   val customUserAgent: String? = null,
   val attachCookies: Boolean = false,
+  val sendOriginHeaders: Boolean = false,
+  val originUrl: String = "https://www.youtube.com",
 )
 
 /**
@@ -89,31 +91,48 @@ class NewPipeRepository {
     ensureInitialized()
     val canonicalUrl = normalizeYouTubeUrl(urlOrId)
     val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
+    buildBundleFromStreamInfo(streamInfo, canonicalUrl, preferProgressive = false, attachCookies = false)
+  }
 
+  private fun buildBundleFromStreamInfo(
+    streamInfo: StreamInfo,
+    canonicalUrl: String,
+    preferProgressive: Boolean,
+    attachCookies: Boolean,
+  ): ExtractedStreamBundle {
     val durationMs = (streamInfo.duration * 1000L).coerceAtLeast(1000L)
     val videoId = streamInfo.id.ifBlank { extractYouTubeVideoId(canonicalUrl).orEmpty() }
     val thumbnailUrl = streamInfo.thumbnails.maxByOrNull { it.width }?.url
       ?: streamInfo.thumbnails.lastOrNull()?.url
       ?: ""
 
-    // Prefer silent video-only streams (H.264/MP4 preferred over VP9/AV1 for universal HW decoding)
     val videoOnlyOptions = mapVideoStreams(streamInfo.videoOnlyStreams, isVideoOnly = true)
     val progressiveFallback = mapVideoStreams(streamInfo.videoStreams, isVideoOnly = false)
-    val allVideoOptions = if (videoOnlyOptions.isNotEmpty()) videoOnlyOptions else progressiveFallback
+    val allVideoOptions = if (preferProgressive) {
+      if (progressiveFallback.isNotEmpty()) progressiveFallback else videoOnlyOptions
+    } else {
+      if (videoOnlyOptions.isNotEmpty()) videoOnlyOptions else progressiveFallback
+    }
 
     require(allVideoOptions.isNotEmpty()) {
       "تعذّر العثور على مسارات فيديو قابلة للتشغيل لهذا الرابط"
     }
 
-    // Pick best balanced default quality (720p preferred, else highest <= 1080p, else first)
     val defaultVideo = allVideoOptions.firstOrNull { it.resolutionHeight == 720 }
       ?: allVideoOptions.firstOrNull { it.resolutionHeight in 480..1080 }
       ?: allVideoOptions.first()
 
     val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
-      ?: throw IllegalStateException("تعذّر استخراج مسار الصوت الأصلي للفيديو")
+    val audioUrl = if (preferProgressive && !defaultVideo.isVideoOnly) {
+      defaultVideo.url
+    } else {
+      bestAudio?.content ?: defaultVideo.url
+    }
 
-    ExtractedStreamBundle(
+    val inferredUserAgent = InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(defaultVideo.url)
+    val inferredSendOrigin = InnerTubeFallbackExtractor.shouldSendOriginHeadersForStreamUrl(defaultVideo.url)
+
+    return ExtractedStreamBundle(
       videoId = videoId,
       canonicalUrl = canonicalUrl,
       title = streamInfo.name.orEmpty(),
@@ -122,34 +141,28 @@ class NewPipeRepository {
       durationMs = durationMs,
       videoOptions = allVideoOptions,
       selectedVideo = defaultVideo,
-      audioStreamUrl = bestAudio.content,
-      audioBitrateKbps = bestAudio.averageBitrate.coerceAtLeast(128),
-      audioMimeType = bestAudio.format?.mimeType ?: "audio/mp4",
+      audioStreamUrl = audioUrl,
+      audioBitrateKbps = (bestAudio?.averageBitrate ?: 128).coerceAtLeast(128),
+      audioMimeType = bestAudio?.format?.mimeType ?: "audio/mp4",
+      customUserAgent = inferredUserAgent,
+      attachCookies = attachCookies,
+      sendOriginHeaders = inferredSendOrigin,
     )
   }
 
   /**
    * Resilient multi-layer stream extraction that automatically recovers from YouTube's
-   * `LOGIN_REQUIRED` (bot-check on cloud/datacenter IPs) and `UNPLAYABLE` (Made-for-Kids /
-   * restricted) errors:
-   * 1. Uses a live WebView-captured stream bundle immediately if available.
-   * 2. Tries NewPipeExtractor.
-   * 3. Falls back to multi-client InnerTube (`IOS`, `ANDROID_VR`, `TV_EMBEDDED`, `MWEB_AUTH` with `SAPISIDHASH`).
-   * 4. Retries NewPipeExtractor once with the signed-in WebView session cookie + `SAPISIDHASH` if available.
+   * `LOGIN_REQUIRED` (bot-check on cloud/datacenter IPs), `UNPLAYABLE`, and HTTP `403` errors:
+   * 1. Live WebView-captured stream bundle (verified HTTP 200/206).
+   * 2. NewPipeExtractor (tries adaptive first, then muxed progressive MP4 if adaptive returns 403).
+   * 3. Multi-client InnerTube (`ANDROID_VR` -> `TVHTML5_AUTH` -> `TV_EMBEDDED` -> `IOS` incl. HLS -> `WEB_EMBEDDED` -> `MWEB_AUTH`).
+   * 4. Signed-in NewPipeExtractor retry with `SAPISIDHASH` cookies if user is logged in.
    */
   suspend fun extractStreamBundleResilient(
     urlOrId: String,
     capturedWebBundle: ExtractedStreamBundle? = null,
+    skipNewPipe: Boolean = false,
   ): ExtractedStreamBundle = withContext(Dispatchers.IO) {
-    if (capturedWebBundle != null) {
-      return@withContext capturedWebBundle
-    }
-
-    val videoId = extractYouTubeVideoId(urlOrId)
-    val primaryAttempt = runCatching { extractStreamBundle(urlOrId) }
-    primaryAttempt.getOrNull()?.let { return@withContext it }
-
-    val primaryError = primaryAttempt.exceptionOrNull()
     val downloader = OkHttpDownloader.getInstance()
     val webCookie = runCatching {
       downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
@@ -157,6 +170,68 @@ class NewPipeRepository {
         ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
     }.getOrNull()
 
+    fun isBundleVerifiedPlayable(bundle: ExtractedStreamBundle): Boolean {
+      val ua = bundle.customUserAgent?.takeIf { it.isNotBlank() } ?: OkHttpDownloader.USER_AGENT
+      val cookie = if (bundle.attachCookies) webCookie else null
+      val vOk = InnerTubeFallbackExtractor.verifyStreamPlayable(
+        streamUrl = bundle.selectedVideo.url,
+        userAgent = ua,
+        cookieHeader = cookie,
+        sendOriginHeaders = bundle.sendOriginHeaders,
+        originUrl = bundle.originUrl,
+        client = downloader.client,
+      )
+      if (!vOk) return false
+      if (bundle.audioStreamUrl == bundle.selectedVideo.url ||
+        InnerTubeFallbackExtractor.isHlsUrl(bundle.selectedVideo.url, bundle.selectedVideo.mimeType)
+      ) {
+        return true
+      }
+      return InnerTubeFallbackExtractor.verifyStreamPlayable(
+        streamUrl = bundle.audioStreamUrl,
+        userAgent = ua,
+        cookieHeader = cookie,
+        sendOriginHeaders = bundle.sendOriginHeaders,
+        originUrl = bundle.originUrl,
+        client = downloader.client,
+      )
+    }
+
+    // 1. Live WebView-captured bundle (verified playable)
+    if (capturedWebBundle != null && isBundleVerifiedPlayable(capturedWebBundle)) {
+      return@withContext capturedWebBundle
+    }
+
+    val videoId = extractYouTubeVideoId(urlOrId)
+    var primaryError: Throwable? = null
+
+    // 2. Standard NewPipeExtractor (tries adaptive, then progressive MP4 fallback on same StreamInfo)
+    if (!skipNewPipe) {
+      val infoAttempt = runCatching {
+        ensureInitialized()
+        val canonicalUrl = normalizeYouTubeUrl(urlOrId)
+        canonicalUrl to StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
+      }
+      val pair = infoAttempt.getOrNull()
+      if (pair != null) {
+        val (canonicalUrl, info) = pair
+        val adaptive = runCatching {
+          buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = false, attachCookies = false)
+        }.getOrNull()
+        if (adaptive != null && isBundleVerifiedPlayable(adaptive)) {
+          return@withContext adaptive
+        }
+        val progressive = runCatching {
+          buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = true, attachCookies = false)
+        }.getOrNull()
+        if (progressive != null && isBundleVerifiedPlayable(progressive)) {
+          return@withContext progressive
+        }
+      }
+      primaryError = infoAttempt.exceptionOrNull()
+    }
+
+    // 3. Multi-client InnerTube (ANDROID_VR -> ANDROID_VR_AUTH -> TV_EMBEDDED -> MWEB_AUTH -> IOS, each probed)
     if (videoId != null) {
       val innerTubeResult = InnerTubeFallbackExtractor.extractViaInnerTube(
         videoId = videoId,
@@ -168,45 +243,30 @@ class NewPipeRepository {
       }
     }
 
-    // If user is already signed in inside the WebView, retry NewPipe once with SAPISIDHASH-signed session
-    if (InnerTubeFallbackExtractor.hasSignedInSessionCookie(webCookie)) {
-      val authRetry = runCatching {
+    // 4. If user is already signed in inside the WebView, retry NewPipe once with SAPISIDHASH-signed session
+    if (!skipNewPipe && InnerTubeFallbackExtractor.hasSignedInSessionCookie(webCookie)) {
+      val authPair = runCatching {
         downloader.withTemporaryAccountAuth {
           ensureInitialized()
           val canonicalUrl = normalizeYouTubeUrl(urlOrId)
-          val streamInfo = StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
-          val durationMs = (streamInfo.duration * 1000L).coerceAtLeast(1000L)
-          val resolvedId = streamInfo.id.ifBlank { extractYouTubeVideoId(canonicalUrl).orEmpty() }
-          val thumbnailUrl = streamInfo.thumbnails.maxByOrNull { it.width }?.url
-            ?: streamInfo.thumbnails.lastOrNull()?.url
-            ?: ""
-          val videoOnlyOptions = mapVideoStreams(streamInfo.videoOnlyStreams, isVideoOnly = true)
-          val progressiveFallback = mapVideoStreams(streamInfo.videoStreams, isVideoOnly = false)
-          val allVideoOptions = if (videoOnlyOptions.isNotEmpty()) videoOnlyOptions else progressiveFallback
-          require(allVideoOptions.isNotEmpty())
-          val defaultVideo = allVideoOptions.firstOrNull { it.resolutionHeight == 720 }
-            ?: allVideoOptions.firstOrNull { it.resolutionHeight in 480..1080 }
-            ?: allVideoOptions.first()
-          val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
-            ?: throw IllegalStateException("تعذّر استخراج مسار الصوت الأصلي للفيديو")
-
-          ExtractedStreamBundle(
-            videoId = resolvedId,
-            canonicalUrl = canonicalUrl,
-            title = streamInfo.name.orEmpty(),
-            uploaderName = streamInfo.uploaderName.orEmpty(),
-            thumbnailUrl = thumbnailUrl,
-            durationMs = durationMs,
-            videoOptions = allVideoOptions,
-            selectedVideo = defaultVideo,
-            audioStreamUrl = bestAudio.content,
-            audioBitrateKbps = bestAudio.averageBitrate.coerceAtLeast(128),
-            audioMimeType = bestAudio.format?.mimeType ?: "audio/mp4",
-            attachCookies = true,
-          )
+          canonicalUrl to StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
+        }
+      }.getOrNull()
+      if (authPair != null) {
+        val (canonicalUrl, info) = authPair
+        val authAdaptive = runCatching {
+          buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = false, attachCookies = true)
+        }.getOrNull()
+        if (authAdaptive != null && isBundleVerifiedPlayable(authAdaptive)) {
+          return@withContext authAdaptive
+        }
+        val authProgressive = runCatching {
+          buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = true, attachCookies = true)
+        }.getOrNull()
+        if (authProgressive != null && isBundleVerifiedPlayable(authProgressive)) {
+          return@withContext authProgressive
         }
       }
-      authRetry.getOrNull()?.let { return@withContext it }
     }
 
     val rawMsg = primaryError?.localizedMessage.orEmpty()
@@ -217,7 +277,7 @@ class NewPipeRepository {
       rawMsg.contains("UNPLAYABLE", ignoreCase = true) ->
         "هذا الفيديو مقيد مؤقتاً من يوتيوب. جاري انتظار التقاط البث أو أعد المحاولة."
       else -> rawMsg.takeIf { it.isNotBlank() }
-        ?: "تعذّر تشغيل الفيديو حالياً. يرجى إعادة المحاولة."
+        ?: "تعذّر تشغيل الفيديو حالياً (رفض الخادم 403). يرجى إعادة المحاولة."
     }
     throw IllegalStateException(friendlyMessage, primaryError)
   }
