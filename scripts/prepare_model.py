@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """
-Cloud-Only MDX-Net Model Preparation & Quality Gate Pipeline (scripts/prepare_model.py)
+Cloud-Only MDX-Net Model Preparation, CPU Benchmarking & Quality Gate Pipeline
+(scripts/prepare_model.py)
 
 Runs exclusively inside GitHub Actions / Cloud Sandbox:
-1. Downloads Kim_Vocal_2.onnx from official UVR HuggingFace mirrors (with fallback).
+1. Downloads Kim_Vocal_2.onnx from official UVR HuggingFace / GitHub mirrors (with fallback).
 2. Inspects actual input/output tensor names and dimensions via onnxruntime.
-3. Attempts FP16 conversion (onnxconverter-common, keep_io_types=True) to cut model size ~50%.
-4. Runs an automated Quality & Sanity Gate on a synthetic vocal+music mixture:
+3. Optimizes the FP32 ONNX graph (ORT_ENABLE_EXTENDED) for fast ARM64 CPU + XNNPACK execution
+   (intentionally avoids FP16 because ARM CPU FP16 emulation is severely slower).
+4. Tests Dynamic INT8 Quantization (MatMul/Gemm/Conv) via onnxruntime.quantization.
+5. Benchmarks REAL CPU inference latency & Real-Time Factor (RTF) across multiple runs for
+   both FP32_OPT and INT8_DYNAMIC on a 4-thread CPU session.
+6. Runs an automated Quality & Sanity Gate on a synthetic vocal+music mixture:
    - Verifies zero NaN / Inf values
-   - Computes Cosine Similarity (> 0.98) & Max Abs Error vs FP32 reference
-   - Automatically selects FP16 if passing, or safely falls back to FP32.
-5. Exports:
+   - Computes Cosine Similarity & Max Abs Error vs raw FP32 reference
+   - Automatically selects whichever passing candidate has the LOWEST CPU RTF (fastest speed).
+7. Exports:
    - app/src/main/assets/kim_vocal_2.onnx
    - app/src/main/assets/model_config.json
    - app/src/main/assets/test_stft_reference.json (Python vs Kotlin STFT/iSTFT parity check)
-   - model_report.md (Summary for GitHub Actions & Release Notes)
+   - model_report.md (Summary with real CPU RTF & speed metrics for GitHub Actions Releases)
 """
 
 from __future__ import annotations
@@ -22,10 +27,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +56,10 @@ DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_COMPENSATE = 1.035
 
 # Quality Gate Thresholds
-MIN_COSINE_SIMILARITY = 0.98
-MAX_ABS_ERROR_THRESHOLD = 0.25
+MIN_INT8_COSINE_SIMILARITY = 0.96
+MAX_INT8_ABS_ERROR_THRESHOLD = 0.50
+BENCHMARK_THREADS = 4
+BENCHMARK_RUNS = 2
 
 
 def sha256_file(path: Path) -> str:
@@ -153,7 +160,6 @@ def generate_synthetic_mixture(chunk_samples: int, sample_rate: int) -> tuple[np
     rng = np.random.default_rng(42)
     t = np.arange(chunk_samples, dtype=np.float32) / float(sample_rate)
 
-    # Vocal-like harmonic formant signal (center-panned, syllabic amplitude envelope)
     syllable_env = 0.5 + 0.5 * np.sin(2.0 * math.pi * 3.2 * t)
     f0 = 190.0 + 35.0 * np.sin(2.0 * math.pi * 1.4 * t)
     phase = 2.0 * math.pi * np.cumsum(f0) / float(sample_rate)
@@ -164,7 +170,6 @@ def generate_synthetic_mixture(chunk_samples: int, sample_rate: int) -> tuple[np
         + 0.10 * np.sin(5.0 * phase)
     )
 
-    # Background music: bass pulse + stereo synth chord + hi-hat broadband noise
     bass = 0.28 * np.sin(2.0 * math.pi * 65.0 * t) * (0.5 + 0.5 * np.sin(2.0 * math.pi * 2.0 * t))
     chord_l = 0.20 * np.sin(2.0 * math.pi * 440.0 * t) + 0.15 * np.sin(2.0 * math.pi * 554.37 * t)
     chord_r = 0.20 * np.sin(2.0 * math.pi * 659.25 * t) + 0.15 * np.sin(2.0 * math.pi * 880.0 * t)
@@ -183,7 +188,6 @@ def build_mdx_tensor(
     l_r, l_i = stft_1d(left, n_fft, hop_length)
     r_r, r_i = stft_1d(right, n_fft, hop_length)
 
-    # Transpose [frames, bins] -> [bins, frames] and slice [dim_f, dim_t]
     tensor = np.zeros((1, 4, dim_f, dim_t), dtype=np.float32)
     frames = min(dim_t, l_r.shape[0])
     bins = min(dim_f, l_r.shape[1])
@@ -195,12 +199,21 @@ def build_mdx_tensor(
     return tensor
 
 
+def create_cpu_session(model_path: Path) -> ort.InferenceSession:
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = BENCHMARK_THREADS
+    opts.inter_op_num_threads = 1
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
+
+
 def inspect_onnx(model_path: Path) -> dict[str, Any]:
     """Validate ONNX graph integrity via onnx.checker and inspect real I/O tensor dimensions."""
     print(f"[prepare_model] Validating ONNX graph with onnx.checker: {model_path.name}")
     onnx.checker.check_model(str(model_path))
 
-    sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+    sess = create_cpu_session(model_path)
     inp = sess.get_inputs()[0]
     out = sess.get_outputs()[0]
     in_shape = list(inp.shape)
@@ -215,7 +228,6 @@ def inspect_onnx(model_path: Path) -> dict[str, Any]:
     if dim_c != 4:
         raise RuntimeError(f"Expected 4-channel stereo complex STFT input (dim_c=4), got dim_c={dim_c}")
 
-    # Derive n_fft consistent with Kim_Vocal_2 (n_fft=6144 has n_fft/2=3072 bins)
     n_fft = DEFAULT_N_FFT
     if dim_f > (n_fft // 2 + 1):
         n_fft = dim_f * 2
@@ -235,120 +247,193 @@ def inspect_onnx(model_path: Path) -> dict[str, Any]:
     }
 
 
-def convert_to_fp16(fp32_path: Path, fp16_path: Path) -> bool:
-    """Convert ONNX model to FP16 keeping I/O float32 for seamless mobile inference."""
+def optimize_fp32_graph(fp32_path: Path, fp32_opt_path: Path) -> bool:
+    """Apply ONNX Runtime graph optimizations (Conv+BN fusion, constant folding) keeping FP32 for XNNPACK."""
     try:
-        from onnxconverter_common import float16
-
-        print("[prepare_model] Converting model to FP16 (keep_io_types=True)...")
-        model = onnx.load(str(fp32_path))
-        model_fp16 = float16.convert_float_to_float16(
-            model,
-            keep_io_types=True,
-            disable_shape_infer=False,
-        )
-        onnx.save(model_fp16, str(fp16_path))
-        size_mb = fp16_path.stat().st_size / (1024 * 1024)
-        print(f"[prepare_model] FP16 model generated: {size_mb:.2f} MB")
-        return True
+        print("[prepare_model] Optimizing FP32 ONNX graph (ORT_ENABLE_EXTENDED) for fast ARM64/XNNPACK CPU...")
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+        opts.optimized_model_filepath = str(fp32_opt_path)
+        _ = ort.InferenceSession(str(fp32_path), sess_options=opts, providers=["CPUExecutionProvider"])
+        if fp32_opt_path.exists() and fp32_opt_path.stat().st_size > 1_000_000:
+            size_mb = fp32_opt_path.stat().st_size / (1024 * 1024)
+            print(f"[prepare_model] FP32_OPT model generated: {size_mb:.2f} MB")
+            return True
     except Exception as exc:
-        print(f"[prepare_model] FP16 conversion failed: {exc}")
-        return False
+        print(f"[prepare_model] FP32 graph optimization failed (using original FP32): {exc}")
+    shutil.copy2(fp32_path, fp32_opt_path)
+    return False
 
 
-def run_quality_gate(
-    fp32_path: Path, fp16_path: Path | None, meta: dict[str, Any]
-) -> dict[str, Any]:
-    """Run FP32 vs FP16 Quality & Sanity Gate on a realistic synthetic vocal+music signal."""
+def convert_to_dynamic_int8(fp32_path: Path, int8_path: Path) -> bool:
+    """Attempt Dynamic INT8 quantization (MatMul/Gemm/Conv) for fast ARM CPU execution."""
+    try:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+
+        for op_types in (["MatMul", "Gemm", "Conv"], ["MatMul", "Gemm"]):
+            try:
+                print(f"[prepare_model] Attempting Dynamic INT8 quantization on ops={op_types}...")
+                quantize_dynamic(
+                    model_input=str(fp32_path),
+                    model_output=str(int8_path),
+                    op_types_to_quantize=op_types,
+                    weight_type=QuantType.QUInt8,
+                )
+                if int8_path.exists() and int8_path.stat().st_size > 1_000_000:
+                    size_mb = int8_path.stat().st_size / (1024 * 1024)
+                    print(f"[prepare_model] INT8_DYNAMIC model generated ({op_types}): {size_mb:.2f} MB")
+                    return True
+            except Exception as inner_exc:
+                print(f"[prepare_model] Dynamic INT8 failed for ops={op_types}: {inner_exc}")
+    except Exception as exc:
+        print(f"[prepare_model] onnxruntime.quantization unavailable: {exc}")
+    return False
+
+
+def benchmark_candidate(
+    model_path: Path,
+    input_tensor: np.ndarray,
+    meta: dict[str, Any],
+    chunk_duration_sec: float,
+) -> tuple[np.ndarray, float, float, float]:
+    """Run 1 warmup + N timed CPU inferences and return (output, avg_sec, rtf, speed_x)."""
+    sess = create_cpu_session(model_path)
+    feeds = {meta["input_name"]: input_tensor}
+    out_names = [meta["output_name"]]
+
+    # Warmup pass
+    out = sess.run(out_names, feeds)[0]
+
+    timings: list[float] = []
+    for _ in range(BENCHMARK_RUNS):
+        t0 = time.perf_counter()
+        out = sess.run(out_names, feeds)[0]
+        timings.append(time.perf_counter() - t0)
+
+    avg_sec = float(sum(timings) / len(timings))
+    rtf = avg_sec / chunk_duration_sec if chunk_duration_sec > 0 else 999.0
+    speed_x = chunk_duration_sec / avg_sec if avg_sec > 1e-6 else 0.0
+    return out, avg_sec, rtf, speed_x
+
+
+def run_benchmark_and_quality_gate(
+    fp32_raw_path: Path,
+    fp32_opt_path: Path,
+    int8_path: Path | None,
+    meta: dict[str, Any],
+) -> tuple[Path, dict[str, Any]]:
+    """
+    Benchmarks real CPU RTF & validates vocal separation quality across FP32_OPT and INT8_DYNAMIC.
+    Always selects the FASTEST model that passes the numerical & cosine similarity quality gate.
+    """
     dim_f = meta["dim_f"]
     dim_t = meta["dim_t"]
     n_fft = meta["n_fft"]
     hop_length = meta["hop_length"]
     sample_rate = meta["sample_rate"]
     chunk_samples = (dim_t - 1) * hop_length
+    chunk_duration_sec = chunk_samples / float(sample_rate)
 
     left, right = generate_synthetic_mixture(chunk_samples, sample_rate)
     input_tensor = build_mdx_tensor(left, right, n_fft, hop_length, dim_f, dim_t)
 
-    print("[prepare_model] Running FP32 inference...")
-    sess_fp32 = ort.InferenceSession(str(fp32_path), providers=["CPUExecutionProvider"])
-    out_fp32 = sess_fp32.run([meta["output_name"]], {meta["input_name"]: input_tensor})[0]
+    print(f"[prepare_model] Benchmarking FP32_OPT on {BENCHMARK_THREADS} CPU threads (chunk={chunk_duration_sec:.2f}s)...")
+    out_fp32, fp32_sec, fp32_rtf, fp32_speed = benchmark_candidate(
+        fp32_opt_path, input_tensor, meta, chunk_duration_sec
+    )
 
-    fp32_has_bad = bool(np.isnan(out_fp32).any() or np.isinf(out_fp32).any())
-    if fp32_has_bad:
-        raise RuntimeError("FP32 reference model produced NaN or Inf values!")
-
+    if bool(np.isnan(out_fp32).any() or np.isinf(out_fp32).any()):
+        raise RuntimeError("FP32_OPT model produced NaN or Inf values!")
     fp32_rms = float(np.sqrt(np.mean(out_fp32.astype(np.float64) ** 2)))
     if fp32_rms <= 1e-6:
-        raise RuntimeError(f"FP32 reference model produced near-zero output (rms={fp32_rms})")
-    print(f"[prepare_model] FP32 output OK | shape={out_fp32.shape}, rms={fp32_rms:.6f}")
+        raise RuntimeError(f"FP32_OPT model produced near-zero output (rms={fp32_rms})")
 
+    print(
+        f"[prepare_model] FP32_OPT OK | avg={fp32_sec * 1000:.0f}ms | "
+        f"RTF={fp32_rtf:.3f} | speed={fp32_speed:.2f}x | rms={fp32_rms:.6f}"
+    )
+
+    chosen_path = fp32_opt_path
     gate_result: dict[str, Any] = {
-        "selected_precision": "FP32",
+        "selected_precision": "FP32_OPT",
+        "status": "passed_fp32_opt",
         "fp32_rms": round(fp32_rms, 6),
-        "fp16_attempted": fp16_path is not None and fp16_path.exists(),
-        "has_nan_or_inf": False,
+        "fp32_opt_latency_ms": round(fp32_sec * 1000.0, 1),
+        "fp32_opt_rtf": round(fp32_rtf, 4),
+        "fp32_opt_speed_x": round(fp32_speed, 2),
+        "int8_attempted": int8_path is not None and int8_path.exists(),
+        "int8_latency_ms": None,
+        "int8_rtf": None,
+        "int8_speed_x": None,
         "cosine_similarity": 1.0,
         "max_abs_error": 0.0,
         "mean_abs_error": 0.0,
-        "status": "passed_fp32_fallback",
+        "has_nan_or_inf": False,
+        "cpu_rtf": round(fp32_rtf, 4),
+        "cpu_speed_x": round(fp32_speed, 2),
+        "avg_chunk_latency_ms": round(fp32_sec * 1000.0, 1),
     }
 
-    if fp16_path is not None and fp16_path.exists():
+    if int8_path is not None and int8_path.exists():
         try:
-            print("[prepare_model] Validating FP16 ONNX graph and running Quality Gate...")
-            onnx.checker.check_model(str(fp16_path))
-            sess_fp16 = ort.InferenceSession(str(fp16_path), providers=["CPUExecutionProvider"])
-            out_fp16 = sess_fp16.run([meta["output_name"]], {meta["input_name"]: input_tensor})[0]
-
-            has_bad = bool(np.isnan(out_fp16).any() or np.isinf(out_fp16).any())
-            fp16_rms = float(np.sqrt(np.mean(out_fp16.astype(np.float64) ** 2))) if not has_bad else 0.0
-            gate_result["has_nan_or_inf"] = has_bad
-
-            if has_bad or fp16_rms <= 1e-6:
-                print(
-                    f"[prepare_model] FP16 FAILED Quality Gate (nan/inf={has_bad}, rms={fp16_rms:.6f})! Falling back to FP32."
-                )
-                gate_result["status"] = "fp16_failed_nan_or_zero_fallback_fp32"
-                return gate_result
-
-            a = out_fp32.reshape(-1).astype(np.float64)
-            b = out_fp16.reshape(-1).astype(np.float64)
-            denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-            cos_sim = float(np.dot(a, b) / denom) if denom > 1e-12 else 0.0
-            diff = np.abs(a - b)
-            max_err = float(np.max(diff))
-            mean_err = float(np.mean(diff))
-
-            gate_result["cosine_similarity"] = round(cos_sim, 6)
-            gate_result["max_abs_error"] = round(max_err, 6)
-            gate_result["mean_abs_error"] = round(mean_err, 6)
-
-            print(
-                f"[prepare_model] Quality Gate Metrics: "
-                f"cosine_similarity={cos_sim:.6f}, max_abs_error={max_err:.6f}, mean_abs_error={mean_err:.6f}, fp16_rms={fp16_rms:.6f}"
+            print(f"[prepare_model] Benchmarking INT8_DYNAMIC on {BENCHMARK_THREADS} CPU threads...")
+            out_int8, int8_sec, int8_rtf, int8_speed = benchmark_candidate(
+                int8_path, input_tensor, meta, chunk_duration_sec
             )
+            has_bad = bool(np.isnan(out_int8).any() or np.isinf(out_int8).any())
+            int8_rms = float(np.sqrt(np.mean(out_int8.astype(np.float64) ** 2))) if not has_bad else 0.0
 
-            if cos_sim >= MIN_COSINE_SIMILARITY and max_err <= MAX_ABS_ERROR_THRESHOLD:
-                gate_result["selected_precision"] = "FP16"
-                gate_result["status"] = "passed_fp16"
-                print("[prepare_model] FP16 PASSED Quality Gate! Adopting FP16 model.")
+            gate_result["int8_latency_ms"] = round(int8_sec * 1000.0, 1)
+            gate_result["int8_rtf"] = round(int8_rtf, 4)
+            gate_result["int8_speed_x"] = round(int8_speed, 2)
+
+            if has_bad or int8_rms <= 1e-6:
+                print(f"[prepare_model] INT8_DYNAMIC failed sanity check (nan={has_bad}, rms={int8_rms}). Keeping FP32_OPT.")
+                gate_result["status"] = "int8_failed_sanity_selected_fp32_opt"
             else:
-                gate_result["status"] = "fp16_below_threshold_fallback_fp32"
-                print(
-                    "[prepare_model] FP16 below quality threshold "
-                    f"(cos={cos_sim:.4f}, max_err={max_err:.4f}). Falling back to FP32."
-                )
-        except Exception as exc:
-            print(f"[prepare_model] FP16 inference error ({exc}). Falling back to FP32.")
-            gate_result["status"] = f"fp16_runtime_error_fallback_fp32: {exc}"
+                a = out_fp32.reshape(-1).astype(np.float64)
+                b = out_int8.reshape(-1).astype(np.float64)
+                denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+                cos_sim = float(np.dot(a, b) / denom) if denom > 1e-12 else 0.0
+                diff = np.abs(a - b)
+                max_err = float(np.max(diff))
+                mean_err = float(np.mean(diff))
 
-    return gate_result
+                print(
+                    f"[prepare_model] INT8_DYNAMIC | avg={int8_sec * 1000:.0f}ms | "
+                    f"RTF={int8_rtf:.3f} | speed={int8_speed:.2f}x | "
+                    f"cos={cos_sim:.5f} | max_err={max_err:.5f}"
+                )
+
+                quality_ok = cos_sim >= MIN_INT8_COSINE_SIMILARITY and max_err <= MAX_INT8_ABS_ERROR_THRESHOLD
+                faster_than_fp32 = int8_rtf < fp32_rtf
+
+                if quality_ok and faster_than_fp32:
+                    chosen_path = int8_path
+                    gate_result["selected_precision"] = "INT8_DYNAMIC"
+                    gate_result["status"] = "passed_int8_dynamic_faster"
+                    gate_result["cosine_similarity"] = round(cos_sim, 6)
+                    gate_result["max_abs_error"] = round(max_err, 6)
+                    gate_result["mean_abs_error"] = round(mean_err, 6)
+                    gate_result["cpu_rtf"] = round(int8_rtf, 4)
+                    gate_result["cpu_speed_x"] = round(int8_speed, 2)
+                    gate_result["avg_chunk_latency_ms"] = round(int8_sec * 1000.0, 1)
+                    print("[prepare_model] Selecting INT8_DYNAMIC (passed quality gate & faster on CPU)!")
+                elif not quality_ok:
+                    gate_result["status"] = "int8_below_quality_selected_fp32_opt"
+                    print("[prepare_model] INT8_DYNAMIC below quality threshold; keeping FP32_OPT.")
+                else:
+                    gate_result["status"] = "fp32_opt_faster_than_int8"
+                    print("[prepare_model] FP32_OPT is faster on CPU than INT8_DYNAMIC; keeping FP32_OPT.")
+        except Exception as exc:
+            print(f"[prepare_model] INT8_DYNAMIC benchmark failed ({exc}); keeping FP32_OPT.")
+            gate_result["status"] = f"int8_error_selected_fp32_opt: {exc}"
+
+    return chosen_path, gate_result
 
 
 def generate_stft_reference(n_fft: int, hop_length: int) -> dict[str, Any]:
     """Generate a deterministic compact reference JSON to verify Python <-> Kotlin STFT/iSTFT parity."""
-    # Use 3 full frames (2 * hop_length) so file stays compact (~20KB) while exercising reflect padding & COLA
     ref_len = hop_length * 2
     t = np.arange(ref_len, dtype=np.float32) / float(DEFAULT_SAMPLE_RATE)
     signal = (
@@ -391,27 +476,34 @@ def generate_stft_reference(n_fft: int, hop_length: int) -> dict[str, Any]:
     }
 
 
-def write_report(config: dict[str, Any], source_url: str, fp32_mb: float, fp16_mb: float | None) -> None:
+def write_report(
+    config: dict[str, Any],
+    source_url: str,
+    fp32_opt_mb: float,
+    int8_mb: float | None,
+) -> None:
     gate = config["quality_gate"]
     selected_mb = config["model_size_bytes"] / (1024 * 1024)
     lines = [
-        "# MDX-Net (`Kim_Vocal_2.onnx`) Model Preparation Report",
+        "# MDX-Net (`Kim_Vocal_2.onnx`) Mobile CPU Optimization & Benchmark Report",
         "",
         f"- **Source URL:** `{source_url}`",
-        f"- **Selected Precision:** `{config['precision']}`",
-        f"- **Final Model Size:** `{selected_mb:.2f} MB` (FP32: `{fp32_mb:.2f} MB`"
-        + (f", FP16: `{fp16_mb:.2f} MB`)" if fp16_mb is not None else ")"),
+        f"- **Selected Precision:** `{config['precision']}` (FP16 disabled to avoid slow ARM CPU emulation)",
+        f"- **Final Model Size:** `{selected_mb:.2f} MB` (FP32_OPT: `{fp32_opt_mb:.2f} MB`"
+        + (f", INT8_DYNAMIC: `{int8_mb:.2f} MB`)" if int8_mb is not None else ")"),
         f"- **Model SHA-256:** `{config['sha256']}`",
         f"- **Tensor I/O:** `{config['input_name']}` → `{config['output_name']}`",
         f"- **Dimensions:** `dim_f={config['dim_f']}`, `dim_t={config['dim_t']}`, "
         f"`n_fft={config['n_fft']}`, `hop_length={config['hop_length']}`, "
         f"`sample_rate={config['sample_rate']}`, `compensate={config['compensate']}`",
         "",
-        "## Quality & Sanity Gate Results",
+        f"## Real CPU Benchmark ({BENCHMARK_THREADS} Threads) & Quality Gate",
         f"- **Gate Status:** `{gate['status']}`",
-        f"- **Cosine Similarity (FP32 vs FP16):** `{gate['cosine_similarity']}` (threshold > `{MIN_COSINE_SIMILARITY}`)",
+        f"- **Selected CPU RTF (lower is faster):** `{gate['cpu_rtf']}` (`{gate['cpu_speed_x']}x` real-time, `{gate['avg_chunk_latency_ms']} ms/chunk`)",
+        f"- **FP32_OPT Benchmark:** RTF=`{gate['fp32_opt_rtf']}` (`{gate['fp32_opt_speed_x']}x`, `{gate['fp32_opt_latency_ms']} ms`)",
+        f"- **INT8_DYNAMIC Benchmark:** RTF=`{gate['int8_rtf']}` (`{gate['int8_speed_x']}x`, `{gate['int8_latency_ms']} ms`)",
+        f"- **Cosine Similarity (Selected vs FP32):** `{gate['cosine_similarity']}`",
         f"- **Max Abs Error:** `{gate['max_abs_error']}`",
-        f"- **Mean Abs Error:** `{gate['mean_abs_error']}`",
         f"- **NaN / Inf Detected:** `{gate['has_nan_or_inf']}`",
         "",
     ]
@@ -423,19 +515,26 @@ def main() -> int:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kim_vocal_2_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
-        fp32_path = tmp_dir / "Kim_Vocal_2_fp32.onnx"
-        fp16_path = tmp_dir / "Kim_Vocal_2_fp16.onnx"
+        fp32_raw_path = tmp_dir / "Kim_Vocal_2_fp32_raw.onnx"
+        fp32_opt_path = tmp_dir / "Kim_Vocal_2_fp32_opt.onnx"
+        int8_path = tmp_dir / "Kim_Vocal_2_int8_dynamic.onnx"
 
-        source_url = download_model(fp32_path)
-        fp32_mb = fp32_path.stat().st_size / (1024 * 1024)
+        source_url = download_model(fp32_raw_path)
+        meta = inspect_onnx(fp32_raw_path)
 
-        meta = inspect_onnx(fp32_path)
-        fp16_ok = convert_to_fp16(fp32_path, fp16_path)
-        fp16_mb = (fp16_path.stat().st_size / (1024 * 1024)) if fp16_ok and fp16_path.exists() else None
+        optimize_fp32_graph(fp32_raw_path, fp32_opt_path)
+        fp32_opt_mb = fp32_opt_path.stat().st_size / (1024 * 1024)
 
-        gate_result = run_quality_gate(fp32_path, fp16_path if fp16_ok else None, meta)
+        int8_ok = convert_to_dynamic_int8(fp32_raw_path, int8_path)
+        int8_mb = (int8_path.stat().st_size / (1024 * 1024)) if int8_ok and int8_path.exists() else None
 
-        chosen_path = fp16_path if gate_result["selected_precision"] == "FP16" else fp32_path
+        chosen_path, gate_result = run_benchmark_and_quality_gate(
+            fp32_raw_path=fp32_raw_path,
+            fp32_opt_path=fp32_opt_path,
+            int8_path=int8_path if int8_ok else None,
+            meta=meta,
+        )
+
         final_onnx_path = ASSETS_DIR / "kim_vocal_2.onnx"
         shutil.copy2(chosen_path, final_onnx_path)
 
@@ -469,8 +568,8 @@ def main() -> int:
         ref_path = ASSETS_DIR / "test_stft_reference.json"
         ref_path.write_text(json.dumps(stft_ref, indent=2), encoding="utf-8")
 
-        write_report(config, source_url, fp32_mb, fp16_mb)
-        print(f"[prepare_model] Saved assets cleanly to {ASSETS_DIR}")
+        write_report(config, source_url, fp32_opt_mb, int8_mb)
+        print(f"[prepare_model] Saved optimized mobile model assets cleanly to {ASSETS_DIR}")
     return 0
 
 

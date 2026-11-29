@@ -16,12 +16,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.example.audio.AudioChunkPipeline
@@ -34,10 +37,16 @@ import com.example.data.InnerTubeFallbackExtractor
 import com.example.data.OkHttpDownloader
 import com.example.data.SponsorSegment
 import com.example.data.VideoQualityOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class AudioMode {
   ORIGINAL,
@@ -52,6 +61,7 @@ data class SkippedSegmentEvent(
 data class PlaybackUiSnapshot(
   val isPlaying: Boolean = false,
   val isBuffering: Boolean = false,
+  val isPreparingAiFirstChunk: Boolean = false,
   val currentPositionMs: Long = 0L,
   val durationMs: Long = 0L,
   val bufferedPositionMs: Long = 0L,
@@ -60,12 +70,18 @@ data class PlaybackUiSnapshot(
   val selectedVideoQuality: VideoQualityOption? = null,
   val sponsorSegments: List<SponsorSegment> = emptyList(),
   val lastSkippedSegment: SkippedSegmentEvent? = null,
+  val playerErrorMessage: String? = null,
 )
 
 /**
- * Central Playback Engine managing ExoPlayer, 3-track MergingMediaSource synchronization,
- * instant Original <-> AI Vocals track switching (with automatic battery-saving pause of ONNX
- * inference), and SponsorBlock auto-skip scheduling via ExoPlayer PlayerMessage.
+ * Central Playback Engine managing ExoPlayer with:
+ * - Zero-latency Original Audio playback (never attaches [VirtualVocalWavDataSource] in ORIGINAL mode,
+ *   preventing ONNX/WAV preparation from blocking video rendering).
+ * - Progressive first-chunk AI preparation in AI_VOCALS mode: prepares ONLY the 1st vocal chunk
+ *   with live percentage progress before swapping to the virtual AI WAV track and starting immediately.
+ * - [DefaultHttpDataSource.Factory] configured with valid per-client User-Agent, cross-protocol
+ *   redirects, and origin/cookie headers when required to prevent HTTP 403 rejections.
+ * - Visible ExoPlayer error diagnostics in [PlaybackUiSnapshot.playerErrorMessage].
  */
 @OptIn(UnstableApi::class)
 class PlaybackController(
@@ -73,11 +89,12 @@ class PlaybackController(
   val pipeline: AudioChunkPipeline,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-  private val okHttpDataSourceFactory = OkHttpDataSource.Factory(OkHttpDownloader.getInstance().client)
-    .setUserAgent(OkHttpDownloader.USER_AGENT)
+  private val renderersFactory = DefaultRenderersFactory(context)
+    .setEnableDecoderFallback(true)
 
-  val player: ExoPlayer = ExoPlayer.Builder(context)
+  val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
     .setAudioAttributes(
       AudioAttributes.Builder()
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -91,8 +108,8 @@ class PlaybackController(
         .setBufferDurationsMs(
           /* minBufferMs = */ 6_000,
           /* maxBufferMs = */ 25_000,
-          /* bufferForPlaybackMs = */ 1_500,
-          /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+          /* bufferForPlaybackMs = */ 1_200,
+          /* bufferForPlaybackAfterRebufferMs = */ 2_000,
         )
         .build()
     )
@@ -109,6 +126,12 @@ class PlaybackController(
   private var desiredAudioMode: AudioMode = AudioMode.ORIGINAL
   private var tracksAppliedForCurrentMedia = false
 
+  private var activeBundle: ExtractedStreamBundle? = null
+  private var activeQualityOption: VideoQualityOption? = null
+  private var activeDataSourceFactory: DataSource.Factory? = null
+  private var activeMetadata: MediaMetadata = MediaMetadata.EMPTY
+  private var aiPrepJob: Job? = null
+
   @Volatile
   var onPlaybackSourceError: ((videoId: String, httpStatusCode: Int?, errorMessage: String) -> Unit)? = null
 
@@ -122,6 +145,7 @@ class PlaybackController(
         it.copy(
           isBuffering = playbackState == Player.STATE_BUFFERING,
           durationMs = player.duration.takeIf { d -> d > 0 } ?: it.durationMs,
+          playerErrorMessage = if (playbackState == Player.STATE_READY) null else it.playerErrorMessage,
         )
       }
     }
@@ -141,7 +165,7 @@ class PlaybackController(
       if (reason == Player.DISCONTINUITY_REASON_SEEK && desiredAudioMode == AudioMode.AI_VOCALS) {
         val targetChunk = WavHeaderBuilder.positionMsToChunkIndex(
           positionMs = newPosition.positionMs,
-          chunkSamples = pipeline.config.chunkSamples,
+          chunkSamples = pipeline.activeStepSamples,
         )
         pipeline.onSeekToChunk(targetChunk)
       }
@@ -149,11 +173,30 @@ class PlaybackController(
     }
 
     override fun onPlayerError(error: PlaybackException) {
-      val videoId = _snapshot.value.currentBundle?.videoId ?: return
+      val videoId = _snapshot.value.currentBundle?.videoId
       val httpCode = findHttpStatusCode(error)
-      val msg = error.localizedMessage ?: "Playback source error"
-      mainHandler.post {
-        onPlaybackSourceError?.invoke(videoId, httpCode, msg)
+      val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "تعذّر تشغيل الفيديو"
+      val detailedMessage = buildString {
+        append("خطأ المشغل (")
+        append(error.errorCodeName)
+        if (httpCode != null) {
+          append(" · HTTP ")
+          append(httpCode)
+        }
+        append("): ")
+        append(causeMsg)
+      }
+      _snapshot.update {
+        it.copy(
+          isBuffering = false,
+          isPreparingAiFirstChunk = false,
+          playerErrorMessage = detailedMessage,
+        )
+      }
+      if (videoId != null) {
+        mainHandler.post {
+          onPlaybackSourceError?.invoke(videoId, httpCode, causeMsg)
+        }
       }
     }
   }
@@ -182,19 +225,22 @@ class PlaybackController(
   }
 
   /**
-   * Loads an [ExtractedStreamBundle] into a 3-track [MergingMediaSource]:
-   *  1. Silent Video-only track (chosen resolution)
-   *  2. Original Audio-only track (language tag "und")
-   *  3. Virtual AI Vocals WAV track (language tag "ar", backed by VirtualVocalWavDataSource)
+   * Loads an [ExtractedStreamBundle].
+   * - In [AudioMode.ORIGINAL]: attaches ONLY the direct video (+ original audio) tracks — never
+   *   [VirtualVocalWavDataSource] — so video starts playing instantly with zero AI overhead.
+   * - In [AudioMode.AI_VOCALS]: prepares ONLY the first vocal chunk with live progress updates
+   *   and starts playback immediately once chunk #1 completes.
    */
   fun loadStreamBundle(
     bundle: ExtractedStreamBundle,
     qualityOption: VideoQualityOption = bundle.selectedVideo,
-    separationQuality: SeparationQuality = SeparationQuality.HIGH_OVERLAP,
+    separationQuality: SeparationQuality = SeparationQuality.ULTRA_FAST,
     startPositionMs: Long = 0L,
     preserveAudioMode: Boolean = false,
   ) {
     startBackgroundService()
+    aiPrepJob?.cancel()
+    aiPrepJob = null
     clearSponsorMessages()
     ignoredSponsorUuids.clear()
 
@@ -225,8 +271,12 @@ class PlaybackController(
       defaultProps["Cookie"] = effectiveCookie
     }
 
-    val bundleDataSourceFactory = OkHttpDataSource.Factory(downloader.client)
+    // DefaultHttpDataSource with explicit valid User-Agent & cross-protocol redirects
+    val httpFactory = DefaultHttpDataSource.Factory()
       .setUserAgent(effectiveUserAgent)
+      .setAllowCrossProtocolRedirects(true)
+      .setConnectTimeoutMs(15_000)
+      .setReadTimeoutMs(20_000)
       .apply {
         if (defaultProps.isNotEmpty()) {
           setDefaultRequestProperties(defaultProps)
@@ -244,74 +294,16 @@ class PlaybackController(
       originUrl = bundle.originUrl,
     )
 
-    tracksAppliedForCurrentMedia = false
-
     val metadata = MediaMetadata.Builder()
       .setTitle(bundle.title)
       .setArtist(bundle.uploaderName)
       .setArtworkUri(bundle.thumbnailUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
       .build()
 
-    val isHlsStream = InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)
-
-    val finalMediaSource = if (isHlsStream) {
-      val hlsMediaItem = MediaItem.Builder()
-        .setUri(qualityOption.url)
-        .setMimeType(MimeTypes.APPLICATION_M3U8)
-        .setMediaId("${bundle.videoId}_hls")
-        .setMediaMetadata(metadata)
-        .build()
-      HlsMediaSource.Factory(bundleDataSourceFactory)
-        .setAllowChunklessPreparation(true)
-        .createMediaSource(hlsMediaItem)
-    } else {
-      // Track 1: Silent Video-only stream (or progressive fallback if video-only unavailable)
-      val videoMediaItem = MediaItem.Builder()
-        .setUri(qualityOption.url)
-        .setMediaId("${bundle.videoId}_video")
-        .setMediaMetadata(metadata)
-        .build()
-      val videoSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
-        .createMediaSource(videoMediaItem)
-
-      // Track 2: Original Audio-only stream
-      val originalAudioItem = MediaItem.Builder()
-        .setUri(bundle.audioStreamUrl)
-        .setMediaId("${bundle.videoId}_original_audio")
-        .build()
-      val originalAudioSource = ProgressiveMediaSource.Factory(bundleDataSourceFactory)
-        .createMediaSource(originalAudioItem)
-
-      // Track 3: Studio AI Vocals virtual seekable WAV track
-      val aiVocalItem = MediaItem.Builder()
-        .setUri(VirtualVocalWavDataSource.buildUri(bundle.videoId))
-        .setMimeType(MimeTypes.AUDIO_WAV)
-        .setMediaId("${bundle.videoId}_ai_vocals")
-        .build()
-      val aiVocalFactory = VirtualVocalWavDataSource.Factory(
-        pipeline = pipeline,
-        durationMs = bundle.durationMs,
-      )
-      val aiVocalSource = ProgressiveMediaSource.Factory(aiVocalFactory)
-        .createMediaSource(aiVocalItem)
-
-      if (!qualityOption.isVideoOnly && qualityOption.url == bundle.audioStreamUrl) {
-        MergingMediaSource(
-          /* adjustPeriodTimeOffsets = */ true,
-          /* clipDurations = */ true,
-          videoSource,
-          aiVocalSource,
-        )
-      } else {
-        MergingMediaSource(
-          /* adjustPeriodTimeOffsets = */ true,
-          /* clipDurations = */ true,
-          videoSource,
-          originalAudioSource,
-          aiVocalSource,
-        )
-      }
-    }
+    activeBundle = bundle
+    activeQualityOption = qualityOption
+    activeDataSourceFactory = httpFactory
+    activeMetadata = metadata
 
     _snapshot.update {
       it.copy(
@@ -320,16 +312,180 @@ class PlaybackController(
         durationMs = bundle.durationMs,
         currentPositionMs = startPositionMs,
         audioMode = desiredAudioMode,
+        isPreparingAiFirstChunk = false,
         lastSkippedSegment = null,
+        playerErrorMessage = null,
       )
     }
 
-    player.setMediaSource(finalMediaSource, startPositionMs)
-    player.prepare()
-    player.playWhenReady = true
+    if (desiredAudioMode == AudioMode.AI_VOCALS &&
+      !InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)
+    ) {
+      activateAiVocalsMode(startPositionMs, shouldAutoPlay = true)
+    } else {
+      attachMediaSourceAndPlay(
+        mode = AudioMode.ORIGINAL,
+        positionMs = startPositionMs,
+        shouldAutoPlay = true,
+      )
+    }
+  }
 
-    if (desiredAudioMode == AudioMode.AI_VOCALS) {
-      pipeline.resumeProcessing(startPositionMs)
+  private fun buildMediaSourceForMode(
+    bundle: ExtractedStreamBundle,
+    qualityOption: VideoQualityOption,
+    dataSourceFactory: DataSource.Factory,
+    metadata: MediaMetadata,
+    mode: AudioMode,
+  ): MediaSource {
+    val isHlsStream = InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)
+    if (isHlsStream) {
+      val hlsMediaItem = MediaItem.Builder()
+        .setUri(qualityOption.url)
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setMediaId("${bundle.videoId}_hls")
+        .setMediaMetadata(metadata)
+        .build()
+      return HlsMediaSource.Factory(dataSourceFactory)
+        .setAllowChunklessPreparation(true)
+        .createMediaSource(hlsMediaItem)
+    }
+
+    val videoMediaItem = MediaItem.Builder()
+      .setUri(qualityOption.url)
+      .setMediaId("${bundle.videoId}_video")
+      .setMediaMetadata(metadata)
+      .build()
+    val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+      .createMediaSource(videoMediaItem)
+
+    return when (mode) {
+      AudioMode.ORIGINAL -> {
+        // Pure Original playback: ZERO VirtualVocalWavDataSource involvement -> instant video render
+        if (!qualityOption.isVideoOnly && qualityOption.url == bundle.audioStreamUrl) {
+          videoSource
+        } else {
+          val originalAudioItem = MediaItem.Builder()
+            .setUri(bundle.audioStreamUrl)
+            .setMediaId("${bundle.videoId}_original_audio")
+            .build()
+          val originalAudioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(originalAudioItem)
+          MergingMediaSource(
+            /* adjustPeriodTimeOffsets = */ true,
+            /* clipDurations = */ true,
+            videoSource,
+            originalAudioSource,
+          )
+        }
+      }
+
+      AudioMode.AI_VOCALS -> {
+        val aiVocalItem = MediaItem.Builder()
+          .setUri(VirtualVocalWavDataSource.buildUri(bundle.videoId))
+          .setMimeType(MimeTypes.AUDIO_WAV)
+          .setMediaId("${bundle.videoId}_ai_vocals")
+          .build()
+        val aiVocalFactory = VirtualVocalWavDataSource.Factory(
+          pipeline = pipeline,
+          durationMs = bundle.durationMs,
+        )
+        val aiVocalSource = ProgressiveMediaSource.Factory(aiVocalFactory)
+          .createMediaSource(aiVocalItem)
+
+        MergingMediaSource(
+          /* adjustPeriodTimeOffsets = */ true,
+          /* clipDurations = */ true,
+          videoSource,
+          aiVocalSource,
+        )
+      }
+    }
+  }
+
+  private fun attachMediaSourceAndPlay(
+    mode: AudioMode,
+    positionMs: Long,
+    shouldAutoPlay: Boolean,
+  ) {
+    val bundle = activeBundle ?: return
+    val quality = activeQualityOption ?: return
+    val factory = activeDataSourceFactory ?: return
+
+    tracksAppliedForCurrentMedia = false
+    val source = buildMediaSourceForMode(bundle, quality, factory, activeMetadata, mode)
+    player.setMediaSource(source, positionMs.coerceAtLeast(0L))
+    player.prepare()
+    player.playWhenReady = shouldAutoPlay
+
+    val segments = _snapshot.value.sponsorSegments
+    if (segments.isNotEmpty()) {
+      applySponsorSegments(segments)
+    }
+  }
+
+  private fun activateAiVocalsMode(targetPositionMs: Long, shouldAutoPlay: Boolean) {
+    val bundle = activeBundle ?: return
+    val quality = activeQualityOption ?: return
+    if (InnerTubeFallbackExtractor.isHlsUrl(quality.url, quality.mimeType)) {
+      _snapshot.update {
+        it.copy(
+          audioMode = AudioMode.ORIGINAL,
+          isPreparingAiFirstChunk = false,
+          playerErrorMessage = "هذا البث بصيغة HLS لا يدعم العزل الصوتي المحلي المباشر.",
+        )
+      }
+      return
+    }
+
+    aiPrepJob?.cancel()
+    player.playWhenReady = false
+    _snapshot.update {
+      it.copy(
+        audioMode = AudioMode.AI_VOCALS,
+        isPreparingAiFirstChunk = true,
+        playerErrorMessage = null,
+      )
+    }
+
+    aiPrepJob = controllerScope.launch {
+      try {
+        val firstChunkReady = pipeline.prepareFirstChunkAt(targetPositionMs)
+        if (desiredAudioMode != AudioMode.AI_VOCALS || activeBundle?.videoId != bundle.videoId) {
+          return@launch
+        }
+        _snapshot.update { it.copy(isPreparingAiFirstChunk = false) }
+        if (firstChunkReady) {
+          attachMediaSourceAndPlay(
+            mode = AudioMode.AI_VOCALS,
+            positionMs = targetPositionMs,
+            shouldAutoPlay = shouldAutoPlay,
+          )
+        } else {
+          // Graceful fallback to original audio with visible diagnostic message
+          desiredAudioMode = AudioMode.ORIGINAL
+          _snapshot.update {
+            it.copy(
+              audioMode = AudioMode.ORIGINAL,
+              playerErrorMessage = "تعذّر تجهيز المقطع الصوتي الأول للعزل. تم العودة للصوت الأصلي.",
+            )
+          }
+          attachMediaSourceAndPlay(
+            mode = AudioMode.ORIGINAL,
+            positionMs = targetPositionMs,
+            shouldAutoPlay = shouldAutoPlay,
+          )
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _snapshot.update {
+          it.copy(
+            isPreparingAiFirstChunk = false,
+            playerErrorMessage = "خطأ أثناء تجهيز العزل الصوتي: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+          )
+        }
+      }
     }
   }
 
@@ -352,23 +508,40 @@ class PlaybackController(
   }
 
   /**
-   * Instant seamless toggle between Original Audio and Studio AI Vocals via ExoPlayer
-   * TrackSelectionParameters. Selecting Original Audio immediately halts MDX-Net inference to save
-   * battery and CPU.
+   * Switches between Original Audio (direct, zero-AI playback) and AI Vocals (first-chunk
+   * progress preparation followed by immediate virtual WAV playback).
    */
   fun setAudioMode(mode: AudioMode) {
+    val previousMode = desiredAudioMode
     desiredAudioMode = mode
-    _snapshot.update { it.copy(audioMode = mode) }
+    _snapshot.update { it.copy(audioMode = mode, playerErrorMessage = null) }
+
+    val posMs = player.currentPosition.coerceAtLeast(0L)
+    val hasActiveStream = activeBundle != null && activeQualityOption != null && activeDataSourceFactory != null
 
     when (mode) {
       AudioMode.ORIGINAL -> {
+        aiPrepJob?.cancel()
+        aiPrepJob = null
         pipeline.pauseProcessing()
-        applyAudioTrackSelection(AudioMode.ORIGINAL)
+        _snapshot.update { it.copy(isPreparingAiFirstChunk = false) }
+        if (hasActiveStream && previousMode != AudioMode.ORIGINAL) {
+          attachMediaSourceAndPlay(
+            mode = AudioMode.ORIGINAL,
+            positionMs = posMs,
+            shouldAutoPlay = true,
+          )
+        } else {
+          applyAudioTrackSelection(AudioMode.ORIGINAL)
+        }
       }
+
       AudioMode.AI_VOCALS -> {
-        val posMs = player.currentPosition.coerceAtLeast(0L)
-        pipeline.resumeProcessing(posMs)
-        applyAudioTrackSelection(AudioMode.AI_VOCALS)
+        if (hasActiveStream) {
+          activateAiVocalsMode(targetPositionMs = posMs, shouldAutoPlay = true)
+        } else {
+          pipeline.resumeProcessing(posMs)
+        }
       }
     }
   }
@@ -378,19 +551,17 @@ class PlaybackController(
       .filter { it.type == C.TRACK_TYPE_AUDIO }
     if (audioGroups.isEmpty()) return
 
-    // Identify the virtual AI Vocals WAV track (PCM 44100Hz audio/raw from WAV extractor)
-    // vs Original compressed audio stream (AAC / Opus).
     val aiGroup = audioGroups.firstOrNull { group ->
       (0 until group.length).any { idx ->
         val fmt = group.getTrackFormat(idx)
         val mime = fmt.sampleMimeType.orEmpty()
         mime == MimeTypes.AUDIO_RAW || mime == MimeTypes.AUDIO_WAV
       }
-    } ?: audioGroups.lastOrNull()
+    }
 
     val originalGroup = audioGroups.firstOrNull { it != aiGroup } ?: audioGroups.firstOrNull()
+    val chosenGroup = if (mode == AudioMode.AI_VOCALS) (aiGroup ?: audioGroups.lastOrNull()) else originalGroup
 
-    val chosenGroup = if (mode == AudioMode.AI_VOCALS) aiGroup else originalGroup
     if (chosenGroup != null) {
       val params = player.trackSelectionParameters
         .buildUpon()
@@ -469,9 +640,15 @@ class PlaybackController(
   }
 
   fun stopAndClear() {
+    aiPrepJob?.cancel()
+    aiPrepJob = null
     clearSponsorMessages()
     ignoredSponsorUuids.clear()
     desiredAudioMode = AudioMode.ORIGINAL
+    activeBundle = null
+    activeQualityOption = null
+    activeDataSourceFactory = null
+    activeMetadata = MediaMetadata.EMPTY
     pipeline.pauseProcessing()
     player.stop()
     player.clearMediaItems()

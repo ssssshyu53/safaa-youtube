@@ -478,6 +478,16 @@ fun YouTubeHybridWebView(
           wv.reload()
         }
       },
+      onRelease = { wv ->
+        if (controller.webView === wv) {
+          controller.webView = null
+        }
+        runCatching {
+          wv.stopLoading()
+          wv.onPause()
+          wv.destroy()
+        }
+      },
     )
     }
 

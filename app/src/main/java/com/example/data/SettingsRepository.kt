@@ -20,7 +20,7 @@ data class AppSettings(
   val skipSponsor: Boolean = true,
   val skipSelfPromo: Boolean = true,
   val skipInteraction: Boolean = true,
-  val separationQuality: SeparationQuality = SeparationQuality.HIGH_OVERLAP,
+  val separationQuality: SeparationQuality = SeparationQuality.ULTRA_FAST,
   val userAgentMode: WebViewUserAgentMode = WebViewUserAgentMode.CHROME_MOBILE,
   val passCookiesToExtractor: Boolean = false,
   val recentSearches: List<String> = emptyList(),

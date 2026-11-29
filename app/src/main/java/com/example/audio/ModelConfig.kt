@@ -11,13 +11,15 @@ data class QualityGateReport(
   @SerialName("cosine_similarity") val cosineSimilarity: Double = 1.0,
   @SerialName("max_abs_error") val maxAbsError: Double = 0.0,
   @SerialName("has_nan_or_inf") val hasNanOrInf: Boolean = false,
+  @SerialName("cpu_rtf") val cpuRtf: Double = 0.0,
+  @SerialName("cpu_speed_x") val cpuSpeedX: Double = 0.0,
 )
 
 @Serializable
 data class ModelConfig(
   @SerialName("model_name") val modelName: String = "Kim_Vocal_2",
   @SerialName("asset_file") val assetFile: String = "kim_vocal_2.onnx",
-  val precision: String = "FP16",
+  val precision: String = "FP32_OPT",
   @SerialName("model_size_bytes") val modelSizeBytes: Long = 0L,
   @SerialName("input_name") val inputName: String = "input",
   @SerialName("output_name") val outputName: String = "output",
@@ -61,14 +63,27 @@ data class ModelConfig(
   }
 }
 
-enum class SeparationQuality(val overlapSeconds: Float, val id: String) {
-  HIGH_OVERLAP(overlapSeconds = 0.5f, id = "high_overlap"),
-  ECO_FAST(overlapSeconds = 0.25f, id = "eco_fast");
+enum class SeparationQuality(
+  val overlapRatio: Float,
+  val monoFastStft: Boolean,
+  val lookAheadChunks: Int,
+  val id: String,
+) {
+  /** Minimal 10% smooth overlap + Mono->Stereo single-STFT acceleration for maximum mobile CPU speed. */
+  ULTRA_FAST(overlapRatio = 0.10f, monoFastStft = true, lookAheadChunks = 1, id = "ultra_fast"),
+  /** Balanced 12% smooth overlap + full Stereo STFT. */
+  ECO_FAST(overlapRatio = 0.12f, monoFastStft = false, lookAheadChunks = 1, id = "eco_fast"),
+  /** Studio 15% smooth overlap + full Stereo STFT + deeper look-ahead buffer. */
+  HIGH_OVERLAP(overlapRatio = 0.15f, monoFastStft = false, lookAheadChunks = 2, id = "high_overlap");
 
-  fun overlapSamples(sampleRate: Int = 44100): Int = (overlapSeconds * sampleRate).toInt()
+  fun overlapSamplesForChunk(chunkSamples: Int): Int =
+    (chunkSamples * overlapRatio).toInt().coerceIn(2048, chunkSamples / 4)
+
+  fun stepSamplesForChunk(chunkSamples: Int): Int =
+    (chunkSamples - overlapSamplesForChunk(chunkSamples)).coerceAtLeast(chunkSamples / 2)
 
   companion object {
     fun fromId(id: String?): SeparationQuality =
-      entries.firstOrNull { it.id == id } ?: HIGH_OVERLAP
+      entries.firstOrNull { it.id == id } ?: ULTRA_FAST
   }
 }

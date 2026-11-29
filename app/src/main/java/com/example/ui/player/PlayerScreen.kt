@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -285,7 +286,7 @@ fun PlayerScreen(
       ) {
         AndroidView(
           factory = { ctx ->
-            PlayerView(ctx).apply {
+            (LayoutInflater.from(ctx).inflate(R.layout.safaa_texture_player_view, null) as PlayerView).apply {
               player = viewModel.playbackController.player
               useController = false
               resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -297,10 +298,79 @@ fun PlayerScreen(
               pv.player = viewModel.playbackController.player
             }
           },
+          onRelease = { pv ->
+            pv.player = null
+          },
           modifier = Modifier.fillMaxSize(),
         )
 
-        if (loadState is StreamLoadState.Loading || snapshot.isBuffering) {
+        val isPreparingAi = snapshot.isPreparingAiFirstChunk ||
+          (snapshot.audioMode == AudioMode.AI_VOCALS && telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK)
+
+        if (snapshot.playerErrorMessage != null) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color.Black.copy(alpha = 0.88f))
+              .padding(16.dp)
+              .testTag("player_error_overlay"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = StudioCoral,
+                modifier = Modifier.size(30.dp),
+              )
+              Text(
+                text = snapshot.playerErrorMessage.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Button(
+                onClick = viewModel::retryLoad,
+                colors = ButtonDefaults.buttonColors(containerColor = AcousticEmerald),
+                modifier = Modifier.testTag("player_overlay_retry_button"),
+              ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmeraldDark, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("إعادة المحاولة", color = AcousticEmeraldDark)
+              }
+            }
+          }
+        } else if (isPreparingAi) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color.Black.copy(alpha = 0.78f))
+              .testTag("player_ai_preparing_overlay"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.padding(horizontal = 20.dp),
+            ) {
+              CircularProgressIndicator(
+                color = AcousticEmerald,
+                strokeWidth = 3.dp,
+                modifier = Modifier.size(34.dp),
+              )
+              Text(
+                text = "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = AcousticEmerald,
+              )
+            }
+          }
+        } else if (loadState is StreamLoadState.Loading || snapshot.isBuffering) {
           Box(
             modifier = Modifier
               .size(58.dp)
@@ -759,9 +829,11 @@ private fun LiveSeparationTelemetryCard(
 ) {
   val statusLabel = when {
     telemetry.phase == EnginePhase.MODEL_MISSING ->
-      "نموذج Kim_Vocal_2.onnx غير مضمّن في هذه النسخة (يُضاف تلقائياً عبر GitHub Actions)"
+      "العزل الطيفي الفوري نشط (STFT DSP) — يُضمّن نموذج ONNX تلقائياً في نسخة Release"
     audioMode == AudioMode.ORIGINAL ->
-      "محرك العزل متوقف تلقائياً لتوفير البطارية (الصوت الأصلي قيد التشغيل)"
+      "محرك العزل متوقف تلقائياً لتوفير البطارية (الصوت الأصلي يعمل مباشرة)"
+    telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK ->
+      "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%"
     telemetry.phase == EnginePhase.PROCESSING ->
       "جاري عزل الصوت محلياً · المقطع #${telemetry.activeChunkIndex + 1} من ${telemetry.totalChunks.coerceAtLeast(1)}"
     telemetry.phase == EnginePhase.BUFFERED_READY ->
@@ -814,6 +886,14 @@ private fun LiveSeparationTelemetryCard(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (telemetry.separationSpeedFactor > 0f) {
+          TelemetryBadge(
+            text = "سرعة العزل: %.1fx (%dms)".format(
+              telemetry.separationSpeedFactor,
+              telemetry.lastChunkLatencyMs,
+            )
+          )
+        }
         TelemetryBadge(text = "الدقة: ${telemetry.precision}")
         if (telemetry.delegateName.isNotBlank()) {
           TelemetryBadge(text = telemetry.delegateName)

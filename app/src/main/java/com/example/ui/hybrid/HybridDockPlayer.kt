@@ -163,11 +163,53 @@ fun DockedExoPlayerSection(
             pv.player = player
           }
         },
+        onRelease = { pv ->
+          pv.player = null
+        },
         modifier = Modifier.fillMaxSize(),
       )
 
-      // Loading / Buffering indicator
-      if (streamState is HybridStreamState.Loading || snapshot.isBuffering) {
+      val visibleErrorMessage = (streamState as? HybridStreamState.Error)?.message
+        ?: snapshot.playerErrorMessage
+      val isPreparingAi = snapshot.isPreparingAiFirstChunk ||
+        (snapshot.audioMode == AudioMode.AI_VOCALS && telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK)
+
+      // Dedicated First-Chunk AI Preparation Progress Overlay (starts playback immediately after chunk #1)
+      if (isPreparingAi && visibleErrorMessage == null) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f))
+            .testTag("dock_ai_preparing_overlay"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 20.dp),
+          ) {
+            CircularProgressIndicator(
+              color = AcousticEmerald,
+              strokeWidth = 3.dp,
+              modifier = Modifier.size(34.dp),
+            )
+            Text(
+              text = "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = AcousticEmerald,
+            )
+            Text(
+              text = "يتم عزل المقطع الأول فقط لبدء التشغيل فوراً (${telemetry.precision})",
+              style = MaterialTheme.typography.bodySmall,
+              color = Color.White.copy(alpha = 0.8f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      } else if ((streamState is HybridStreamState.Loading || snapshot.isBuffering) && visibleErrorMessage == null) {
+        // Loading / Buffering indicator
         Box(
           modifier = Modifier
             .size(54.dp)
@@ -183,13 +225,14 @@ fun DockedExoPlayerSection(
         }
       }
 
-      // Extraction Error Overlay with instant Retry & Dismiss
-      if (streamState is HybridStreamState.Error) {
+      // Extraction or ExoPlayer Playback Error Overlay (never leave a silent black screen)
+      if (visibleErrorMessage != null) {
         Box(
           modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.88f))
-            .padding(12.dp),
+            .padding(12.dp)
+            .testTag("dock_error_overlay"),
         ) {
           IconButton(
             onClick = onMinimize,
@@ -220,10 +263,10 @@ fun DockedExoPlayerSection(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-              text = streamState.message,
+              text = visibleErrorMessage,
               style = MaterialTheme.typography.bodySmall,
               color = Color.White,
-              maxLines = 2,
+              maxLines = 4,
               overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
@@ -249,7 +292,7 @@ fun DockedExoPlayerSection(
                 Text("تشغيل بالمتصفح", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
               }
 
-              if (streamState.message.contains("التحقق") || streamState.message.contains("دخول")) {
+              if (visibleErrorMessage.contains("التحقق") || visibleErrorMessage.contains("دخول")) {
                 TextButton(
                   onClick = onSignInInWebView,
                   modifier = Modifier.testTag("dock_error_sign_in_button"),
@@ -266,7 +309,7 @@ fun DockedExoPlayerSection(
 
       // Tap-to-toggle transport overlay (Play/Pause, ±10s, Fullscreen, Minimize, SponsorSeekBar)
       androidx.compose.animation.AnimatedVisibility(
-        visible = showOverlayControls && streamState !is HybridStreamState.Error,
+        visible = showOverlayControls && visibleErrorMessage == null && !isPreparingAi,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize(),
@@ -536,14 +579,23 @@ private fun HybridAiControlStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         MiniEqualizerIndicator(active = aiActive && telemetry.phase != EnginePhase.MODEL_MISSING)
+        val speedSuffix = if (telemetry.separationSpeedFactor > 0f) {
+          "سرعة العزل: %.1fx (%dms)".format(telemetry.separationSpeedFactor, telemetry.lastChunkLatencyMs)
+        } else {
+          null
+        }
         val statusText = when {
-          !aiActive -> "الصوت الأصلي نشط · بدون إعلانات"
-          telemetry.phase == EnginePhase.MODEL_MISSING -> "نموذج AI غير مضمّن في هذه النسخة"
+          !aiActive -> "الصوت الأصلي نشط · تشغيل فوري"
+          telemetry.phase == EnginePhase.MODEL_MISSING -> "العزل الطيفي نشط (STFT)"
+          telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK ->
+            "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%"
           telemetry.phase == EnginePhase.PROCESSING ->
-            "جاري العزل · مقطع #${telemetry.activeChunkIndex + 1}"
+            if (speedSuffix != null) "$speedSuffix · مقطع #${telemetry.activeChunkIndex + 1}"
+            else "جاري العزل · مقطع #${telemetry.activeChunkIndex + 1}"
           telemetry.phase == EnginePhase.BUFFERED_READY ->
-            "بفر مسبق +%.1fث · ${telemetry.precision}".format(telemetry.bufferedAheadSeconds)
-          else -> "جاهز · ${telemetry.precision}"
+            if (speedSuffix != null) "$speedSuffix · بفر +%.1fث".format(telemetry.bufferedAheadSeconds)
+            else "بفر مسبق +%.1fث · ${telemetry.precision}".format(telemetry.bufferedAheadSeconds)
+          else -> speedSuffix ?: "جاهز · ${telemetry.precision}"
         }
         Text(
           text = if (sponsorCount > 0) "$statusText · $sponsorCount تخطي" else statusText,

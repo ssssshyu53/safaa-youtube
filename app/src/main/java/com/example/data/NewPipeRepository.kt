@@ -28,6 +28,7 @@ data class VideoQualityOption(
   val mimeType: String,
   val isVideoOnly: Boolean,
   val fps: Int,
+  val codec: String = "",
 )
 
 data class ExtractedStreamBundle(
@@ -118,9 +119,7 @@ class NewPipeRepository {
       "تعذّر العثور على مسارات فيديو قابلة للتشغيل لهذا الرابط"
     }
 
-    val defaultVideo = allVideoOptions.firstOrNull { it.resolutionHeight == 720 }
-      ?: allVideoOptions.firstOrNull { it.resolutionHeight in 480..1080 }
-      ?: allVideoOptions.first()
+    val defaultVideo = selectPreferredH264Default(allVideoOptions)
 
     val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
     val audioUrl = if (preferProgressive && !defaultVideo.isVideoOnly) {
@@ -286,10 +285,18 @@ class NewPipeRepository {
     streams: List<VideoStream>,
     isVideoOnly: Boolean,
   ): List<VideoQualityOption> {
-    return streams
-      .filter { !it.content.isNullOrBlank() }
+    val valid = streams.filter { !it.content.isNullOrBlank() }
+    if (valid.isEmpty()) return emptyList()
+
+    // Avoid AV1 (av01) streams whenever H.264/VP9 alternatives exist — AV1 lacks hardware
+    // decoding on many Android phones and frequently causes black video playback.
+    val nonAv1 = valid.filterNot { isAv1Codec(it.codec, it.format?.mimeType) }
+    val pool = if (nonAv1.isNotEmpty()) nonAv1 else valid
+
+    return pool
       .sortedWith(
         compareByDescending<VideoStream> { parseResolutionHeight(it.resolution) }
+          .thenByDescending { codecCompatibilityRank(it.codec, it.format?.mimeType) }
           .thenByDescending { if (it.format?.mimeType?.contains("mp4", true) == true) 1 else 0 }
           .thenByDescending { it.fps }
       )
@@ -304,6 +311,7 @@ class NewPipeRepository {
           mimeType = vs.format?.mimeType ?: "video/mp4",
           isVideoOnly = isVideoOnly,
           fps = vs.fps,
+          codec = vs.codec.orEmpty(),
         )
       }
   }
@@ -357,6 +365,43 @@ class NewPipeRepository {
       if (res.isNullOrBlank()) return 0
       val digits = res.takeWhile { it.isDigit() }
       return digits.toIntOrNull() ?: 0
+    }
+
+    fun isAv1Codec(codec: String?, mimeType: String?): Boolean {
+      val c = codec.orEmpty().lowercase()
+      val m = mimeType.orEmpty().lowercase()
+      return c.contains("av01") || c.startsWith("av1") || m.contains("av01") || m.contains("av1")
+    }
+
+    fun isH264AvcCodec(codec: String?, mimeType: String?): Boolean {
+      val c = codec.orEmpty().lowercase()
+      val m = mimeType.orEmpty().lowercase()
+      if (isAv1Codec(c, m)) return false
+      if (c.contains("avc1") || c.contains("h264") || m.contains("avc1") || m.contains("h264")) {
+        return true
+      }
+      val isVp = c.contains("vp9") || c.contains("vp09") || c.contains("vp8") || m.contains("webm")
+      return m.contains("mp4") && !isVp
+    }
+
+    fun codecCompatibilityRank(codec: String?, mimeType: String?): Int = when {
+      isH264AvcCodec(codec, mimeType) -> 2
+      !isAv1Codec(codec, mimeType) -> 1
+      else -> 0
+    }
+
+    fun selectPreferredH264Default(options: List<VideoQualityOption>): VideoQualityOption {
+      val h264 = options.filter { isH264AvcCodec(it.codec, it.mimeType) }
+      return h264.firstOrNull { it.resolutionHeight == 720 }
+        ?: h264.firstOrNull { it.resolutionHeight == 480 }
+        ?: h264.firstOrNull { it.resolutionHeight == 360 }
+        ?: h264.firstOrNull { it.resolutionHeight in 360..1080 }
+        ?: h264.firstOrNull()
+        ?: options.firstOrNull { it.resolutionHeight == 720 }
+        ?: options.firstOrNull { it.resolutionHeight == 480 }
+        ?: options.firstOrNull { it.resolutionHeight == 360 }
+        ?: options.firstOrNull { it.resolutionHeight in 360..1080 }
+        ?: options.first()
     }
   }
 }

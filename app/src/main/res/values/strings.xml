@@ -16,10 +16,12 @@
     <string name="sponsorblock_skipped_prefix">تم تخطي مقطع</string>
     <string name="sponsorblock_undo">تراجع</string>
     <string name="ai_quality_title">جودة وسرعة محرك العزل (MDX-Net)</string>
-    <string name="ai_quality_high">جودة استوديو (تداخل عالٍ 0.5 ثانية)</string>
-    <string name="ai_quality_high_desc">انتقالات فائقة النعومة بدون أي طقطقة صوتية</string>
-    <string name="ai_quality_eco">الوضع الاقتصادي (تداخل 0.25 ثانية)</string>
-    <string name="ai_quality_eco_desc">استهلاك أقل للمعالج والبطارية على الأجهزة المتوسطة</string>
+    <string name="ai_quality_ultra_fast">عزل فائق السرعة (خفيف — موصى به للهواتف)</string>
+    <string name="ai_quality_ultra_fast_desc">تداخل سلس 10% مع معالجة STFT أحادية سريعة لتشغيل فوري على المعالج</string>
+    <string name="ai_quality_eco">متوازن ستيريو (تداخل 12%)</string>
+    <string name="ai_quality_eco_desc">عزل ستيريو سريع بتمريرة واحدة مع استهلاك متوازن للبطارية</string>
+    <string name="ai_quality_high">جودة استوديو ستيريو (تداخل 15%)</string>
+    <string name="ai_quality_high_desc">انتقالات فائقة النعومة مع تخزين مسبق لمقطعين (مناسب للأجهزة القوية)</string>
     <string name="cache_title">ذاكرة العزل المؤقتة (Disk LRU Cache)</string>
     <string name="cache_clear_button">مسح الكاش</string>
     <string name="cache_cleared_toast">تم مسح ذاكرة العزل المؤقتة بنجاح</string>

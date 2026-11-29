@@ -62,7 +62,7 @@ class VirtualVocalWavDataSource(
     if (readPosition >= WavHeaderBuilder.WAV_HEADER_SIZE && totalPcmBytes > 0L) {
       val target = WavHeaderBuilder.wavBytePositionToChunk(
         wavBytePosition = readPosition,
-        chunkPcmBytes = pipeline.config.chunkPcmBytes,
+        chunkPcmBytes = pipeline.activeStepPcmBytes,
       )
       pipeline.onSeekToChunk(target.chunkIndex)
     }
@@ -95,7 +95,7 @@ class VirtualVocalWavDataSource(
         bytesRemaining -= headerCopy
         bytesCopied += headerCopy
       } else {
-        val chunkPcmBytes = pipeline.config.chunkPcmBytes
+        val chunkPcmBytes = pipeline.activeStepPcmBytes
         val chunkPos = WavHeaderBuilder.wavBytePositionToChunk(readPosition, chunkPcmBytes)
         val chunkData = loadChunkBlocking(chunkPos.chunkIndex)
         if (chunkData.isEmpty() || chunkPos.offsetInChunk >= chunkData.size) {

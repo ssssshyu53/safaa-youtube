@@ -246,11 +246,11 @@ fun SettingsScreen(
             accent = AcousticEmerald,
           ) {
             QualityModeOption(
-              title = stringResource(R.string.ai_quality_high),
-              subtitle = stringResource(R.string.ai_quality_high_desc),
-              selected = settings.separationQuality == SeparationQuality.HIGH_OVERLAP,
-              testTag = "quality_high_overlap_option",
-              onClick = { viewModel.setSeparationQuality(SeparationQuality.HIGH_OVERLAP) },
+              title = stringResource(R.string.ai_quality_ultra_fast),
+              subtitle = stringResource(R.string.ai_quality_ultra_fast_desc),
+              selected = settings.separationQuality == SeparationQuality.ULTRA_FAST,
+              testTag = "quality_ultra_fast_option",
+              onClick = { viewModel.setSeparationQuality(SeparationQuality.ULTRA_FAST) },
             )
             Spacer(Modifier.height(8.dp))
             QualityModeOption(
@@ -259,6 +259,14 @@ fun SettingsScreen(
               selected = settings.separationQuality == SeparationQuality.ECO_FAST,
               testTag = "quality_eco_fast_option",
               onClick = { viewModel.setSeparationQuality(SeparationQuality.ECO_FAST) },
+            )
+            Spacer(Modifier.height(8.dp))
+            QualityModeOption(
+              title = stringResource(R.string.ai_quality_high),
+              subtitle = stringResource(R.string.ai_quality_high_desc),
+              selected = settings.separationQuality == SeparationQuality.HIGH_OVERLAP,
+              testTag = "quality_high_overlap_option",
+              onClick = { viewModel.setSeparationQuality(SeparationQuality.HIGH_OVERLAP) },
             )
           }
         }
@@ -333,6 +341,12 @@ fun SettingsScreen(
               if (viewModel.isModelBundled) "Kim_Vocal_2.onnx مضمّن وجاهز محلياً" else "العزل الطيفي الفوري نشط (STFT DSP) · جاهز لـ ONNX",
             )
             DiagnosticLine("الدقة المختارة", cfg.precision)
+            if (cfg.qualityGate.cpuSpeedX > 0.0) {
+              DiagnosticLine(
+                "سرعة CPU المقاسة",
+                "%.2fx (RTF %.2f)".format(cfg.qualityGate.cpuSpeedX, cfg.qualityGate.cpuRtf),
+              )
+            }
             DiagnosticLine("أبعاد STFT", "n_fft=${cfg.nFft} · hop=${cfg.hopLength}")
             DiagnosticLine("أبعاد Tensor", "[1, 4, ${cfg.dimF}, ${cfg.dimT}]")
             DiagnosticLine("التردد والمعامل", "${cfg.sampleRate}Hz Stereo · compensate=${cfg.compensate}")

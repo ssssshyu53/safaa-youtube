@@ -99,4 +99,20 @@ class VirtualVocalWavDataSourceTest {
       tmpDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun separationQuality_ultraFastUsesLowOverlapAndSinglePassStep() {
+    val config = ModelConfig(dimT = 256, hopLength = 1024, sampleRate = 44100)
+    val ultra = SeparationQuality.ULTRA_FAST
+    assertEquals(SeparationQuality.ULTRA_FAST, SeparationQuality.fromId(null))
+    assertEquals(SeparationQuality.ULTRA_FAST, SeparationQuality.fromId("ultra_fast"))
+    assertTrue(ultra.monoFastStft)
+    assertTrue(ultra.overlapRatio in 0.08f..0.15f)
+    assertEquals(1, ultra.lookAheadChunks)
+
+    val overlap = ultra.overlapSamplesForChunk(config.chunkSamples)
+    val step = ultra.stepSamplesForChunk(config.chunkSamples)
+    assertEquals(config.chunkSamples, overlap + step)
+    assertTrue("Step must be >= 85% of chunk for single-pass speed", step >= (config.chunkSamples * 0.85f).toInt())
+  }
 }

@@ -53,6 +53,9 @@ class MdxNetVocalSeparator(
   /**
    * Lazily initializes ONNX Runtime session when `kim_vocal_2.onnx` is bundled; otherwise activates
    * the built-in real-time JTransforms STFT Spectral Vocal Isolator immediately.
+   *
+   * Prioritizes XNNPACK on ARM64 big cores (max 4 threads, SEQUENTIAL execution, ALL_OPT) and
+   * passes the extracted `filesDir` file path directly to `createSession` (zero ByteArray copy).
    */
   fun ensureInitialized(): Boolean {
     synchronized(lock) {
@@ -65,53 +68,43 @@ class MdxNetVocalSeparator(
       ortEnv = env
       val modelFile = extractModelToCacheIfNeeded() ?: return false
 
-      // Attempt 1: XNNPACK + NNAPI hardware acceleration
-      ortSession = tryCreateSession(env, modelFile, enableNnapi = true, enableXnnpack = true)
-        ?.also { activeExecutionProvider = "NNAPI + XNNPACK" }
-        // Attempt 2: XNNPACK SIMD acceleration (fastest & most consistent across ARM64 CPUs)
-        ?: tryCreateSession(env, modelFile, enableNnapi = false, enableXnnpack = true)
-          ?.also { activeExecutionProvider = "XNNPACK (ARM NEON)" }
-        // Attempt 3: Pure multi-threaded CPU fallback
-        ?: tryCreateSession(env, modelFile, enableNnapi = false, enableXnnpack = false)
-          ?.also { activeExecutionProvider = "CPU متعدد الأنوية" }
+      // Attempt 1: XNNPACK SIMD acceleration (fastest & most consistent across ARM64 mobile CPUs)
+      ortSession = tryCreateSession(env, modelFile, enableXnnpack = true)
+        ?.also { activeExecutionProvider = "XNNPACK (ARM NEON)" }
+        // Attempt 2: Pure multi-threaded CPU fallback
+        ?: tryCreateSession(env, modelFile, enableXnnpack = false)
+          ?.also { activeExecutionProvider = "CPU (${recommendedMobileThreads()} خيوط)" }
 
       return ortSession != null
     }
   }
 
+  private fun recommendedMobileThreads(): Int =
+    (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+
   private fun tryCreateSession(
     env: OrtEnvironment,
     modelFile: File,
-    enableNnapi: Boolean,
     enableXnnpack: Boolean,
   ): OrtSession? {
     return try {
       OrtSession.SessionOptions().use { opts ->
-        val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+        val threads = recommendedMobileThreads()
         opts.setIntraOpNumThreads(threads)
         opts.setInterOpNumThreads(1)
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        opts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
         if (enableXnnpack) {
           runCatching {
             opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
           }.onFailure {
-            Log.w(TAG, "XNNPACK provider unavailable: ${it.message}")
-          }
-        }
-        if (enableNnapi) {
-          runCatching {
-            opts.addNnapi()
-          }.onFailure {
-            Log.w(TAG, "NNAPI delegate unavailable, falling back: ${it.message}")
+            Log.w(TAG, "XNNPACK provider unavailable, falling back to CPU: ${it.message}")
           }
         }
         env.createSession(modelFile.absolutePath, opts)
       }
     } catch (t: Throwable) {
-      Log.w(
-        TAG,
-        "Failed to create ORT session (nnapi=$enableNnapi, xnnpack=$enableXnnpack): ${t.message}"
-      )
+      Log.w(TAG, "Failed to create ORT session (xnnpack=$enableXnnpack): ${t.message}")
       null
     }
   }
@@ -127,6 +120,12 @@ class MdxNetVocalSeparator(
     if (targetFile.exists() && sizeMatches) {
       return targetFile
     }
+    // Clean up obsolete precision files so internal storage never bloats
+    targetDir.listFiles()?.forEach { existing ->
+      if (existing.name != targetFile.name) {
+        runCatching { existing.delete() }
+      }
+    }
     return runCatching {
       val tmp = File(targetDir, "${targetFile.name}.tmp")
       context.assets.open(config.assetFile).use { input ->
@@ -135,6 +134,7 @@ class MdxNetVocalSeparator(
         }
       }
       if (tmp.length() > 1024L) {
+        if (targetFile.exists()) targetFile.delete()
         tmp.renameTo(targetFile)
         targetFile
       } else {
@@ -150,9 +150,14 @@ class MdxNetVocalSeparator(
    * Separates vocals from an interleaved Stereo 44.1kHz float buffer of length `chunkSamples * 2`
    * (values normalized to [-1f, 1f]).
    *
-   * Returns interleaved Stereo float vocals of the exact same length.
+   * When [monoFastMode] is true (Ultra-Fast Light Mode), computes a single Mono STFT & iSTFT
+   * (cutting FFT/iFFT CPU time in half) while feeding the exact `[1, 4, dim_f, dim_t]` shape
+   * expected by `Kim_Vocal_2.onnx`.
    */
-  fun separateStereoChunk(interleavedStereo: FloatArray): FloatArray {
+  fun separateStereoChunk(
+    interleavedStereo: FloatArray,
+    monoFastMode: Boolean = false,
+  ): FloatArray {
     val chunkSamples = config.chunkSamples
     val inputFrames = interleavedStereo.size / 2
     require(inputFrames > 0) { "Input audio chunk is empty" }
@@ -171,34 +176,50 @@ class MdxNetVocalSeparator(
       )
     }
 
-    // De-interleave and pad/crop to exact model chunkSamples
-    val leftIn = FloatArray(chunkSamples)
-    val rightIn = FloatArray(chunkSamples)
     val copyFrames = minOf(inputFrames, chunkSamples)
-    for (i in 0 until copyFrames) {
-      leftIn[i] = interleavedStereo[i * 2]
-      rightIn[i] = interleavedStereo[i * 2 + 1]
-    }
-
-    val leftStft = stftProcessor.stft(leftIn)
-    val rightStft = stftProcessor.stft(rightIn)
-
     val dimF = config.dimF
     val dimT = config.dimT
     val planeSize = dimF * dimT
     val inputTensorData = FloatArray(4 * planeSize)
 
-    val availableFrames = minOf(dimT, leftStft.numFrames)
-    val availableBins = minOf(dimF, leftStft.numBins)
-
-    // Pack [1, 4, dim_f, dim_t] -> channels: [0]=L_Real, [1]=L_Imag, [2]=R_Real, [3]=R_Imag
-    for (f in 0 until availableBins) {
-      val rowOffset = f * dimT
-      for (t in 0 until availableFrames) {
-        inputTensorData[rowOffset + t] = leftStft.real[t][f]
-        inputTensorData[planeSize + rowOffset + t] = leftStft.imag[t][f]
-        inputTensorData[2 * planeSize + rowOffset + t] = rightStft.real[t][f]
-        inputTensorData[3 * planeSize + rowOffset + t] = rightStft.imag[t][f]
+    if (monoFastMode) {
+      val monoIn = FloatArray(chunkSamples)
+      for (i in 0 until copyFrames) {
+        monoIn[i] = 0.5f * (interleavedStereo[i * 2] + interleavedStereo[i * 2 + 1])
+      }
+      val monoStft = stftProcessor.stft(monoIn)
+      val availableFrames = minOf(dimT, monoStft.numFrames)
+      val availableBins = minOf(dimF, monoStft.numBins)
+      for (f in 0 until availableBins) {
+        val rowOffset = f * dimT
+        for (t in 0 until availableFrames) {
+          val r = monoStft.real[t][f]
+          val im = monoStft.imag[t][f]
+          inputTensorData[rowOffset + t] = r
+          inputTensorData[planeSize + rowOffset + t] = im
+          inputTensorData[2 * planeSize + rowOffset + t] = r
+          inputTensorData[3 * planeSize + rowOffset + t] = im
+        }
+      }
+    } else {
+      val leftIn = FloatArray(chunkSamples)
+      val rightIn = FloatArray(chunkSamples)
+      for (i in 0 until copyFrames) {
+        leftIn[i] = interleavedStereo[i * 2]
+        rightIn[i] = interleavedStereo[i * 2 + 1]
+      }
+      val leftStft = stftProcessor.stft(leftIn)
+      val rightStft = stftProcessor.stft(rightIn)
+      val availableFrames = minOf(dimT, leftStft.numFrames)
+      val availableBins = minOf(dimF, leftStft.numBins)
+      for (f in 0 until availableBins) {
+        val rowOffset = f * dimT
+        for (t in 0 until availableFrames) {
+          inputTensorData[rowOffset + t] = leftStft.real[t][f]
+          inputTensorData[planeSize + rowOffset + t] = leftStft.imag[t][f]
+          inputTensorData[2 * planeSize + rowOffset + t] = rightStft.real[t][f]
+          inputTensorData[3 * planeSize + rowOffset + t] = rightStft.imag[t][f]
+        }
       }
     }
 
@@ -223,38 +244,60 @@ class MdxNetVocalSeparator(
       "Unexpected ONNX output tensor size ${outputData.size}, expected >= ${4 * planeSize}"
     }
 
-    // Unpack [1, 4, dim_f, dim_t] back to [dim_t][n_fft/2 + 1] with zero-padded upper frequency bins
     val totalBins = stftProcessor.numBins
-    val outLeftReal = Array(dimT) { FloatArray(totalBins) }
-    val outLeftImag = Array(dimT) { FloatArray(totalBins) }
-    val outRightReal = Array(dimT) { FloatArray(totalBins) }
-    val outRightImag = Array(dimT) { FloatArray(totalBins) }
-
-    for (f in 0 until availableBins) {
-      val rowOffset = f * dimT
-      for (t in 0 until dimT) {
-        val lr = outputData[rowOffset + t]
-        val li = outputData[planeSize + rowOffset + t]
-        val rr = outputData[2 * planeSize + rowOffset + t]
-        val ri = outputData[3 * planeSize + rowOffset + t]
-        outLeftReal[t][f] = if (lr.isFinite()) lr else 0f
-        outLeftImag[t][f] = if (li.isFinite()) li else 0f
-        outRightReal[t][f] = if (rr.isFinite()) rr else 0f
-        outRightImag[t][f] = if (ri.isFinite()) ri else 0f
-      }
-    }
-
-    val vocalsLeft = stftProcessor.istft(outLeftReal, outLeftImag, chunkSamples)
-    val vocalsRight = stftProcessor.istft(outRightReal, outRightImag, chunkSamples)
-
-    // Apply MDX-Net compensate multiplier and re-interleave to exact input length
+    val availableBins = minOf(dimF, totalBins)
     val gain = config.compensate
     val result = FloatArray(inputFrames * 2)
-    for (i in 0 until copyFrames) {
-      val lSample = vocalsLeft[i] * gain
-      val rSample = vocalsRight[i] * gain
-      result[i * 2] = if (lSample.isFinite()) lSample.coerceIn(-1f, 1f) else 0f
-      result[i * 2 + 1] = if (rSample.isFinite()) rSample.coerceIn(-1f, 1f) else 0f
+
+    if (monoFastMode) {
+      val outMonoReal = Array(dimT) { FloatArray(totalBins) }
+      val outMonoImag = Array(dimT) { FloatArray(totalBins) }
+      for (f in 0 until availableBins) {
+        val rowOffset = f * dimT
+        for (t in 0 until dimT) {
+          val lr = outputData[rowOffset + t]
+          val li = outputData[planeSize + rowOffset + t]
+          val rr = outputData[2 * planeSize + rowOffset + t]
+          val ri = outputData[3 * planeSize + rowOffset + t]
+          val mr = 0.5f * ((if (lr.isFinite()) lr else 0f) + (if (rr.isFinite()) rr else 0f))
+          val mi = 0.5f * ((if (li.isFinite()) li else 0f) + (if (ri.isFinite()) ri else 0f))
+          outMonoReal[t][f] = mr
+          outMonoImag[t][f] = mi
+        }
+      }
+      val vocalsMono = stftProcessor.istft(outMonoReal, outMonoImag, chunkSamples)
+      for (i in 0 until copyFrames) {
+        val s = vocalsMono[i] * gain
+        val clamped = if (s.isFinite()) s.coerceIn(-1f, 1f) else 0f
+        result[i * 2] = clamped
+        result[i * 2 + 1] = clamped
+      }
+    } else {
+      val outLeftReal = Array(dimT) { FloatArray(totalBins) }
+      val outLeftImag = Array(dimT) { FloatArray(totalBins) }
+      val outRightReal = Array(dimT) { FloatArray(totalBins) }
+      val outRightImag = Array(dimT) { FloatArray(totalBins) }
+      for (f in 0 until availableBins) {
+        val rowOffset = f * dimT
+        for (t in 0 until dimT) {
+          val lr = outputData[rowOffset + t]
+          val li = outputData[planeSize + rowOffset + t]
+          val rr = outputData[2 * planeSize + rowOffset + t]
+          val ri = outputData[3 * planeSize + rowOffset + t]
+          outLeftReal[t][f] = if (lr.isFinite()) lr else 0f
+          outLeftImag[t][f] = if (li.isFinite()) li else 0f
+          outRightReal[t][f] = if (rr.isFinite()) rr else 0f
+          outRightImag[t][f] = if (ri.isFinite()) ri else 0f
+        }
+      }
+      val vocalsLeft = stftProcessor.istft(outLeftReal, outLeftImag, chunkSamples)
+      val vocalsRight = stftProcessor.istft(outRightReal, outRightImag, chunkSamples)
+      for (i in 0 until copyFrames) {
+        val lSample = vocalsLeft[i] * gain
+        val rSample = vocalsRight[i] * gain
+        result[i * 2] = if (lSample.isFinite()) lSample.coerceIn(-1f, 1f) else 0f
+        result[i * 2 + 1] = if (rSample.isFinite()) rSample.coerceIn(-1f, 1f) else 0f
+      }
     }
     return result
   }

@@ -696,9 +696,7 @@ object InnerTubeFallbackExtractor {
 
     // Tier 1: Adaptive video-only + independent audio-only
     if (videoOnlyOptions.isNotEmpty() && bestAudioAdaptive != null) {
-      val defaultVideo = videoOnlyOptions.firstOrNull { it.resolutionHeight == 720 }
-        ?: videoOnlyOptions.firstOrNull { it.resolutionHeight in 480..1080 }
-        ?: videoOnlyOptions.first()
+      val defaultVideo = NewPipeRepository.selectPreferredH264Default(videoOnlyOptions)
       val durationMs = when {
         lengthSeconds > 0L -> lengthSeconds * 1000L
         bestAudioAdaptive.durationMs > 0L -> bestAudioAdaptive.durationMs
@@ -728,8 +726,7 @@ object InnerTubeFallbackExtractor {
 
     // Tier 2: Progressive muxed MP4 (e.g., 720p / 360p — resilient when adaptive streams return 403)
     if (progressiveOptions.isNotEmpty()) {
-      val defaultProg = progressiveOptions.firstOrNull { it.resolutionHeight == 720 }
-        ?: progressiveOptions.first()
+      val defaultProg = NewPipeRepository.selectPreferredH264Default(progressiveOptions)
       val durationMs = when {
         lengthSeconds > 0L -> lengthSeconds * 1000L
         (bestAudioProgressive?.durationMs ?: 0L) > 0L -> bestAudioProgressive!!.durationMs
@@ -812,9 +809,13 @@ object InnerTubeFallbackExtractor {
       val fps: Int,
       val url: String,
       val mimeType: String,
-      val isAvcMp4: Boolean,
+      val codec: String,
+      val isAv1: Boolean,
+      val compatRank: Int,
       val bitrate: Int,
     )
+
+    val codecRegex = Regex("""codecs\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
 
     val parsed = formats.mapNotNull { elem ->
       val obj = elem as? JsonObject ?: return@mapNotNull null
@@ -827,15 +828,23 @@ object InnerTubeFallbackExtractor {
       val fps = obj["fps"]?.jsonPrimitive?.intOrNull ?: 30
       val bitrate = obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
       val baseMime = mimeFull.substringBefore(';').trim()
-      val isAvc = mimeFull.contains("mp4", ignoreCase = true) &&
-        (mimeFull.contains("avc1", ignoreCase = true) || !mimeFull.contains("av01", ignoreCase = true))
-      RawVideo(height, fps, url, baseMime, isAvc, bitrate)
+      val codec = codecRegex.find(mimeFull)?.groupValues?.getOrNull(1).orEmpty()
+      val isAv1 = NewPipeRepository.isAv1Codec(codec, mimeFull)
+      val rank = NewPipeRepository.codecCompatibilityRank(codec, mimeFull)
+      RawVideo(height, fps, url, baseMime, codec, isAv1, rank, bitrate)
     }
 
-    return parsed
+    if (parsed.isEmpty()) return emptyList()
+
+    // Exclude AV1 streams whenever non-AV1 (H.264/VP9) alternatives exist to prevent black-screen decoding issues
+    val nonAv1 = parsed.filterNot { it.isAv1 }
+    val pool = if (nonAv1.isNotEmpty()) nonAv1 else parsed
+
+    return pool
       .sortedWith(
         compareByDescending<RawVideo> { it.height }
-          .thenByDescending { if (it.isAvcMp4) 1 else 0 }
+          .thenByDescending { it.compatRank }
+          .thenByDescending { if (it.mimeType.contains("mp4", ignoreCase = true)) 1 else 0 }
           .thenByDescending { it.fps }
           .thenByDescending { it.bitrate }
       )
@@ -849,6 +858,7 @@ object InnerTubeFallbackExtractor {
           mimeType = rv.mimeType,
           isVideoOnly = isVideoOnly,
           fps = rv.fps,
+          codec = rv.codec,
         )
       }
   }

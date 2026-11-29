@@ -354,4 +354,74 @@ class HybridWebViewSecurityAndAdBlockTest {
     )
     assertTrue(isolatedVocal.all { it.isFinite() && it in -1.0f..1.0f })
   }
+
+  @Test
+  fun innerTubeParser_prioritizesH264Avc1AndExcludesAv1ByDefault() {
+    val mixedCodecsJson = """
+      {
+        "playabilityStatus": { "status": "OK" },
+        "videoDetails": {
+          "videoId": "dQw4w9WgXcQ",
+          "title": "Codec Test",
+          "author": "Channel",
+          "lengthSeconds": "180"
+        },
+        "streamingData": {
+          "adaptiveFormats": [
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=398&mime=video%2Fmp4",
+              "mimeType": "video/mp4; codecs=\"av01.0.05M.08\"",
+              "height": 720,
+              "fps": 60,
+              "bitrate": 2200000
+            },
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=247&mime=video%2Fwebm",
+              "mimeType": "video/webm; codecs=\"vp9\"",
+              "height": 720,
+              "fps": 30,
+              "bitrate": 1600000
+            },
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4",
+              "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
+              "height": 720,
+              "fps": 30,
+              "bitrate": 1400000
+            },
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=399&mime=video%2Fmp4",
+              "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+              "height": 1080,
+              "fps": 60,
+              "bitrate": 4000000
+            },
+            {
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4",
+              "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+              "averageBitrate": 128000
+            }
+          ]
+        }
+      }
+    """.trimIndent()
+
+    val bundle = com.example.data.InnerTubeFallbackExtractor.parsePlayerResponseJson(
+      rawJson = mixedCodecsJson,
+      expectedVideoId = "dQw4w9WgXcQ",
+    )
+    assertTrue("Expected non-null bundle", bundle != null)
+    assertTrue(
+      "Expected H.264 avc1 (itag=136) to be selected over AV1 and VP9 at 720p",
+      bundle!!.selectedVideo.url.contains("itag=136"),
+    )
+    assertTrue(
+      "Expected selected codec to be avc1",
+      bundle.selectedVideo.codec.contains("avc1", ignoreCase = true),
+    )
+    assertFalse(
+      "Expected all AV1 options (itag 398/399) to be excluded when H.264/VP9 exist",
+      bundle.videoOptions.any { it.codec.contains("av01", ignoreCase = true) },
+    )
+  }
 }

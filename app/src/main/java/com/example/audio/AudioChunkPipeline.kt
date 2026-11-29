@@ -32,6 +32,7 @@ import kotlin.coroutines.coroutineContext
 enum class EnginePhase {
   IDLE,
   PREPARING_MODEL,
+  PREPARING_FIRST_CHUNK,
   PROCESSING,
   BUFFERED_READY,
   PAUSED_ORIGINAL_AUDIO,
@@ -45,10 +46,12 @@ data class SeparationTelemetry(
   val totalChunks: Int = 0,
   val bufferedAheadSeconds: Float = 0f,
   val delegateName: String = "",
-  val precision: String = "FP16",
+  val precision: String = "FP32_OPT",
   val cacheHits: Int = 0,
   val chunksProcessed: Int = 0,
   val lastChunkLatencyMs: Long = 0L,
+  val separationSpeedFactor: Float = 0f,
+  val firstChunkProgressPercent: Int = 0,
   val errorMessage: String? = null,
 )
 
@@ -82,7 +85,7 @@ class AudioChunkPipeline(
   @Volatile private var videoId: String = ""
   @Volatile private var audioStreamUrl: String = ""
   @Volatile private var durationMs: Long = 0L
-  @Volatile private var quality: SeparationQuality = SeparationQuality.HIGH_OVERLAP
+  @Volatile private var quality: SeparationQuality = SeparationQuality.ULTRA_FAST
   @Volatile private var streamUserAgent: String = USER_AGENT
   @Volatile private var streamCookieHeader: String? = null
   @Volatile private var streamSendOriginHeaders: Boolean = false
@@ -91,11 +94,19 @@ class AudioChunkPipeline(
   val config: ModelConfig
     get() = separator.config
 
+  /** Effective non-overlapping step samples emitted per single-pass ONNX inference chunk. */
+  val activeStepSamples: Int
+    get() = quality.stepSamplesForChunk(config.chunkSamples)
+
+  /** Effective PCM byte stride per chunk served to VirtualVocalWavDataSource. */
+  val activeStepPcmBytes: Int
+    get() = activeStepSamples * config.channels * 2
+
   val totalChunks: Int
     get() {
       val totalPcmBytes = WavHeaderBuilder.durationMsToPcmBytes(durationMs)
       if (totalPcmBytes <= 0L) return 0
-      return ceil(totalPcmBytes.toDouble() / config.chunkPcmBytes.toDouble()).toInt()
+      return ceil(totalPcmBytes.toDouble() / activeStepPcmBytes.toDouble()).toInt()
     }
 
   private val _telemetry = MutableStateFlow(
@@ -163,18 +174,77 @@ class AudioChunkPipeline(
   /** Called when user activates "AI Vocals (No Music)" — starts look-ahead pre-fetching immediately. */
   fun resumeProcessing(currentPositionMs: Long) {
     isPausedForOriginalAudio.set(false)
-    val startChunk = WavHeaderBuilder.positionMsToChunkIndex(currentPositionMs, config.chunkSamples)
+    val startChunk = WavHeaderBuilder.positionMsToChunkIndex(currentPositionMs, activeStepSamples)
     onSeekToChunk(startChunk)
   }
 
   /**
+   * Pre-computes ONLY the single chunk at [positionMs] so playback can begin immediately as soon
+   * as 1 chunk is ready (instead of blocking ExoPlayer for 3 full chunks), updating live progress
+   * percentage in [telemetry].
+   */
+  suspend fun prepareFirstChunkAt(positionMs: Long): Boolean {
+    isPausedForOriginalAudio.set(false)
+    if (audioStreamUrl.isBlank() || totalChunks <= 0) return false
+    val startChunk = WavHeaderBuilder.positionMsToChunkIndex(positionMs, activeStepSamples)
+      .coerceIn(0, (totalChunks - 1).coerceAtLeast(0))
+    currentTargetChunk.set(startChunk)
+
+    val cacheKey = diskCache.keyFor(videoId, quality, startChunk)
+    if (diskCache.contains(cacheKey)) {
+      _telemetry.update {
+        it.copy(
+          phase = EnginePhase.BUFFERED_READY,
+          activeChunkIndex = startChunk,
+          firstChunkProgressPercent = 100,
+        )
+      }
+      scheduleLookAhead(startChunk)
+      return true
+    }
+
+    _telemetry.update {
+      it.copy(
+        phase = EnginePhase.PREPARING_FIRST_CHUNK,
+        activeChunkIndex = startChunk,
+        firstChunkProgressPercent = 10,
+      )
+    }
+
+    // Only schedule the single target chunk first so all CPU cores focus 100% on starting playback fast
+    val deferred = ensureChunkScheduled(startChunk)
+    return try {
+      deferred.await()
+      _telemetry.update { it.copy(firstChunkProgressPercent = 100) }
+      // Now that playback is ready to start immediately, kick off background look-ahead
+      if (!isPausedForOriginalAudio.get()) {
+        scheduleLookAhead(startChunk)
+      }
+      true
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: Exception) {
+      Log.e(TAG, "First chunk $startChunk preparation failed", e)
+      _telemetry.update {
+        it.copy(
+          phase = EnginePhase.ERROR,
+          firstChunkProgressPercent = 0,
+          errorMessage = e.message,
+        )
+      }
+      false
+    }
+  }
+
+  /**
    * Immediately cancels obsolete chunk processing jobs on Seek and kicks off look-ahead prefetch
-   * for [chunkIndex], [chunkIndex + 1], and [chunkIndex + 2].
+   * for [chunkIndex] + [SeparationQuality.lookAheadChunks].
    */
   fun onSeekToChunk(chunkIndex: Int) {
     val safeChunk = chunkIndex.coerceIn(0, (totalChunks - 1).coerceAtLeast(0))
     currentTargetChunk.set(safeChunk)
-    val keepRange = safeChunk..(safeChunk + LOOK_AHEAD_CHUNKS)
+    val lookAhead = quality.lookAheadChunks
+    val keepRange = safeChunk..(safeChunk + lookAhead)
 
     inFlightJobs.entries.toList().forEach { (idx, job) ->
       if (idx !in keepRange) {
@@ -214,7 +284,8 @@ class AudioChunkPipeline(
 
     // 2. Cancel stale jobs if this request represents a seek jump
     val prevTarget = currentTargetChunk.get()
-    if (chunkIndex < prevTarget || chunkIndex > prevTarget + LOOK_AHEAD_CHUNKS + 1) {
+    val lookAhead = quality.lookAheadChunks
+    if (chunkIndex < prevTarget || chunkIndex > prevTarget + lookAhead + 1) {
       onSeekToChunk(chunkIndex)
     } else {
       currentTargetChunk.set(chunkIndex)
@@ -237,7 +308,8 @@ class AudioChunkPipeline(
 
   private fun scheduleLookAhead(baseChunk: Int) {
     val maxIdx = (totalChunks - 1).coerceAtLeast(0)
-    for (offset in 0..LOOK_AHEAD_CHUNKS) {
+    val lookAhead = quality.lookAheadChunks
+    for (offset in 0..lookAhead) {
       val target = baseChunk + offset
       if (target <= maxIdx) {
         ensureChunkScheduled(target)
@@ -290,6 +362,14 @@ class AudioChunkPipeline(
     return deferred
   }
 
+  /**
+   * Single-Pass Overlap-Add Chunk Processing (2x faster than double-inference):
+   * - Decodes exact [chunkSamples] starting at `chunkIndex * stepSamples`.
+   * - Runs ONE single ONNX / STFT pass (never two!).
+   * - Smoothly Hann-crossfades the head `[0, overlapSamples)` with the trailing overlap tail saved
+   *   from chunk `chunkIndex - 1`, saves `[stepSamples, chunkSamples)` for chunk `chunkIndex + 1`,
+   *   and emits exact `stepSamples` as 16-bit Stereo PCM.
+   */
   private suspend fun processChunkWithOverlap(
     vid: String,
     url: String,
@@ -298,16 +378,19 @@ class AudioChunkPipeline(
   ): ByteArray {
     coroutineContext.ensureActive()
     val chunkSamples = config.chunkSamples
-    val overlapSamples = qual.overlapSamples(config.sampleRate).coerceAtMost(chunkSamples / 4)
-    val startSample = chunkIndex.toLong() * chunkSamples.toLong()
+    val overlapSamples = qual.overlapSamplesForChunk(chunkSamples)
+    val stepSamples = qual.stepSamplesForChunk(chunkSamples)
+    val startSample = chunkIndex.toLong() * stepSamples.toLong()
+    val isFirstChunk = _telemetry.value.phase == EnginePhase.PREPARING_FIRST_CHUNK
 
-    // Decode exact chunk + trailing overlapSamples of real audio so shifted window covers
-    // [startSample + overlapSamples, startSample + chunkSamples + overlapSamples) with zero trailing silence.
-    val decodeTotalSamples = chunkSamples + overlapSamples
+    if (isFirstChunk) {
+      _telemetry.update { it.copy(firstChunkProgressPercent = 25) }
+    }
+
     val decodedStereoFloat = decodeAudioWindowTo44100Stereo(
       streamUrl = url,
       startSample44100 = startSample,
-      targetFrames = decodeTotalSamples,
+      targetFrames = chunkSamples,
     )
 
     coroutineContext.ensureActive()
@@ -316,79 +399,76 @@ class AudioChunkPipeline(
     }
 
     val startTimeMs = System.currentTimeMillis()
-    val separatedCore: FloatArray
-    val nextTail: FloatArray
+    val separatedFull: FloatArray
 
     inferenceSemaphore.withPermit {
       coroutineContext.ensureActive()
       if (vid != videoId || isPausedForOriginalAudio.get()) {
         throw CancellationException("Audio chunk $chunkIndex cancelled prior to ONNX inference")
       }
+      if (isFirstChunk) {
+        _telemetry.update { it.copy(firstChunkProgressPercent = 45) }
+      }
       if (!separator.ensureInitialized()) {
         throw IllegalStateException("ONNX Runtime failed to initialize Kim_Vocal_2.onnx")
       }
       _telemetry.update {
         it.copy(
-          phase = EnginePhase.PROCESSING,
+          phase = if (isFirstChunk) EnginePhase.PREPARING_FIRST_CHUNK else EnginePhase.PROCESSING,
           activeChunkIndex = chunkIndex,
+          firstChunkProgressPercent = if (isFirstChunk) 65 else it.firstChunkProgressPercent,
           delegateName = separator.activeExecutionProvider,
           precision = separator.activeModeLabel,
         )
       }
 
-      // Main chunk slice: exact [startSample, startSample + chunkSamples)
       val mainInput = FloatArray(chunkSamples * 2)
       val mainCopyLen = minOf(mainInput.size, decodedStereoFloat.size)
       if (mainCopyLen > 0) {
         decodedStereoFloat.copyInto(mainInput, 0, 0, mainCopyLen)
       }
-      separatedCore = separator.separateStereoChunk(mainInput)
+      // Single inference pass only! (Cuts processing time in half vs double-pass)
+      separatedFull = separator.separateStereoChunk(
+        interleavedStereo = mainInput,
+        monoFastMode = qual.monoFastStft,
+      )
+    }
 
-      // Shifted boundary slice: full chunkSamples covering [startSample + overlapSamples, startSample + chunkSamples + overlapSamples)
-      // Its trailing overlapSamples [chunkSamples - overlapSamples .. chunkSamples) align sample-for-sample with chunk (k+1)'s head.
-      val hasNextChunk = chunkIndex + 1 < totalChunks
-      if (overlapSamples > 0 && hasNextChunk && decodedStereoFloat.size >= (chunkSamples + overlapSamples) * 2) {
-        coroutineContext.ensureActive()
-        val shiftedInput = FloatArray(chunkSamples * 2)
-        val shiftedOffset = overlapSamples * 2
-        decodedStereoFloat.copyInto(
-          destination = shiftedInput,
-          destinationOffset = 0,
-          startIndex = shiftedOffset,
-          endIndex = shiftedOffset + chunkSamples * 2,
-        )
-        val shiftedSeparated = separator.separateStereoChunk(shiftedInput)
-        nextTail = FloatArray(overlapSamples * 2)
-        val tailStart = (chunkSamples - overlapSamples) * 2
-        shiftedSeparated.copyInto(nextTail, 0, tailStart, tailStart + overlapSamples * 2)
-      } else {
-        nextTail = FloatArray(0)
+    // Apply Hann Window Crossfade on the head [0, overlapSamples) with previous chunk's tail
+    val prevTail = overlapTailCache.remove(chunkIndex - 1)
+    if (prevTail != null && prevTail.size >= overlapSamples * 2 && overlapSamples > 0) {
+      val currentHead = separatedFull.copyOfRange(0, overlapSamples * 2)
+      val crossfaded = StftProcessor.hannCrossfadeStereo(prevTail, currentHead, overlapSamples)
+      crossfaded.copyInto(separatedFull, destinationOffset = 0)
+    }
+
+    // Save trailing [stepSamples, chunkSamples) as overlap tail for chunk (chunkIndex + 1)
+    if (overlapSamples > 0 && chunkIndex + 1 < totalChunks) {
+      val tailStart = stepSamples * 2
+      val tailLen = overlapSamples * 2
+      if (tailStart + tailLen <= separatedFull.size) {
+        overlapTailCache[chunkIndex] = separatedFull.copyOfRange(tailStart, tailStart + tailLen)
       }
     }
 
-    // Apply Hann Window Crossfade with the previous chunk's sample-aligned overlap tail
-    val prevTail = overlapTailCache.remove(chunkIndex - 1)
-    if (prevTail != null && prevTail.size >= overlapSamples * 2 && overlapSamples > 0) {
-      val currentHead = separatedCore.copyOfRange(0, overlapSamples * 2)
-      val crossfaded = StftProcessor.hannCrossfadeStereo(prevTail, currentHead, overlapSamples)
-      crossfaded.copyInto(separatedCore, destinationOffset = 0)
-    }
+    val emittedStereo = separatedFull.copyOf(stepSamples * 2)
+    val elapsed = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(1L)
+    val stepDurationSec = stepSamples.toDouble() / config.sampleRate.toDouble()
+    val speedFactor = (stepDurationSec / (elapsed / 1000.0)).toFloat().coerceIn(0.05f, 99.9f)
 
-    if (nextTail.isNotEmpty()) {
-      overlapTailCache[chunkIndex] = nextTail
-    }
-
-    val elapsed = System.currentTimeMillis() - startTimeMs
     _telemetry.update {
       it.copy(
         phase = EnginePhase.BUFFERED_READY,
         chunksProcessed = it.chunksProcessed + 1,
         lastChunkLatencyMs = elapsed,
+        separationSpeedFactor = speedFactor,
+        firstChunkProgressPercent = 100,
         delegateName = separator.activeExecutionProvider,
+        precision = separator.activeModeLabel,
       )
     }
 
-    val fullPcm = MdxNetVocalSeparator.floatStereoToPcm16(separatedCore)
+    val fullPcm = MdxNetVocalSeparator.floatStereoToPcm16(emittedStereo)
     val expectedBytes = expectedChunkByteSize(chunkIndex)
     return if (fullPcm.size > expectedBytes) fullPcm.copyOf(expectedBytes) else fullPcm
   }
@@ -575,22 +655,25 @@ class AudioChunkPipeline(
 
   private fun expectedChunkByteSize(chunkIndex: Int): Int {
     val totalPcmBytes = WavHeaderBuilder.durationMsToPcmBytes(durationMs)
-    val chunkStartByte = chunkIndex.toLong() * config.chunkPcmBytes.toLong()
+    val stepBytes = activeStepPcmBytes.toLong()
+    val chunkStartByte = chunkIndex.toLong() * stepBytes
     val remaining = (totalPcmBytes - chunkStartByte).coerceAtLeast(0L)
-    return minOf(config.chunkPcmBytes.toLong(), remaining).toInt()
+    return minOf(stepBytes, remaining).toInt()
   }
 
   private fun updateBufferedAheadEstimate(currentChunk: Int) {
     val vid = videoId
     val qual = quality
+    val lookAhead = qual.lookAheadChunks
     var cachedAhead = 0
-    for (offset in 0..LOOK_AHEAD_CHUNKS) {
+    for (offset in 0..lookAhead) {
       val idx = currentChunk + offset
       if (idx < totalChunks && diskCache.contains(diskCache.keyFor(vid, qual, idx))) {
         cachedAhead++
       }
     }
-    val seconds = (cachedAhead * config.chunkDurationSeconds).toFloat()
+    val stepSeconds = activeStepSamples.toDouble() / config.sampleRate.toDouble()
+    val seconds = (cachedAhead * stepSeconds).toFloat()
     _telemetry.update { it.copy(bufferedAheadSeconds = seconds, activeChunkIndex = currentChunk) }
   }
 
