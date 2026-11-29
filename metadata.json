@@ -1,0 +1,6 @@
+{
+  "name": "صفاء",
+  "description": "مشغّل يوتيوب بدون إعلانات مع عزل موسيقى احترافي محلياً على الهاتف باستخدام نموذج MDX-Net (Kim_Vocal_2.onnx) ودعم SponsorBlock.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

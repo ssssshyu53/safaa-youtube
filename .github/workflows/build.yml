@@ -1,0 +1,137 @@
+name: Build & Release Safaa (On-Device MDX-Net Vocal Separator)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Model Prep, Tests, APK Build & Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ====================================================================
+      # Stage 1: Model Prep, FP16 Conversion & Automated Quality Gate
+      # ====================================================================
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python ML & ONNX dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install onnx onnxruntime onnxconverter-common numpy scipy requests
+
+      - name: Prepare, convert, and quality-gate Kim_Vocal_2.onnx
+        run: |
+          python3 scripts/prepare_model.py
+          test -s app/src/main/assets/kim_vocal_2.onnx
+          test -s app/src/main/assets/model_config.json
+          test -s app/src/main/assets/test_stft_reference.json
+          ls -lh app/src/main/assets/
+          cat model_report.md >> "$GITHUB_STEP_SUMMARY"
+
+      # ====================================================================
+      # Stage 2: JDK 17, Android SDK & JUnit Verification Tests
+      # ====================================================================
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle with Caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+          fi
+
+      - name: Generate CI Debug & Release Keystores if missing
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ ! -f "my-upload-key.jks" ]; then
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}" \
+              -alias upload \
+              -keypass "${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Safaa Release,O=SafaaAudio,C=US"
+          fi
+
+      - name: Run Unit Tests (STFT/iSTFT, Virtual WAV Seek, SponsorBlock)
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:testDebugUnitTest --stacktrace
+          else
+            gradle :app:testDebugUnitTest --stacktrace
+          fi
+
+      # ====================================================================
+      # Stage 3: Build Signed Debug & Release APKs (arm64-v8a & armeabi-v7a)
+      # ====================================================================
+      - name: Build Debug & Release APKs
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+          else
+            gradle :app:assembleDebug :app:assembleRelease --stacktrace
+          fi
+          mkdir -p release-apks
+          cp app/build/outputs/apk/release/app-release.apk release-apks/Safaa-VocalSeparator-v1.0.0-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-apks/Safaa-VocalSeparator-v1.0.0-debug.apk
+          ls -lh release-apks/
+
+      # ====================================================================
+      # Stage 4: Publish Artifacts & GitHub Release
+      # ====================================================================
+      - name: Upload APK Artifacts & Model Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: safaa-apks-and-report
+          path: |
+            release-apks/*.apk
+            model_report.md
+            app/src/main/assets/model_config.json
+
+      - name: Create GitHub Release with Direct APK Download
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-${{ github.run_number }}
+          name: "Safaa v1.0.0 (Build #${{ github.run_number }})"
+          body_path: model_report.md
+          files: |
+            release-apks/Safaa-VocalSeparator-v1.0.0-release.apk
+            release-apks/Safaa-VocalSeparator-v1.0.0-debug.apk
+          make_latest: true
