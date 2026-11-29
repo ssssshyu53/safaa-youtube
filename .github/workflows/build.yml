@@ -50,7 +50,7 @@ jobs:
           cat model_report.md >> "$GITHUB_STEP_SUMMARY"
 
       # ====================================================================
-      # Stage 2: JDK 21, Android SDK, Gradle 9.3.1 & Unit Tests
+      # Stage 2: JDK 21, Pre-installed Android SDK, Gradle 9.3.1 & Unit Tests
       # ====================================================================
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -58,12 +58,18 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK Licenses
+      - name: Configure Pre-installed Android SDK & Accept Licenses
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          else
+            yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          fi
 
       - name: Set up Gradle 9.3.1 with Caching
         uses: gradle/actions/setup-gradle@v4
@@ -99,14 +105,14 @@ jobs:
           gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       # ====================================================================
-      # Stage 3: Build Signed Debug & Release APKs (arm64-v8a & armeabi-v7a)
+      # Stage 3: Build Signed Debug & Release APKs
       # ====================================================================
       - name: Build Debug & Release APKs
         run: |
           gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
           mkdir -p release-apks
-          cp app/build/outputs/apk/release/app-release.apk release-apks/Safaa-VocalSeparator-v1.0.0-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk release-apks/Safaa-VocalSeparator-v1.0.0-debug.apk
+          find app/build/outputs/apk/release -name "*.apk" -exec cp {} release-apks/ \;
+          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} release-apks/ \;
           ls -lh release-apks/
 
       # ====================================================================
@@ -129,6 +135,5 @@ jobs:
           name: "Safaa v1.0.0 (Build #${{ github.run_number }})"
           body_path: model_report.md
           files: |
-            release-apks/Safaa-VocalSeparator-v1.0.0-release.apk
-            release-apks/Safaa-VocalSeparator-v1.0.0-debug.apk
+            release-apks/*.apk
           make_latest: true
