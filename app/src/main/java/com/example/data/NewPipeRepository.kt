@@ -31,6 +31,14 @@ data class VideoQualityOption(
   val codec: String = "",
 )
 
+data class AudioStreamCandidate(
+  val url: String,
+  val bitrateKbps: Int,
+  val mimeType: String,
+  val contentLengthBytes: Long = -1L,
+  val durationMs: Long = 0L,
+)
+
 data class ExtractedStreamBundle(
   val videoId: String,
   val canonicalUrl: String,
@@ -43,6 +51,10 @@ data class ExtractedStreamBundle(
   val audioStreamUrl: String,
   val audioBitrateKbps: Int,
   val audioMimeType: String,
+  val uploadAudioUrl: String = audioStreamUrl,
+  val uploadAudioBitrateKbps: Int = audioBitrateKbps,
+  val uploadAudioMimeType: String = audioMimeType,
+  val uploadAudioSizeBytes: Long = -1L,
   val customUserAgent: String? = null,
   val attachCookies: Boolean = false,
   val sendOriginHeaders: Boolean = false,
@@ -122,6 +134,7 @@ class NewPipeRepository {
     val defaultVideo = selectPreferredH264Default(allVideoOptions)
 
     val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
+    val lightestUploadAudio = selectLightestUploadAudioStream(streamInfo.audioStreams, durationMs)
     val audioUrl = if (preferProgressive && !defaultVideo.isVideoOnly) {
       defaultVideo.url
     } else {
@@ -141,8 +154,12 @@ class NewPipeRepository {
       videoOptions = allVideoOptions,
       selectedVideo = defaultVideo,
       audioStreamUrl = audioUrl,
-      audioBitrateKbps = (bestAudio?.averageBitrate ?: 128).coerceAtLeast(128),
+      audioBitrateKbps = (bestAudio?.averageBitrate ?: 128).coerceAtLeast(48),
       audioMimeType = bestAudio?.format?.mimeType ?: "audio/mp4",
+      uploadAudioUrl = lightestUploadAudio?.url ?: audioUrl,
+      uploadAudioBitrateKbps = lightestUploadAudio?.bitrateKbps ?: (bestAudio?.averageBitrate ?: 128).coerceAtLeast(48),
+      uploadAudioMimeType = lightestUploadAudio?.mimeType ?: (bestAudio?.format?.mimeType ?: "audio/mp4"),
+      uploadAudioSizeBytes = lightestUploadAudio?.contentLengthBytes ?: -1L,
       customUserAgent = inferredUserAgent,
       attachCookies = attachCookies,
       sendOriginHeaders = inferredSendOrigin,
@@ -328,6 +345,26 @@ class NewPipeRepository {
     return pool.maxByOrNull { it.averageBitrate }
   }
 
+  private fun selectLightestUploadAudioStream(
+    streams: List<AudioStream>,
+    durationMs: Long,
+  ): AudioStreamCandidate? {
+    val candidates = streams
+      .filter { !it.content.isNullOrBlank() }
+      .map { stream ->
+        val rawKbps = stream.averageBitrate.takeIf { it > 0 } ?: 128
+        val estBytes = if (durationMs > 0L) (durationMs * rawKbps) / 8L else -1L
+        AudioStreamCandidate(
+          url = stream.content,
+          bitrateKbps = rawKbps,
+          mimeType = stream.format?.mimeType ?: "audio/mp4",
+          contentLengthBytes = estBytes,
+          durationMs = durationMs,
+        )
+      }
+    return selectLightestAudioCandidate(candidates)
+  }
+
   companion object {
     @Volatile
     private var initialized = false
@@ -402,6 +439,28 @@ class NewPipeRepository {
         ?: options.firstOrNull { it.resolutionHeight == 360 }
         ?: options.firstOrNull { it.resolutionHeight in 360..1080 }
         ?: options.first()
+    }
+
+    /**
+     * Selects the lightest pure audio track suitable for fast cloud vocal upload (<= 44 MB):
+     * 1. Sweet-spot 48–70 kbps (M4A ~48k or Opus/WebM 50–70k) — smallest upload with clean vocals.
+     * 2. Fallback to lowest bitrate <= 128 kbps if no 48–70k track exists.
+     * 3. Fallback to lowest bitrate available.
+     */
+    fun selectLightestAudioCandidate(candidates: List<AudioStreamCandidate>): AudioStreamCandidate? {
+      if (candidates.isEmpty()) return null
+      val idealBand = candidates.filter { it.bitrateKbps in 40..75 }
+      if (idealBand.isNotEmpty()) {
+        return idealBand.sortedWith(
+          compareBy<AudioStreamCandidate> { it.bitrateKbps }
+            .thenByDescending { if (it.mimeType.contains("mp4", true) || it.mimeType.contains("m4a", true)) 1 else 0 }
+        ).first()
+      }
+      val under128 = candidates.filter { it.bitrateKbps in 1..128 }
+      if (under128.isNotEmpty()) {
+        return under128.minByOrNull { it.bitrateKbps }
+      }
+      return candidates.minByOrNull { it.bitrateKbps }
     }
   }
 }

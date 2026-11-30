@@ -1,16 +1,16 @@
 <div align="center">
 
 # 🎧 صفاء — Safaa
-### مشغّل يوتيوب هجين للأندرويد بدون إعلانات مع عزل موسيقي احترافي بالذكاء الاصطناعي المحلي (On-Device AI)
+### مشغّل يوتيوب هجين للأندرويد بدون إعلانات مع عزل موسيقي سحابي فائق الجودة (BS-RoFormer + HLS)
 
 ![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)
-![Media3](https://img.shields.io/badge/Media3%20ExoPlayer-1.8.0-FF6F00?style=for-the-badge)
-![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-1.20.0%20XNNPACK-005CED?style=for-the-badge)
+![Media3](https://img.shields.io/badge/Media3%20ExoPlayer%20%2B%20HLS-1.8.0-FF6F00?style=for-the-badge)
+![BS-RoFormer](https://img.shields.io/badge/Cloud%20AI-BS--RoFormer%20HLS-00BFA5?style=for-the-badge)
 ![RTL Arabic](https://img.shields.io/badge/UI-Arabic%20RTL%20%7C%20Obsidian%20Dark-10B981?style=for-the-badge)
 
-**صفاء** هو تطبيق أندرويد مفتوح المصدر يجمع بين **تصفح يوتيوب الأصلي الكامل بحسابك (اشتراكاتك، اقتراحاتك، قوائمك، التعليقات)** وبين **مشغّل أصلي فائق السرعة بدون إعلانات** ومحرّك **عزل صوتي محلي (MDX-Net — `Kim_Vocal_2.onnx`)** يعمل بالكامل على معالج هاتفك دون أي خوادم خارجية أو اشتراكات أو FFmpeg.
+**صفاء** هو تطبيق أندرويد خفيف الوزن (< 15 ميجابايت) يجمع بين **تصفح يوتيوب الأصلي الكامل بحسابك (اشتراكاتك، اقتراحاتك، قوائمك، التعليقات)** وبين **مشغّل أصلي فائق السرعة بدون إعلانات** ومحرّك **عزل صوتي سحابي (BS-RoFormer + ZeroGPU + HLS Telegram Cache عبر Cloudflare Worker)** لبث الصوت البشري الصافي فوراً بدون إجهاد معالج الهاتف أو البطارية.
 
 </div>
 
@@ -20,10 +20,10 @@
 
 - [المزايا الرئيسية](#-المزايا-الرئيسية)
 - [المعمارية التقنية](#-المعمارية-التقنية)
-- [محرك العزل الصوتي المحلي وتسريع المعالج](#-محرك-العزل-الصوتي-المحلي-وتسريع-المعالج)
+- [تدفق العزل السحابي (BS-RoFormer HLS)](#-تدفق-العزل-السحابي-bs-roformer-hls)
 - [هيكل المشروع](#-هيكل-المشروع)
 - [متطلبات التشغيل والبناء المحلي](#-متطلبات-التشغيل-والبناء-المحلي)
-- [تجهيز نموذج الذكاء الاصطناعي وبوابة الجودة](#-تجهيز-نموذج-الذكاء-الاصطناعي-وبوابة-الجودة)
+- [إعداد مفتاح العزل السحابي (SAFAA_API_KEY)](#-إعداد-مفتاح-العزل-السحابي-safaa_api_key)
 - [البناء والنشر التلقائي (GitHub Actions)](#-البناء-والنشر-التلقائي-github-actions)
 - [الاختبارات الآلية](#-الاختبارات-الآلية)
 - [الخصوصية والأمان](#-الخصوصية-والأمان)
@@ -33,13 +33,14 @@
 
 ## ✨ المزايا الرئيسية
 
-### 🎙️ 1. عزل موسيقي احترافي 100% محلياً (On-Device AI)
-- يعتمد على نموذج **`Kim_Vocal_2.onnx` (MDX-Net)** عبر **ONNX Runtime Android (`XNNPACK`)** مع معالجة إشارات **STFT / iSTFT** دقيقة باستخدام **JTransforms** بتردد `44.1kHz Stereo`.
-- **تبديل فوري بين وضعين:**
-  - **الصوت الأصلي (Original Audio):** تشغيل مباشر وفوري للفيديو دون إشراك محرك العزل مطلقاً لتوفير البطارية وضمان عدم وجود أي تأخير.
-  - **بدون موسيقى (AI Vocals):** يجهّز **المقطع الأول فقط** مع شريط تقدم ونسبة مئوية (`جاري تجهيز العزل الصوتي... XX%`) ثم يبدأ التشغيل فوراً بينما يستكمل العزل المسبق في الخلفية مع كاش قرصي (Disk LRU Cache بسعة 200MB).
-- **مؤشر سرعة حي (Live Telemetry):** يعرض سرعة المعالجة اللحظية على هاتفك (مثل `سرعة العزل: 1.4x (XXXms)`)، وحجم البفر المسبق، والدقة النشطة، ومزوّد التنفيذ (`XNNPACK` / `CPU`).
-- **بديل طيفي فوري (STFT Spectral DSP Fallback):** يعمل تلقائياً في حال عدم تضمين ملف `.onnx` في النسخة التجريبية (Debug)، لضمان فاعلية العزل الصوتي في كل الحالات.
+### ☁️ 1. عزل موسيقي سحابي فائق الجودة (BS-RoFormer + HLS)
+- **تطبيق خفيف (< 15 MB):** لا يضمّن أي نماذج ضخمة داخل الـ APK ولا يستهلك معالج الهاتف أو البطارية.
+- **فحص الكاش السحابي أولاً:** إذا سبق عزل الفيديو من قبل، يعيد الخادم رابط بث **HLS (`.m3u8`)** في أقل من ثانية واحدة ليبدأ التشغيل الفوري.
+- **رفع متدفق ذكي (Zero-RAM Streaming Upload):** يختار أخف مسار صوتي خام (`48–70 kbps` M4A/Opus) بحد أمان `44 MB` ويرفعه بالتدفق المباشر من ملف مؤقت يُحذف تلقائياً فور الانتهاء أو الإلغاء.
+- **مقاومة انقطاع الاتصال والمهلات:** في حال رد الخادم بـ `HTTP 202` أو انتهاء مهلة القراءة بعد اكتمال الرفع، يتحول التطبيق تلقائياً لاستطلاع `/status/{videoId}` كل 5 ثوانٍ دون فقدان العملية.
+- **تبديل فوري بين وضعين مع الحفاظ على موضع التشغيل:**
+  - **الصوت الأصلي:** تشغيل مباشر وفوري للفيديو بدون أي طلبات للخادم السحابي.
+  - **بدون موسيقى (صفاء AI):** دمج مسار الفيديو (`H.264`) مع بث الصوت المعزول (`HLS .m3u8`) عبر `MergingMediaSource` مع الاحتفاظ بالثانية الحالية (`currentPositionMs`) وإمكانية العودة السريعة للصوت الأصلي أثناء الانتظار.
 
 ### 🌐 2. تجربة يوتيوب هجينة بدون إعلانات (Hybrid YouTube Client)
 - تصفح يوتيوب بواجهته المألوفة مع تسجيل الدخول الكامل بحساب جوجل (الاشتراكات، الصفحة الرئيسية، القوائم، التعليقات).
@@ -48,7 +49,7 @@
 - **وضع التراجع السلس للمتصفح (Web Fallback + Web Audio Vocal Isolation):** في حال قيّد يوتيوب استخراج بث معين مؤقتاً، يمكن تشغيل الفيديو بدون إعلانات داخل المتصفح مع فلتر عزل صوتي حي عبر Web Audio API.
 
 ### 🎬 3. مشغّل فيديو أصلي متين (`Media3 ExoPlayer` + `TextureView`)
-- **عرض مستقر بدون شاشة سوداء:** يستخدم `TextureView` (`safaa_texture_player_view.xml`) في المشغّل المدمج وشاشة المشغّل الكامل لتجنب تعارض `SurfaceView` مع `WebView` وحركة Jetpack Compose، مع تفريغ آمن للموارد في `onRelease`.
+- **عرض مستقر بدون شاشة سوداء:** يستخدم `TextureView` (`res/layout/view_safaa_player.xml`) في المشغّل المدمج وشاشة المشغّل الكامل لتجنب تعارض `SurfaceView` مع `WebView` وحركة Jetpack Compose، مع تفريغ آمن (`playerView.player = null`) في `onRelease`.
 - **أولوية ترميز H.264 (`avc1`):** يختار مسارات `H.264 / MP4` (720p / 480p / 360p) افتراضياً ويستبعد `AV1 (av01)` عند توفر بدائل متوافقة، مع تفعيل **التبديل التلقائي لفك التشفير البرمجي** (`DefaultRenderersFactory.setEnableDecoderFallback(true)`).
 - **استخراج بث مقاوم للأخطاء (4 طبقات):**
   1. التقاط مباشر من جلسة WebView الموثقة (مع تنظيف معاملات `range` و`ump` غير الموقّعة).
@@ -62,7 +63,7 @@
 
 ## 🏗️ المعمارية التقنية
 
-يتبع المشروع معمارية **MVVM + Unidirectional StateFlow** نظيفة وخفيفة باستخدام Constructor Injection (`SafaaContainer`) بدون تعقيد غير ضروري:
+يتبع المشروع معمارية **MVVM + Unidirectional StateFlow** خفيفة باستخدام Constructor Injection (`SafaaContainer`):
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
@@ -77,39 +78,31 @@
 │  • ExoPlayer + Decoder Fallback    │   │  • NewPipeRepository (H.264 prio) │
 │  • DefaultHttpDataSource (No 403)  │   │  • InnerTubeFallbackExtractor     │
 │  • Original: Direct Video+Audio    │   │  • WebViewStreamCaptureCache      │
-│  • AI Mode: Video + Virtual WAV    │   │  • SponsorBlockRepository         │
-│  • SafaaPlaybackService (Media3)   │   └───────────────────────────────────┘
+│  • AI Mode: MergingMediaSource     │   │  • SponsorBlockRepository         │
+│    (H.264 Video + Cloud HLS .m3u8) │   └───────────────────────────────────┘
+│  • SafaaPlaybackService (Media3)   │
 └───────────────────────┬────────────┘
-                        │ Seekable PCM Stream (44.1kHz Stereo WAV)
+                        │ HTTPS + X-Safaa-Key (Origin-Scoped)
                         ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                  On-Device AI Separation Pipeline                          │
-│  VirtualVocalWavDataSource ──► AudioChunkPipeline (Single-Pass OLA + LRU)  │
-│      ├── MediaExtractor + MediaCodec (Zero-FFmpeg Audio Decode/Resample)   │
-│      ├── StftProcessor (JTransforms 6144-pt FFT / Mono & Stereo Modes)     │
-│      ├── MdxNetVocalSeparator (ONNX Runtime · XNNPACK · 2-4 CPU Threads)   │
-│      ├── SpectralVocalIsolator (Zero-Model Instant STFT DSP Fallback)      │
-│      └── AudioDiskLruCache (200 MB On-Device Separated Chunk Cache)        │
+│                  CloudVocalRepository (OkHttp Streaming)                   │
+│  1. GET  {WORKER_BASE_URL}/status/{videoId}  ──► Instant HLS Cache Hit     │
+│  2. GET  Lightest Audio (48-70kbps, <= 44MB) ──► cacheDir/cloud_uploads    │
+│  3. POST {WORKER_BASE_URL}/process?videoId=  ──► Zero-RAM File Stream      │
+│  4. Poll /status/{videoId} (4s/5s, max 5m)   ──► BS-RoFormer ZeroGPU HLS   │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## ⚡ محرك العزل الصوتي المحلي وتسريع المعالج
+## ☁️ تدفق العزل السحابي (BS-RoFormer HLS)
 
-تم هندسة خط العزل الصوتي خصيصاً ليعمل بسلاسة على معالجات الهواتف المتوسطة والرائدة:
-
-1. **بدون `FP16` البطيء على ARM CPU:** تحويل النموذج إلى FP16 يؤدي إلى محاكاة برمجية بطيئة جداً على أغلب معالجات الهواتف؛ لذلك يعتمد خط التجهيز على **`FP32_OPT`** (تحسين الرسم البياني `ORT_ENABLE_EXTENDED`) ومقارنته آلياً مع **`INT8_DYNAMIC`** لاختيار الأسرع فعلياً.
-2. **تمريرة استدلال واحدة (Single-Pass Overlap-Add):** إلغاء التشغيل المزدوج للنموذج لكل مقطع وتخزين ذيل المقطع السابق لعمل دمج Hann سلس — مما يضاعف سرعة العزل فوراً (**2x**).
-3. **ضبط دقيق لـ ONNX Runtime:** تفعيل **`XNNPACK`** مع بديل `CPU`، ضبط `intra_op_num_threads` بين `2` و`4` أنوية (`cores / 2`)، و`inter_op_num_threads = 1`، و`ExecutionMode.SEQUENTIAL`، وتحميل ملف النموذج مباشرة عبر مساره من `filesDir` بدون ضغط داخل الـ APK (`noCompress += "onnx"`).
-
-### أوضاع جودة وسرعة العزل في الإعدادات
-
-| الوضع | المعرّف | نسبة التداخل | معالجة STFT | مقاطع التجهيز المسبق | الاستخدام الموصى به |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **عزل فائق السرعة (افتراضي)** | `ULTRA_FAST` | `10%` | أحادية سريعة (`Mono Fast`) | `1` | موصى به لمعظم هواتف أندرويد لتشغيل فوري بدون تقطيع |
-| **متوازن ستيريو** | `ECO_FAST` | `12%` | ستيريو (`Stereo`) | `1` | توازن ممتاز بين نقاء الستيريو واستهلاك البطارية |
-| **جودة استوديو ستيريو** | `HIGH_OVERLAP` | `15%` | ستيريو (`Stereo`) | `2` | الهواتف الرائدة لأقصى نعومة في الانتقالات الصوتية |
+| المرحلة | الحالة الظاهرة للمستخدم | الإجراء التقني |
+| :--- | :--- | :--- |
+| **1. فحص الكاش** | `جاري التحقق من الكاش السحابي...` | `GET /status/{videoId}` مع ترويسة `X-Safaa-Key`. إذا كان `cached == true && status == "ready"` يبدأ البث فوراً. |
+| **2. تجهيز ورفع** | `جاري تجهيز ورفع الصوت (XX%)...` | تنزيل أخف مسار صوتي (`48–70kbps`, حد أقصى `44 MB`) إلى ملف مؤقت ورفعه بالتدفق لـ `POST /process?videoId=...`. |
+| **3. عزل BS-RoFormer** | `جاري عزل الموسيقى بالذكاء الاصطناعي (BS-RoFormer)...` | انتظار استجابة العامل السحابي أو الاستطلاع الدوري `/status/{videoId}` عند `202` أو مهلة الشبكة. |
+| **4. جاهز للبث** | `تم العزل السحابي ✨` | تشغيل `MergingMediaSource(videoSource, HlsMediaSource)` في ExoPlayer مع الحفاظ على موضع الفيديو وحذف الملف المؤقت فوراً. |
 
 ---
 
@@ -117,35 +110,22 @@
 
 ```text
 .
+├── .env.example                          # تعريف متغير SAFAA_API_KEY لـ Secrets Gradle Plugin
 ├── .github/
 │   └── workflows/
-│       └── build.yml                     # خط CI/CD (تجهيز النموذج، الاختبارات، بناء APK، النشر)
-├── scripts/
-│   ├── prepare_model.py                  # تنزيل Kim_Vocal_2.onnx + مقارنة FP32_OPT/INT8 + بوابة الجودة
-│   └── requirements.txt                  # اعتماديات Python (onnx, onnxruntime, numpy, huggingface_hub)
+│       └── build.yml                     # خط CI/CD (الاختبارات، بناء Debug/Release APK، النشر)
 ├── app/
-│   ├── build.gradle.kts                  # إعدادات Android (API 24..36, Compose, noCompress onnx)
-│   ├── proguard-rules.pro                # قواعد حماية ONNX Runtime و @JavascriptInterface و NewPipe
+│   ├── build.gradle.kts                  # إعدادات Android (API 24..36, Compose, Media3 HLS)
+│   ├── proguard-rules.pro                # قواعد حماية @JavascriptInterface و NewPipe و OkHttp
 │   └── src/
 │       ├── main/
-│       │   ├── assets/
-│       │   │   ├── model_config.json     # إعدادات النموذج والأبعاد وتقرير بوابة الجودة
-│       │   │   └── kim_vocal_2.onnx      # (يُولّد تلقائياً عبر prepare_model.py أو GitHub Actions)
 │       │   ├── res/layout/
-│       │   │   └── safaa_texture_player_view.xml  # PlayerView بـ TextureView لمنع الشاشة السوداء
+│       │   │   └── view_safaa_player.xml # PlayerView بـ TextureView لمنع الشاشة السوداء
 │       │   └── java/com/example/
 │       │       ├── MainActivity.kt       # نقطة الدخول + Edge-to-Edge + معالجة روابط YouTube
 │       │       ├── SafaaContainer.kt     # حاوية الاعتماديات (DI خفيف)
-│       │       ├── audio/                # محرك العزل الصوتي الكامل
-│       │       │   ├── AudioChunkPipeline.kt
-│       │       │   ├── MdxNetVocalSeparator.kt
-│       │       │   ├── StftProcessor.kt
-│       │       │   ├── SpectralVocalIsolator.kt
-│       │       │   ├── VirtualVocalWavDataSource.kt
-│       │       │   ├── WavHeaderBuilder.kt
-│       │       │   ├── AudioDiskLruCache.kt
-│       │       │   └── ModelConfig.kt
-│       │       ├── data/                 # استخراج البث، SponsorBlock، الإعدادات
+│       │       ├── data/                 # العزل السحابي، استخراج البث، SponsorBlock، الإعدادات
+│       │       │   ├── CloudVocalRepository.kt
 │       │       │   ├── NewPipeRepository.kt
 │       │       │   ├── InnerTubeFallbackExtractor.kt
 │       │       │   ├── OkHttpDownloader.kt
@@ -161,15 +141,14 @@
 │       │       └── ui/                   # واجهات Jetpack Compose (RTL Studio Obsidian)
 │       │           ├── hybrid/           # الشاشة الرئيسية الهجينة والمشغّل المدمج
 │       │           ├── home/             # البحث المباشر ولصق الروابط
-│       │           ├── player/           # شاشة المشغّل الكامل والقياسات الحية
-│       │           ├── settings/         # الإعدادات وتشخيص النموذج
+│       │           ├── player/           # شاشة المشغّل الكامل وحالة العزل السحابي
+│       │           ├── settings/         # إعدادات الخادم السحابي والمتصفح و SponsorBlock
 │       │           ├── components/       # SponsorSeekBar ومكونات مشتركة
 │       │           └── theme/            # ألوان Studio Obsidian والخطوط العربية
-│       └── test/java/com/example/        # اختبارات الوحدة (JUnit + Robolectric)
-│           ├── StftProcessorTest.kt
-│           ├── VirtualVocalWavDataSourceTest.kt
-│           ├── SponsorBlockManagerTest.kt
+│       └── test/java/com/example/        # اختبارات الوحدة (JUnit)
+│           ├── CloudVocalRepositoryTest.kt
 │           ├── HybridWebViewSecurityAndAdBlockTest.kt
+│           ├── SponsorBlockManagerTest.kt
 │           ├── ExampleRobolectricTest.kt
 │           └── ExampleUnitTest.kt
 └── gradle/
@@ -184,7 +163,6 @@
 - **JDK 21** (Temurin أو ما يعادله)
 - **Android SDK** (`compileSdk = 36`, `minSdk = 24`, `targetSdk = 36`)
 - **Gradle 9.3.1** (مثبّت في النظام أو عبر Android Studio)
-- **Python 3.11+** *(اختياري — مطلوب فقط لتضمين نموذج `kim_vocal_2.onnx` محلياً)*
 
 ### خطوات البناء السريع
 
@@ -194,19 +172,12 @@
    cd safaa-youtube
    ```
 
-2. **(اختياري) تجهيز وتضمين نموذج الذكاء الاصطناعي `Kim_Vocal_2.onnx`:**
-   ```bash
-   python3 -m pip install -r scripts/requirements.txt
-   python3 scripts/prepare_model.py
-   ```
-   > في حال تخطي هذه الخطوة، سيعمل التطبيق مباشرةً باستخدام **محرك العزل الطيفي الفوري (STFT DSP)**، بينما يقوم **GitHub Actions** بتضمين نموذج ONNX تلقائياً في نسخ الـ Release.
-
-3. **تشغيل الاختبارات الآلية:**
+2. **تشغيل الاختبارات الآلية:**
    ```bash
    gradle :app:testDebugUnitTest
    ```
 
-4. **بناء ملف الـ APK:**
+3. **بناء ملف الـ APK:**
    ```bash
    # نسخة التجربة (Debug)
    gradle :app:assembleDebug
@@ -220,79 +191,71 @@
 
 ---
 
-## 🧠 تجهيز نموذج الذكاء الاصطناعي وبوابة الجودة
+## 🔑 إعداد مفتاح العزل السحابي (`SAFAA_API_KEY`)
 
-يقوم السكربت [`scripts/prepare_model.py`](scripts/prepare_model.py) بالخطوات التالية تلقائياً:
-1. تنزيل نموذج `Kim_Vocal_2.onnx` الأصلي (بصيغة FP32) وفحص أبعاد الإدخال والإخراج (`[1, 4, dim_f, dim_t]`).
-2. إنشاء مرشحَين محسّنَين لمعالجات الهواتف بدون تحويل FP16 البطيء:
-   - **`FP32_OPT`:** تحسين الرسم البياني الكامل عبر `ORT_ENABLE_EXTENDED`.
-   - **`INT8_DYNAMIC`:** تكميم ديناميكي لعمليات `MatMul` و`Gemm` و`Conv` عبر `onnxruntime.quantization.quantize_dynamic`.
-3. قياس الأداء الحقيقي على معالج بـ 4 أنوية (**Real-Time Factor — RTF** وسرعة العزل `1.xx`) ومقارنة الدقة الصوتية (SNR / Max Abs Error / NaN-Inf Check).
-4. اختيار **أسرع مرشّح يجتاز بوابة الجودة** تلقائياً وتوليد:
-   - `app/src/main/assets/kim_vocal_2.onnx`
-   - `app/src/main/assets/model_config.json`
-   - `app/src/main/assets/test_stft_reference.json`
-   - `model_report.md` (تقرير مفصّل يُنشر تلقائياً في ملخص GitHub Actions ووصف الـ Release).
+لا يتم تضمين مفتاح الـ API السري كنص ثابت داخل الكود المصدري لحماية أمن المستودع. يمكنك ضبطه بأحد ثلاث طرق:
+
+1. **لوحة Secrets في AI Studio:** أضف المتغير `SAFAA_API_KEY` في لوحة **Secrets** ليُحقن تلقائياً في `BuildConfig.SAFAA_API_KEY`.
+2. **في GitHub Actions:** أضف السر `SAFAA_API_KEY` داخل **Settings → Secrets and variables → Actions** لتضمينه في نسخ الـ Release المبنية سحابياً.
+3. **من داخل التطبيق مباشرةً:** افتح **الإعدادات ← إعدادات خادم العزل السحابي (BS-RoFormer HLS)** وأدخل رابط الـ Worker ومفتاح `X-Safaa-Key` (يُحفظ محلياً في DataStore مع إخفاء المفتاح تلقائياً).
 
 ---
 
 ## 🚀 البناء والنشر التلقائي (GitHub Actions)
 
-يحتوي المستودع على مسار CI/CD متكامل في [`.github/workflows/build.yml`](.github/workflows/build.yml) يعمل تلقائياً عند كل `push` على `main`/`master` أو يدوياً عبر `workflow_dispatch`:
+يحتوي المستودع على مسار CI/CD سريع وخفيف في [`.github/workflows/build.yml`](.github/workflows/build.yml) يعمل تلقائياً عند كل `push` على `main`/`master` أو يدوياً عبر `workflow_dispatch`:
 
 | المرحلة | المهام المنفّذة |
 | :--- | :--- |
-| **1. تجهيز النموذج** | تثبيت Python 3.11 وتشغيل `prepare_model.py` والتحقق من وجود ملفات الأصول وطباعة `model_report.md`. |
-| **2. الاختبارات** | إعداد JDK 21 وAndroid SDK وGradle 9.3.1 وتشغيل `gradle :app:testDebugUnitTest`. |
-| **3. بناء APKs** | توليد مفاتيح التوقيع (أو استخدام الأسرار المخصّصة) وبناء `assembleDebug` و`assembleRelease`. |
-| **4. النشر والإصدار** | رفع ملفات الـ APK وتقرير النموذج كـ Artifacts وإنشاء **GitHub Release** تلقائي مع رابط تحميل مباشر. |
+| **1. الاختبارات** | إعداد JDK 21 وAndroid SDK وGradle 9.3.1 وحقن `.env` ثم تشغيل `gradle :app:testDebugUnitTest`. |
+| **2. بناء APKs** | توليد مفاتيح التوقيع (أو استخدام الأسرار المخصّصة) وبناء `assembleDebug` و`assembleRelease` بحجم خفيف (< 15 MB). |
+| **3. النشر والإصدار** | رفع ملفات الـ APK كـ Artifacts وإنشاء **GitHub Release** تلقائي مع رابط تحميل مباشر. |
 
-> **توقيع مخصّص اختياري:** يمكنك إضافة الأسرار `KEYSTORE_PASSWORD` و`KEY_PASSWORD` في **Settings → Secrets and variables → Actions** لتوقيع نسخ Release بكلمة مرور مخصّصة.
+> **أسرار اختيارية في GitHub Actions:** `SAFAA_API_KEY`، `KEYSTORE_PASSWORD`، و`KEY_PASSWORD`.
 
 ---
 
 ## 🧪 الاختبارات الآلية
 
-يغطي المشروع 6 ملفات اختبار وحدة (JVM / Robolectric) تعمل بدون الحاجة لمحاكي:
+يغطي المشروع 5 ملفات اختبار وحدة تعمل بدون الحاجة لمحاكي:
 
 | ملف الاختبار | نطاق التغطية |
 | :--- | :--- |
-| `StftProcessorTest.kt` | دقة التحويل `STFT ↔ iSTFT`، إعادة البناء المثالي، وتوافق الأبعاد مع `Kim_Vocal_2`. |
-| `VirtualVocalWavDataSourceTest.kt` | ترويسة WAV 44-byte، حساب الإزاحات والـ Seek، سياسة الإخلاء في `AudioDiskLruCache`، ووضع `ULTRA_FAST`. |
-| `HybridWebViewSecurityAndAdBlockTest.kt` | حظر روابط الإعلانات، نظافة User-Agent، تحقق `videoId`، حساب `SAPISIDHASH`، تنظيف `ump=1`، أولوية `H.264/avc1` واستبعاد `AV1`، وفعالية `SpectralVocalIsolator`. |
+| `CloudVocalRepositoryTest.kt` | تحليل استجابات Cloudflare Worker (`/status`, `/process`, `202`, `error`)، رفض الروابط غير HTTPS، عزل ترويسة `X-Safaa-Key`، واختيار أخف مسار صوتي (`48–70kbps`, حد `44 MB`). |
+| `HybridWebViewSecurityAndAdBlockTest.kt` | حظر روابط الإعلانات، نظافة User-Agent، تحقق `videoId`، حساب `SAPISIDHASH`، تنظيف `ump=1`، وأولوية `H.264/avc1` واستبعاد `AV1`. |
 | `SponsorBlockManagerTest.kt` | تشفير البادئة (Prefix Hashing) لـ SponsorBlock وتصفية فئات المقاطع الدعائية. |
-| `ExampleRobolectricTest.kt` | اختبارات مكونات أندرويد محلياً عبر Robolectric. |
+| `ExampleRobolectricTest.kt` | التحقق من موارد العربية (`صفاء`) وتهيئة `view_safaa_player.xml` على `texture_view`. |
 
 ---
 
 ## 🔒 الخصوصية والأمان
 
-- **معالجة صوتية محلية 100%:** لا يتم رفع أي صوت أو فيديو إلى أي خادم خارجي.
-- **عزل كوكيز حساب جوجل:** خيار تمرير كوكيز الحساب للمستخرج **معطّل افتراضياً**، ولا يُسمح بإرسال أي كوكيز إلا لنطاقات `https://*.youtube.com` و`https://*.googlevideo.com` فقط، ولا تُسجّل أبداً في السجلات (`Logcat`).
-- **حماية جسر JavaScript:** التحقق الصارم من صيغة `videoId` (11 حرفاً فقط)، تقييد حجم حمولة JSON، والتحقق من أن الأصل (Origin) نطاق يوتيوب رسمي فقط.
-- **حماية نسخة Release (`proguard-rules.pro`):** حفظ صريح لفئات `ai.onnxruntime.**` والدوال المعلمة بـ `@JavascriptInterface` وفئات `NewPipeExtractor` و`kotlinx.serialization`.
+- **عدم تضمين الأسرار في المستودع:** يتم تمرير `SAFAA_API_KEY` عبر `.env` / Secrets أو شاشة الإعدادات، ولا يُرسل الهيدر `X-Safaa-Key` إلا لنفس نطاق خادم العزل عبر `HTTPS` فقط.
+- **حذف تلقائي للملفات المؤقتة:** يُحذف ملف الصوت المؤقت من `cacheDir/cloud_uploads` فور انتهاء الرفع أو فشل الشبكة أو إلغاء المستخدم داخل بلوك `finally`.
+- **عزل كوكيز حساب جوجل:** خيار تمرير كوكيز الحساب للمستخرج **معطّل افتراضياً**، ولا يُسمح بإرسال أي كوكيز إلا لنطاقات `https://*.youtube.com` و`https://*.googlevideo.com` فقط.
+- **حماية جسر JavaScript ونسخة Release:** التحقق الصارم من صيغة `videoId` (11 حرفاً فقط) وقواعد `-keep` صريحة في `proguard-rules.pro`.
 
 ---
 
 ## 🔧 حل المشكلات الشائعة
 
 <details>
-<summary><b>1. رفض جوجل لتسجيل الدخول برسالة <code>403 disallowed_useragent</code></b></summary>
+<summary><b>1. رسالة "مفتاح API السحابي غير مضبوط" أو خطأ 401/403 عند تفعيل العزل السحابي</b></summary>
+
+افتح **الإعدادات ← إعدادات خادم العزل السحابي (BS-RoFormer HLS)** وتأكد من إدخال رابط الخادم (`https://...`) ومفتاح `X-Safaa-Key` الصحيح ثم اضغط **حفظ إعدادات الخادم**.
+</details>
+
+<details>
+<summary><b>2. رفض جوجل لتسجيل الدخول برسالة <code>403 disallowed_useragent</code></b></summary>
 
 افتح **الإعدادات ← التصفح الهجين وتسجيل الدخول** وبدّل ملف التعريف إلى **Firefox Android (بديل 403)**، ثم أعد تحميل صفحة تسجيل الدخول.
 </details>
 
 <details>
-<summary><b>2. يوتيوب يطلب التحقق (<code>LOGIN_REQUIRED</code>) أو فشل استخراج البث (<code>403</code>)</b></summary>
+<summary><b>3. يوتيوب يطلب التحقق (<code>LOGIN_REQUIRED</code>) أو فشل استخراج البث (<code>403</code>)</b></summary>
 
 - اضغط على **تشغيل بالمتصفح** من شاشة الخطأ لتشغيل الفيديو بدون إعلانات داخل المتصفح مع تفعيل زر **«بدون موسيقى»** الحي.
-- أو سجّل دخولك بحسابك داخل تبويب يوتيوب لإزالة قيود الـ IP السحابي والمحتوى المقيّد.
-</details>
-
-<details>
-<summary><b>3. بطء العزل الصوتي على الأجهزة المتوسطة</b></summary>
-
-تأكد من اختيار وضع **«عزل فائق السرعة (خفيف — موصى به للهواتف)»** من **الإعدادات ← جودة وسرعة محرك العزل**، وتأكد من تثبيت نسخة **Release APK** المبنية عبر GitHub Actions (التي تتضمن نموذج `FP32_OPT` / `INT8_DYNAMIC` المحسّن).
+- أو سجّل دخولك بحسابك داخل تبويب يوتيوب لإزالة قيود الـ IP والمحتوى المقيّد.
 </details>
 
 <details>

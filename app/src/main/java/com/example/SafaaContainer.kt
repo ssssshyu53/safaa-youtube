@@ -2,19 +2,17 @@ package com.example
 
 import android.content.Context
 import android.webkit.CookieManager
-import com.example.audio.AudioChunkPipeline
-import com.example.audio.AudioDiskLruCache
-import com.example.audio.MdxNetVocalSeparator
+import com.example.data.CloudVocalRepository
 import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorBlockManager
 import com.example.player.PlaybackController
-import java.io.File
 
 /**
- * Lightweight Constructor-Injection App Container sharing core audio, extraction, cache, and
- * playback components across Compose ViewModels and [com.example.player.SafaaPlaybackService].
+ * Lightweight Constructor-Injection App Container sharing extraction, Cloud HLS vocal separation,
+ * SponsorBlock, settings, and playback components across Compose ViewModels and
+ * [com.example.player.SafaaPlaybackService].
  */
 class SafaaContainer private constructor(appContext: Context) {
 
@@ -25,27 +23,21 @@ class SafaaContainer private constructor(appContext: Context) {
     }
   }
 
-  val diskCache: AudioDiskLruCache = AudioDiskLruCache(
-    cacheDir = File(appContext.cacheDir, "vocal_chunks"),
-    maxBytes = AudioDiskLruCache.DEFAULT_MAX_BYTES,
-  )
-
-  val vocalSeparator: MdxNetVocalSeparator = MdxNetVocalSeparator(appContext)
-
-  val audioPipeline: AudioChunkPipeline = AudioChunkPipeline(
-    separator = vocalSeparator,
-    diskCache = diskCache,
-  )
-
   val newPipeRepository: NewPipeRepository = NewPipeRepository()
 
   val sponsorBlockManager: SponsorBlockManager = SponsorBlockManager()
 
   val settingsRepository: SettingsRepository = SettingsRepository(appContext)
 
+  val cloudVocalRepository: CloudVocalRepository = CloudVocalRepository(
+    cacheDir = appContext.cacheDir,
+    youtubeHttpClient = OkHttpDownloader.getInstance().client,
+  )
+
   val playbackController: PlaybackController = PlaybackController(
     context = appContext,
-    pipeline = audioPipeline,
+    cloudVocalRepository = cloudVocalRepository,
+    settingsRepository = settingsRepository,
   )
 
   companion object {

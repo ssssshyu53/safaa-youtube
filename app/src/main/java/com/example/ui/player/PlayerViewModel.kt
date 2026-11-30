@@ -3,8 +3,8 @@ package com.example.ui.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.audio.SeparationTelemetry
 import com.example.data.AppSettings
+import com.example.data.CloudVocalState
 import com.example.data.ExtractedStreamBundle
 import com.example.data.NewPipeRepository
 import com.example.data.SettingsRepository
@@ -41,7 +41,7 @@ class PlayerViewModel(
   val loadState: StateFlow<StreamLoadState> = _loadState.asStateFlow()
 
   val playbackSnapshot: StateFlow<PlaybackUiSnapshot> = playbackController.snapshot
-  val separationTelemetry: StateFlow<SeparationTelemetry> = playbackController.telemetry
+  val cloudVocalState: StateFlow<CloudVocalState> = playbackController.cloudVocalState
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -86,7 +86,6 @@ class PlayerViewModel(
         playbackController.loadStreamBundle(
           bundle = bundle,
           qualityOption = bundle.selectedVideo,
-          separationQuality = currentSettings.separationQuality,
           preserveAudioMode = forceReload && playbackController.snapshot.value.audioMode == AudioMode.AI_VOCALS,
         )
 
@@ -109,9 +108,12 @@ class PlayerViewModel(
     playbackController.setAudioMode(mode)
   }
 
+  fun retryCloudVocalSeparation() {
+    playbackController.retryCloudVocalSeparation()
+  }
+
   fun selectVideoQuality(option: VideoQualityOption) {
-    val quality = settings.value.separationQuality
-    playbackController.selectVideoQuality(option, quality)
+    playbackController.selectVideoQuality(option)
   }
 
   fun togglePlayPause() = playbackController.togglePlayPause()

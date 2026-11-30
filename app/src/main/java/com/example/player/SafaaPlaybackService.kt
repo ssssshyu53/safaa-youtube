@@ -11,7 +11,7 @@ import com.example.SafaaContainer
 
 /**
  * Background Media3 MediaSessionService enabling continuous screen-off audio playback
- * (both Original Audio and live MDX-Net AI Vocals) with lockscreen & notification controls.
+ * (both Original Audio and Cloud BS-RoFormer HLS Vocals) with lockscreen & notification controls.
  */
 class SafaaPlaybackService : MediaSessionService() {
 
@@ -50,8 +50,7 @@ class SafaaPlaybackService : MediaSessionService() {
     val player = mediaSession?.player
     if (player == null || !player.isPlaying) {
       val container = SafaaContainer.get(applicationContext)
-      container.audioPipeline.pauseProcessing()
-      container.vocalSeparator.close()
+      container.playbackController.cancelPendingCloudJob()
     }
     mediaSession?.run {
       release()

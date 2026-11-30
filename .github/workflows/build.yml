@@ -1,4 +1,4 @@
-name: Build & Release Safaa (On-Device MDX-Net Vocal Separator)
+name: Build & Release Safaa (Cloud BS-RoFormer HLS Vocal Separator)
 
 on:
   push:
@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Model Prep, Tests, APK Build & Release
+    name: Tests, Lightweight APK Build & Release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
 
     env:
       KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
@@ -26,31 +26,7 @@ jobs:
         uses: actions/checkout@v4
 
       # ====================================================================
-      # Stage 1: Model Prep, FP16 Conversion & Automated Quality Gate
-      # ====================================================================
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-          cache-dependency-path: "scripts/requirements.txt"
-
-      - name: Install Python ML & ONNX dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r scripts/requirements.txt
-
-      - name: Prepare, convert, and quality-gate Kim_Vocal_2.onnx
-        run: |
-          python3 scripts/prepare_model.py
-          test -s app/src/main/assets/kim_vocal_2.onnx
-          test -s app/src/main/assets/model_config.json
-          test -s app/src/main/assets/test_stft_reference.json
-          ls -lh app/src/main/assets/
-          cat model_report.md >> "$GITHUB_STEP_SUMMARY"
-
-      # ====================================================================
-      # Stage 2: JDK 21, Pre-installed Android SDK, Gradle 9.3.1 & Unit Tests
+      # Stage 1: JDK 21, Pre-installed Android SDK, Gradle 9.3.1 & Unit Tests
       # ====================================================================
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -76,6 +52,16 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      - name: Configure Cloud Vocal API Secret (.env)
+        env:
+          SAFAA_API_KEY_SECRET: ${{ secrets.SAFAA_API_KEY }}
+        run: |
+          if [ -n "$SAFAA_API_KEY_SECRET" ]; then
+            printf 'SAFAA_API_KEY=%s\n' "$SAFAA_API_KEY_SECRET" > .env
+          else
+            cp .env.example .env
+          fi
+
       - name: Ensure Debug & Release Keystores Exist
         run: |
           if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
@@ -100,12 +86,12 @@ jobs:
               -dname "CN=Safaa Release,O=SafaaAudio,C=US"
           fi
 
-      - name: Run Unit Tests (STFT/iSTFT, Virtual WAV Seek, SponsorBlock, Hybrid Security)
+      - name: Run Unit Tests (Cloud HLS API, H.264 Codec Selection, SponsorBlock, Security)
         run: |
           gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       # ====================================================================
-      # Stage 3: Build Signed Debug & Release APKs
+      # Stage 2: Build Signed Lightweight Debug & Release APKs (< 15 MB)
       # ====================================================================
       - name: Build Debug & Release APKs
         run: |
@@ -116,24 +102,27 @@ jobs:
           ls -lh release-apks/
 
       # ====================================================================
-      # Stage 4: Publish Artifacts & GitHub Release
+      # Stage 3: Publish Artifacts & GitHub Release
       # ====================================================================
-      - name: Upload APK Artifacts & Model Report
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: safaa-apks-and-report
+          name: safaa-cloud-hls-apks
           path: |
             release-apks/*.apk
-            model_report.md
-            app/src/main/assets/model_config.json
 
       - name: Create GitHub Release with Direct APK Download
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-${{ github.run_number }}
-          name: "Safaa v1.0.0 (Build #${{ github.run_number }})"
-          body_path: model_report.md
+          tag_name: v2.0.0-${{ github.run_number }}
+          name: "Safaa v2.0.0 Cloud HLS (Build #${{ github.run_number }})"
+          body: |
+            ## Safaa v2.0.0 — Cloud BS-RoFormer HLS Edition
+            - Ultra-lightweight APK (< 15 MB) with zero bundled ONNX models.
+            - Cloud AI vocal separation (BS-RoFormer + ZeroGPU + HLS Telegram Cache).
+            - TextureView-backed ExoPlayer with H.264/AVC priority & software decoder fallback.
+            - Ad-free Hybrid YouTube browsing + SponsorBlock auto-skip.
           files: |
             release-apks/*.apk
           make_latest: true

@@ -52,6 +52,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -80,8 +81,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.audio.EnginePhase
-import com.example.audio.SeparationTelemetry
+import com.example.data.CloudVocalState
 import com.example.data.VideoQualityOption
 import com.example.player.AudioMode
 import com.example.player.PlaybackUiSnapshot
@@ -98,8 +98,8 @@ import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TelemetryCyan
 
 /**
- * Fixed 16:9 Native ExoPlayer Dock (or Immersive Fullscreen) paired directly with the Studio AI
- * Vocal Separation control strip, live pre-buffer telemetry, quality picker, and SponsorBlock SeekBar.
+ * Fixed 16:9 Native ExoPlayer Dock (or Immersive Fullscreen) paired directly with the Cloud AI
+ * Vocal Separation control strip (BS-RoFormer HLS), quality picker, and SponsorBlock SeekBar.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -107,12 +107,13 @@ fun DockedExoPlayerSection(
   player: ExoPlayer,
   streamState: HybridStreamState,
   snapshot: PlaybackUiSnapshot,
-  telemetry: SeparationTelemetry,
+  cloudVocalState: CloudVocalState,
   isFullscreen: Boolean,
   onTogglePlayPause: () -> Unit,
   onSeekTo: (Long) -> Unit,
   onSeekBy: (Long) -> Unit,
   onSelectAudioMode: (AudioMode) -> Unit,
+  onRetryCloudVocal: () -> Unit = {},
   onOpenQualityPicker: () -> Unit,
   onToggleFullscreen: () -> Unit,
   onMinimize: () -> Unit,
@@ -151,7 +152,7 @@ fun DockedExoPlayerSection(
     ) {
       AndroidView(
         factory = { ctx ->
-          (LayoutInflater.from(ctx).inflate(R.layout.safaa_texture_player_view, null) as PlayerView).apply {
+          (LayoutInflater.from(ctx).inflate(R.layout.view_safaa_player, null) as PlayerView).apply {
             this.player = player
             useController = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -171,16 +172,24 @@ fun DockedExoPlayerSection(
 
       val visibleErrorMessage = (streamState as? HybridStreamState.Error)?.message
         ?: snapshot.playerErrorMessage
-      val isPreparingAi = snapshot.isPreparingAiFirstChunk ||
-        (snapshot.audioMode == AudioMode.AI_VOCALS && telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK)
+      val isCloudBusy = snapshot.audioMode == AudioMode.AI_VOCALS && (
+        cloudVocalState is CloudVocalState.CheckingCache ||
+          cloudVocalState is CloudVocalState.PreparingAndUploading ||
+          cloudVocalState is CloudVocalState.ProcessingAi
+        )
+      val cloudErrorState = if (snapshot.audioMode == AudioMode.AI_VOCALS) {
+        cloudVocalState as? CloudVocalState.Error
+      } else {
+        null
+      }
 
-      // Dedicated First-Chunk AI Preparation Progress Overlay (starts playback immediately after chunk #1)
-      if (isPreparingAi && visibleErrorMessage == null) {
+      // Dedicated Cloud BS-RoFormer AI Progress Overlay with quick switch to Original Audio
+      if (isCloudBusy && visibleErrorMessage == null) {
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f))
-            .testTag("dock_ai_preparing_overlay"),
+            .background(Color.Black.copy(alpha = 0.82f))
+            .testTag("dock_cloud_preparing_overlay"),
           contentAlignment = Alignment.Center,
         ) {
           Column(
@@ -188,24 +197,125 @@ fun DockedExoPlayerSection(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(horizontal = 20.dp),
           ) {
-            CircularProgressIndicator(
-              color = AcousticEmerald,
-              strokeWidth = 3.dp,
-              modifier = Modifier.size(34.dp),
+            when (cloudVocalState) {
+              is CloudVocalState.PreparingAndUploading -> {
+                Text(
+                  text = cloudVocalState.message,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = AcousticEmerald,
+                )
+                LinearProgressIndicator(
+                  progress = { (cloudVocalState.progressPercent / 100f).coerceIn(0f, 1f) },
+                  modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                  color = AcousticEmerald,
+                  trackColor = ObsidianSurfaceElevated,
+                )
+              }
+              is CloudVocalState.CheckingCache -> {
+                CircularProgressIndicator(
+                  color = AcousticEmerald,
+                  strokeWidth = 3.dp,
+                  modifier = Modifier.size(32.dp),
+                )
+                Text(
+                  text = cloudVocalState.message,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = AcousticEmerald,
+                )
+              }
+              is CloudVocalState.ProcessingAi -> {
+                CircularProgressIndicator(
+                  color = AcousticEmerald,
+                  strokeWidth = 3.dp,
+                  modifier = Modifier.size(32.dp),
+                )
+                Text(
+                  text = cloudVocalState.message,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = AcousticEmerald,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              is CloudVocalState.Idle,
+              is CloudVocalState.Ready,
+              is CloudVocalState.Error -> Unit
+            }
+            TextButton(
+              onClick = { onSelectAudioMode(AudioMode.ORIGINAL) },
+              modifier = Modifier.testTag("dock_quick_original_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(4.dp))
+              Text(
+                text = "التشغيل بالصوت الأصلي الآن",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+              )
+            }
+          }
+        }
+      } else if (cloudErrorState != null && visibleErrorMessage == null) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.88f))
+            .padding(14.dp)
+            .testTag("dock_cloud_error_overlay"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Warning,
+              contentDescription = null,
+              tint = SponsorAmber,
+              modifier = Modifier.size(28.dp),
             )
             Text(
-              text = "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color = AcousticEmerald,
-            )
-            Text(
-              text = "يتم عزل المقطع الأول فقط لبدء التشغيل فوراً (${telemetry.precision})",
+              text = cloudErrorState.message,
               style = MaterialTheme.typography.bodySmall,
-              color = Color.White.copy(alpha = 0.8f),
-              maxLines = 1,
+              color = Color.White,
+              maxLines = 4,
               overflow = TextOverflow.Ellipsis,
             )
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (!cloudErrorState.isTooLong) {
+                TextButton(
+                  onClick = onRetryCloudVocal,
+                  modifier = Modifier.testTag("dock_cloud_retry_button"),
+                ) {
+                  Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("إعادة المحاولة", color = AcousticEmerald, style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              TextButton(
+                onClick = { onSelectAudioMode(AudioMode.ORIGINAL) },
+                modifier = Modifier.testTag("dock_cloud_fallback_original_button"),
+              ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("التشغيل بالصوت الأصلي", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
+              }
+            }
           }
         }
       } else if ((streamState is HybridStreamState.Loading || snapshot.isBuffering) && visibleErrorMessage == null) {
@@ -309,7 +419,7 @@ fun DockedExoPlayerSection(
 
       // Tap-to-toggle transport overlay (Play/Pause, ±10s, Fullscreen, Minimize, SponsorSeekBar)
       androidx.compose.animation.AnimatedVisibility(
-        visible = showOverlayControls && visibleErrorMessage == null && !isPreparingAi,
+        visible = showOverlayControls && visibleErrorMessage == null && !isCloudBusy && cloudErrorState == null,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize(),
@@ -456,11 +566,11 @@ fun DockedExoPlayerSection(
       }
     }
 
-    // 2. Dedicated Studio AI Vocal Separation Control Strip directly below 16:9 video (when not fullscreen)
+    // 2. Dedicated Cloud AI Vocal Separation Control Strip directly below 16:9 video (when not fullscreen)
     if (!isFullscreen) {
       HybridAiControlStrip(
         audioMode = snapshot.audioMode,
-        telemetry = telemetry,
+        cloudVocalState = cloudVocalState,
         selectedQualityLabel = snapshot.selectedVideoQuality?.label ?: "Auto",
         hasBundle = snapshot.currentBundle != null,
         sponsorCount = snapshot.sponsorSegments.size,
@@ -475,7 +585,7 @@ fun DockedExoPlayerSection(
 @Composable
 private fun HybridAiControlStrip(
   audioMode: AudioMode,
-  telemetry: SeparationTelemetry,
+  cloudVocalState: CloudVocalState,
   selectedQualityLabel: String,
   hasBundle: Boolean,
   sponsorCount: Int,
@@ -578,31 +688,26 @@ private fun HybridAiControlStrip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        MiniEqualizerIndicator(active = aiActive && telemetry.phase != EnginePhase.MODEL_MISSING)
-        val speedSuffix = if (telemetry.separationSpeedFactor > 0f) {
-          "سرعة العزل: %.1fx (%dms)".format(telemetry.separationSpeedFactor, telemetry.lastChunkLatencyMs)
-        } else {
-          null
-        }
+        MiniEqualizerIndicator(active = aiActive && cloudVocalState is CloudVocalState.Ready)
         val statusText = when {
           !aiActive -> "الصوت الأصلي نشط · تشغيل فوري"
-          telemetry.phase == EnginePhase.MODEL_MISSING -> "العزل الطيفي نشط (STFT)"
-          telemetry.phase == EnginePhase.PREPARING_FIRST_CHUNK ->
-            "جاري تجهيز العزل الصوتي... ${telemetry.firstChunkProgressPercent.coerceIn(0, 100)}%"
-          telemetry.phase == EnginePhase.PROCESSING ->
-            if (speedSuffix != null) "$speedSuffix · مقطع #${telemetry.activeChunkIndex + 1}"
-            else "جاري العزل · مقطع #${telemetry.activeChunkIndex + 1}"
-          telemetry.phase == EnginePhase.BUFFERED_READY ->
-            if (speedSuffix != null) "$speedSuffix · بفر +%.1fث".format(telemetry.bufferedAheadSeconds)
-            else "بفر مسبق +%.1fث · ${telemetry.precision}".format(telemetry.bufferedAheadSeconds)
-          else -> speedSuffix ?: "جاهز · ${telemetry.precision}"
+          cloudVocalState is CloudVocalState.CheckingCache -> cloudVocalState.message
+          cloudVocalState is CloudVocalState.PreparingAndUploading -> cloudVocalState.message
+          cloudVocalState is CloudVocalState.ProcessingAi -> cloudVocalState.message
+          cloudVocalState is CloudVocalState.Ready -> if (cloudVocalState.fromCache) {
+            "${cloudVocalState.message} · كاش فوري"
+          } else {
+            cloudVocalState.message
+          }
+          cloudVocalState is CloudVocalState.Error -> "تعذّر العزل السحابي"
+          else -> "جاهز للعزل السحابي (BS-RoFormer HLS)"
         }
         Text(
           text = if (sponsorCount > 0) "$statusText · $sponsorCount تخطي" else statusText,
           style = MaterialTheme.typography.bodySmall,
           color = when {
             !aiActive -> MaterialTheme.colorScheme.onSurfaceVariant
-            telemetry.phase == EnginePhase.MODEL_MISSING -> SponsorAmber
+            cloudVocalState is CloudVocalState.Error -> SponsorAmber
             else -> AcousticEmerald
           },
           maxLines = 1,
@@ -897,7 +1002,7 @@ fun QualitySelectionBottomSheet(
                 color = if (selected) AcousticEmerald else MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = if (opt.isVideoOnly) "مسار فيديو صامت (مزامنة 3 مسارات)" else "مسار مدمج",
+                text = if (opt.isVideoOnly) "مسار فيديو H.264 صامت (مزامنة مع الصوت)" else "مسار مدمج",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )

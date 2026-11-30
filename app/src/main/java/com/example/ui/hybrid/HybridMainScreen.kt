@@ -91,8 +91,6 @@ import kotlinx.coroutines.launch
 fun HybridMainScreen(
   hybridViewModel: HybridViewModel,
   homeViewModel: HomeViewModel,
-  isModelBundled: Boolean,
-  modelPrecision: String,
   incomingExternalUrl: String?,
   onExternalUrlConsumed: () -> Unit,
   onOpenSettings: () -> Unit,
@@ -101,7 +99,7 @@ fun HybridMainScreen(
   val presentation by hybridViewModel.presentation.collectAsStateWithLifecycle()
   val streamState by hybridViewModel.streamState.collectAsStateWithLifecycle()
   val snapshot by hybridViewModel.playbackSnapshot.collectAsStateWithLifecycle()
-  val telemetry by hybridViewModel.separationTelemetry.collectAsStateWithLifecycle()
+  val cloudVocalState by hybridViewModel.cloudVocalState.collectAsStateWithLifecycle()
   val settings by hybridViewModel.settings.collectAsStateWithLifecycle()
   val webVocalIsolationEnabled by hybridViewModel.webVocalIsolationEnabled.collectAsStateWithLifecycle()
 
@@ -280,12 +278,13 @@ fun HybridMainScreen(
           player = hybridViewModel.playbackController.player,
           streamState = streamState,
           snapshot = snapshot,
-          telemetry = telemetry,
+          cloudVocalState = cloudVocalState,
           isFullscreen = isFullscreen,
           onTogglePlayPause = hybridViewModel::togglePlayPause,
           onSeekTo = hybridViewModel::seekTo,
           onSeekBy = hybridViewModel::seekBy,
           onSelectAudioMode = hybridViewModel::setAudioMode,
+          onRetryCloudVocal = hybridViewModel::retryCloudVocalSeparation,
           onOpenQualityPicker = { showQualitySheet = true },
           onToggleFullscreen = { hybridViewModel.setFullscreen(!isFullscreen) },
           onMinimize = hybridViewModel::minimizeDockedPlayer,
@@ -363,8 +362,6 @@ fun HybridMainScreen(
               HomeScreen(
                 viewModel = homeViewModel,
                 playbackSnapshot = snapshot,
-                isModelBundled = isModelBundled,
-                modelPrecision = modelPrecision,
                 onOpenVideo = { url ->
                   hybridViewModel.openVideoDirectly(
                     urlOrId = url,

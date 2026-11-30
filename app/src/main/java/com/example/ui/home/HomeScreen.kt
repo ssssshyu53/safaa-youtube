@@ -100,8 +100,6 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
   viewModel: HomeViewModel,
   playbackSnapshot: PlaybackUiSnapshot,
-  isModelBundled: Boolean,
-  modelPrecision: String,
   onOpenVideo: (String) -> Unit,
   onOpenSettings: () -> Unit,
   onToggleMiniPlayPause: () -> Unit,
@@ -152,8 +150,6 @@ fun HomeScreen(
       ) {
         item(key = "studio_hero") {
           StudioHeroHeader(
-            isModelBundled = isModelBundled,
-            modelPrecision = modelPrecision,
             onOpenSettings = onOpenSettings,
           )
         }
@@ -395,8 +391,6 @@ fun HomeScreen(
 
 @Composable
 private fun StudioHeroHeader(
-  isModelBundled: Boolean,
-  modelPrecision: String,
   onOpenSettings: () -> Unit,
 ) {
   Card(
@@ -454,11 +448,7 @@ private fun StudioHeroHeader(
               modifier = Modifier.size(15.dp),
             )
             Text(
-              text = if (isModelBundled) {
-                "Kim_Vocal_2 · $modelPrecision محلي"
-              } else {
-                "عزل فوري نشط · STFT DSP"
-              },
+              text = "عزل سحابي فائق · BS-RoFormer HLS",
               style = MaterialTheme.typography.labelSmall,
               color = AcousticEmerald,
             )
@@ -531,8 +521,8 @@ private fun EmptyStudioFeatureGrid() {
       ) {
         FeatureHighlightPill(
           icon = Icons.Filled.GraphicEq,
-          title = "عزل محلي 100%",
-          subtitle = "MDX-Net + XNNPACK",
+          title = "عزل سحابي فائق",
+          subtitle = "BS-RoFormer + HLS",
           modifier = Modifier.weight(1f),
         )
         FeatureHighlightPill(

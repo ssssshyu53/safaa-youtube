@@ -690,6 +690,7 @@ object InnerTubeFallbackExtractor {
     val videoOnlyOptions = parseVideoOptions(adaptiveFormats, isVideoOnly = true)
     val progressiveOptions = parseVideoOptions(progressiveFormats, isVideoOnly = false)
     val bestAudioAdaptive = parseBestAudioFormat(adaptiveFormats)
+    val lightestAudioAdaptive = parseLightestUploadAudioFormat(adaptiveFormats, lengthSeconds * 1000L)
     val bestAudioProgressive = parseBestAudioFormat(progressiveFormats)
 
     val results = mutableListOf<ExtractedStreamBundle>()
@@ -714,8 +715,12 @@ object InnerTubeFallbackExtractor {
           videoOptions = videoOnlyOptions,
           selectedVideo = defaultVideo,
           audioStreamUrl = bestAudioAdaptive.url,
-          audioBitrateKbps = bestAudioAdaptive.bitrateKbps.coerceAtLeast(128),
+          audioBitrateKbps = bestAudioAdaptive.bitrateKbps.coerceAtLeast(48),
           audioMimeType = bestAudioAdaptive.mimeType,
+          uploadAudioUrl = lightestAudioAdaptive?.url ?: bestAudioAdaptive.url,
+          uploadAudioBitrateKbps = lightestAudioAdaptive?.bitrateKbps ?: bestAudioAdaptive.bitrateKbps,
+          uploadAudioMimeType = lightestAudioAdaptive?.mimeType ?: bestAudioAdaptive.mimeType,
+          uploadAudioSizeBytes = lightestAudioAdaptive?.contentLengthBytes ?: -1L,
           customUserAgent = customUserAgent,
           attachCookies = attachCookies,
           sendOriginHeaders = sendOriginHeaders,
@@ -901,10 +906,38 @@ object InnerTubeFallbackExtractor {
     val chosen = (if (m4a.isNotEmpty()) m4a else valid).maxByOrNull { it.bitrate } ?: return null
     return AudioFormatSelection(
       url = chosen.url,
-      bitrateKbps = (chosen.bitrate / 1000).coerceAtLeast(128),
+      bitrateKbps = (chosen.bitrate / 1000).coerceAtLeast(48),
       mimeType = chosen.baseMime,
       durationMs = chosen.durationMs,
     )
+  }
+
+  private fun parseLightestUploadAudioFormat(
+    formats: List<kotlinx.serialization.json.JsonElement>,
+    fallbackDurationMs: Long,
+  ): AudioStreamCandidate? {
+    val candidates = formats.mapNotNull { elem ->
+      val obj = elem as? JsonObject ?: return@mapNotNull null
+      val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+      if (!isAllowedStreamUrl(url)) return@mapNotNull null
+      val mimeFull = obj["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      if (!mimeFull.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+      val bitrateBps = obj["averageBitrate"]?.jsonPrimitive?.intOrNull
+        ?: obj["bitrate"]?.jsonPrimitive?.intOrNull
+        ?: 128_000
+      val kbps = (bitrateBps / 1000).coerceAtLeast(24)
+      val durMs = obj["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: fallbackDurationMs
+      val contentLen = obj["contentLength"]?.jsonPrimitive?.longOrNull
+        ?: if (durMs > 0L) (durMs * kbps) / 8L else -1L
+      AudioStreamCandidate(
+        url = url,
+        bitrateKbps = kbps,
+        mimeType = mimeFull.substringBefore(';').trim(),
+        contentLengthBytes = contentLen,
+        durationMs = durMs,
+      )
+    }
+    return NewPipeRepository.selectLightestAudioCandidate(candidates)
   }
 }
 

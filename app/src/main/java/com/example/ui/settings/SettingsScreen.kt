@@ -23,15 +23,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,8 +42,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -53,17 +58,20 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.audio.SeparationQuality
 import com.example.data.SponsorCategory
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldContainer
@@ -85,15 +93,24 @@ fun SettingsScreen(
   onNavigateBack: () -> Unit,
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
-  val cacheDiag by viewModel.cacheDiagnostics.collectAsStateWithLifecycle()
+  val feedback by viewModel.feedback.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+
+  var urlInput by remember { mutableStateOf(settings.cloudApiBaseUrl) }
+  var apiKeyInput by remember { mutableStateOf(settings.cloudApiKey) }
+  var showApiKey by remember { mutableStateOf(false) }
+
+  LaunchedEffect(settings.cloudApiBaseUrl, settings.cloudApiKey) {
+    urlInput = settings.cloudApiBaseUrl
+    apiKeyInput = settings.cloudApiKey
+  }
 
   LaunchedEffect(Unit) {
     viewModel.refreshCacheSize()
   }
 
-  LaunchedEffect(cacheDiag.clearedMessage) {
-    val msg = cacheDiag.clearedMessage ?: return@LaunchedEffect
+  LaunchedEffect(feedback.statusMessage) {
+    val msg = feedback.statusMessage ?: return@LaunchedEffect
     snackbarHostState.showSnackbar(msg)
     viewModel.clearStatusMessage()
   }
@@ -144,14 +161,109 @@ fun SettingsScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        // Section 1: Hybrid Browser User-Agent (403 disallowed_useragent bypass)
+        // Section 1: Cloud Vocal Separation Server (Cloudflare Worker + BS-RoFormer HLS)
+        item(key = "cloud_api_section") {
+          SettingsSectionCard(
+            icon = Icons.Filled.CloudQueue,
+            title = stringResource(R.string.cloud_ai_section_title),
+            accent = AcousticEmerald,
+          ) {
+            Text(
+              text = "يُستخدم هذا الخادم لعزل الموسيقى سحابياً بدقة BS-RoFormer وبث الصوت المعزول عبر HLS بدون إجهاد معالج الهاتف.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+              value = urlInput,
+              onValueChange = { urlInput = it },
+              label = { Text(stringResource(R.string.cloud_api_url_label)) },
+              singleLine = true,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_api_url_input"),
+              shape = RoundedCornerShape(12.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = ObsidianSurfaceElevated,
+                unfocusedContainerColor = ObsidianSurfaceElevated,
+                focusedBorderColor = AcousticEmerald,
+                unfocusedBorderColor = ObsidianBorder,
+              ),
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+              value = apiKeyInput,
+              onValueChange = { apiKeyInput = it },
+              label = { Text(stringResource(R.string.cloud_api_key_label)) },
+              singleLine = true,
+              visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+              trailingIcon = {
+                IconButton(
+                  onClick = { showApiKey = !showApiKey },
+                  modifier = Modifier.testTag("cloud_api_key_visibility_toggle"),
+                ) {
+                  Icon(
+                    imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (showApiKey) "إخفاء المفتاح" else "إظهار المفتاح",
+                  )
+                }
+              },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("cloud_api_key_input"),
+              shape = RoundedCornerShape(12.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = ObsidianSurfaceElevated,
+                unfocusedContainerColor = ObsidianSurfaceElevated,
+                focusedBorderColor = AcousticEmerald,
+                unfocusedBorderColor = ObsidianBorder,
+              ),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Button(
+                onClick = { viewModel.saveCloudApiConfig(urlInput, apiKeyInput) },
+                modifier = Modifier
+                  .weight(1f)
+                  .height(48.dp)
+                  .testTag("cloud_api_save_button"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = AcousticEmerald,
+                  contentColor = AcousticEmeraldDark,
+                ),
+              ) {
+                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.cloud_api_save_button))
+              }
+              OutlinedButton(
+                onClick = viewModel::resetCloudApiConfig,
+                modifier = Modifier
+                  .height(48.dp)
+                  .testTag("cloud_api_reset_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, ObsidianBorder),
+              ) {
+                Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.cloud_api_reset_button))
+              }
+            }
+          }
+        }
+
+        // Section 2: Hybrid Browser User-Agent (403 disallowed_useragent bypass)
         item(key = "hybrid_browser_section") {
           SettingsSectionCard(
             icon = Icons.Filled.Language,
             title = stringResource(R.string.hybrid_browser_section_title),
             accent = TelemetryCyan,
           ) {
-            QualityModeOption(
+            SelectionOptionCard(
               title = stringResource(R.string.ua_chrome_title),
               subtitle = stringResource(R.string.ua_chrome_desc),
               selected = settings.userAgentMode == WebViewUserAgentMode.CHROME_MOBILE,
@@ -159,7 +271,7 @@ fun SettingsScreen(
               onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.CHROME_MOBILE) },
             )
             Spacer(Modifier.height(8.dp))
-            QualityModeOption(
+            SelectionOptionCard(
               title = stringResource(R.string.ua_firefox_title),
               subtitle = stringResource(R.string.ua_firefox_desc),
               selected = settings.userAgentMode == WebViewUserAgentMode.FIREFOX_ANDROID,
@@ -169,7 +281,7 @@ fun SettingsScreen(
           }
         }
 
-        // Section 2: Google Account Safety (NewPipe Cookie Isolation)
+        // Section 3: Google Account Safety (NewPipe Cookie Isolation)
         item(key = "account_safety_section") {
           SettingsSectionCard(
             icon = Icons.Filled.Lock,
@@ -207,7 +319,7 @@ fun SettingsScreen(
           }
         }
 
-        // Section 3: SponsorBlock Categories
+        // Section 4: SponsorBlock Categories
         item(key = "sponsorblock_section") {
           SettingsSectionCard(
             icon = Icons.Filled.Shield,
@@ -238,78 +350,33 @@ fun SettingsScreen(
           }
         }
 
-        // Section 4: MDX-Net Quality & Overlap
-        item(key = "ai_quality_section") {
-          SettingsSectionCard(
-            icon = Icons.Filled.GraphicEq,
-            title = stringResource(R.string.ai_quality_title),
-            accent = AcousticEmerald,
-          ) {
-            QualityModeOption(
-              title = stringResource(R.string.ai_quality_ultra_fast),
-              subtitle = stringResource(R.string.ai_quality_ultra_fast_desc),
-              selected = settings.separationQuality == SeparationQuality.ULTRA_FAST,
-              testTag = "quality_ultra_fast_option",
-              onClick = { viewModel.setSeparationQuality(SeparationQuality.ULTRA_FAST) },
-            )
-            Spacer(Modifier.height(8.dp))
-            QualityModeOption(
-              title = stringResource(R.string.ai_quality_eco),
-              subtitle = stringResource(R.string.ai_quality_eco_desc),
-              selected = settings.separationQuality == SeparationQuality.ECO_FAST,
-              testTag = "quality_eco_fast_option",
-              onClick = { viewModel.setSeparationQuality(SeparationQuality.ECO_FAST) },
-            )
-            Spacer(Modifier.height(8.dp))
-            QualityModeOption(
-              title = stringResource(R.string.ai_quality_high),
-              subtitle = stringResource(R.string.ai_quality_high_desc),
-              selected = settings.separationQuality == SeparationQuality.HIGH_OVERLAP,
-              testTag = "quality_high_overlap_option",
-              onClick = { viewModel.setSeparationQuality(SeparationQuality.HIGH_OVERLAP) },
-            )
-          }
-        }
-
-        // Section 5: Disk LRU Cache
-        item(key = "cache_section") {
-          val usedMb = cacheDiag.usedBytes / (1024.0 * 1024.0)
-          val maxMb = cacheDiag.maxBytes / (1024.0 * 1024.0)
-          val fraction = (cacheDiag.usedBytes.toFloat() / cacheDiag.maxBytes.toFloat()).coerceIn(0f, 1f)
-
+        // Section 5: Temporary Upload Cache Cleanup
+        item(key = "upload_cache_section") {
+          val usedMb = feedback.uploadCacheBytes / (1024.0 * 1024.0)
           SettingsSectionCard(
             icon = Icons.Filled.Storage,
-            title = stringResource(R.string.cache_title),
+            title = stringResource(R.string.upload_cache_title),
             accent = MaterialTheme.colorScheme.secondary,
           ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = "المساحة المستخدمة للمقاطع المعزولة",
+                text = "الملفات الصوتية المؤقتة قبل الرفع السحابي",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
               Text(
-                text = "%.1f / %.0f MB".format(usedMb, maxMb),
+                text = "%.2f MB".format(usedMb),
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                 color = MaterialTheme.colorScheme.onSurface,
               )
             }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-              progress = { fraction },
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp)),
-              color = AcousticEmerald,
-              trackColor = ObsidianSurfaceElevated,
-            )
             Spacer(Modifier.height(12.dp))
             Button(
-              onClick = viewModel::clearDiskCache,
+              onClick = viewModel::clearUploadCache,
               modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
@@ -322,34 +389,8 @@ fun SettingsScreen(
             ) {
               Icon(Icons.Filled.DeleteSweep, contentDescription = null)
               Spacer(Modifier.width(8.dp))
-              Text(stringResource(R.string.cache_clear_button))
+              Text(stringResource(R.string.upload_cache_clear_button))
             }
-          }
-        }
-
-        // Section 6: Bundled Model Configuration Diagnostics
-        item(key = "model_diagnostics_section") {
-          val cfg = viewModel.modelConfig
-          SettingsSectionCard(
-            icon = Icons.Filled.Memory,
-            title = stringResource(R.string.model_info_title),
-            accent = AcousticEmerald,
-          ) {
-            DiagnosticLine("النموذج", cfg.modelName)
-            DiagnosticLine(
-              "حالة المحرك",
-              if (viewModel.isModelBundled) "Kim_Vocal_2.onnx مضمّن وجاهز محلياً" else "العزل الطيفي الفوري نشط (STFT DSP) · جاهز لـ ONNX",
-            )
-            DiagnosticLine("الدقة المختارة", cfg.precision)
-            if (cfg.qualityGate.cpuSpeedX > 0.0) {
-              DiagnosticLine(
-                "سرعة CPU المقاسة",
-                "%.2fx (RTF %.2f)".format(cfg.qualityGate.cpuSpeedX, cfg.qualityGate.cpuRtf),
-              )
-            }
-            DiagnosticLine("أبعاد STFT", "n_fft=${cfg.nFft} · hop=${cfg.hopLength}")
-            DiagnosticLine("أبعاد Tensor", "[1, 4, ${cfg.dimF}, ${cfg.dimT}]")
-            DiagnosticLine("التردد والمعامل", "${cfg.sampleRate}Hz Stereo · compensate=${cfg.compensate}")
           }
         }
       }
@@ -446,7 +487,7 @@ private fun SponsorToggleRow(
 }
 
 @Composable
-private fun QualityModeOption(
+private fun SelectionOptionCard(
   title: String,
   subtitle: String,
   selected: Boolean,
@@ -486,26 +527,5 @@ private fun QualityModeOption(
         )
       }
     }
-  }
-}
-
-@Composable
-private fun DiagnosticLine(label: String, value: String) {
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .padding(vertical = 4.dp),
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Text(
-      text = label,
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Text(
-      text = value,
-      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-      color = MaterialTheme.colorScheme.onSurface,
-    )
   }
 }

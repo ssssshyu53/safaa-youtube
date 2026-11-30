@@ -7,7 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.audio.SeparationQuality
+import com.example.BuildConfig
 import com.example.web.WebViewUserAgentMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,9 +20,10 @@ data class AppSettings(
   val skipSponsor: Boolean = true,
   val skipSelfPromo: Boolean = true,
   val skipInteraction: Boolean = true,
-  val separationQuality: SeparationQuality = SeparationQuality.ULTRA_FAST,
   val userAgentMode: WebViewUserAgentMode = WebViewUserAgentMode.CHROME_MOBILE,
   val passCookiesToExtractor: Boolean = false,
+  val cloudApiBaseUrl: String = BuildConfig.SAFAA_API_URL,
+  val cloudApiKey: String = SettingsRepository.defaultBuildConfigApiKey(),
   val recentSearches: List<String> = emptyList(),
 ) {
   fun enabledSponsorCategories(): Set<SponsorCategory> = buildSet {
@@ -41,13 +42,16 @@ class SettingsRepository(private val context: Context) {
     } else {
       recentRaw.split(RECENT_SEPARATOR).filter { it.isNotBlank() }
     }
+    val savedBaseUrl = prefs[KEY_CLOUD_API_BASE_URL]?.trim().orEmpty()
+    val savedApiKey = prefs[KEY_CLOUD_API_KEY]?.trim().orEmpty()
     AppSettings(
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
       skipSelfPromo = prefs[KEY_SKIP_SELF_PROMO] ?: true,
       skipInteraction = prefs[KEY_SKIP_INTERACTION] ?: true,
-      separationQuality = SeparationQuality.fromId(prefs[KEY_SEPARATION_QUALITY]),
       userAgentMode = WebViewUserAgentMode.fromId(prefs[KEY_USER_AGENT_MODE]),
       passCookiesToExtractor = prefs[KEY_PASS_COOKIES_TO_EXTRACTOR] ?: false,
+      cloudApiBaseUrl = savedBaseUrl.ifBlank { BuildConfig.SAFAA_API_URL },
+      cloudApiKey = savedApiKey.ifBlank { defaultBuildConfigApiKey() },
       recentSearches = recentList,
     )
   }
@@ -61,16 +65,36 @@ class SettingsRepository(private val context: Context) {
     context.safaaDataStore.edit { it[key] = enabled }
   }
 
-  suspend fun setSeparationQuality(quality: SeparationQuality) {
-    context.safaaDataStore.edit { it[KEY_SEPARATION_QUALITY] = quality.id }
-  }
-
   suspend fun setUserAgentMode(mode: WebViewUserAgentMode) {
     context.safaaDataStore.edit { it[KEY_USER_AGENT_MODE] = mode.id }
   }
 
   suspend fun setPassCookiesToExtractor(enabled: Boolean) {
     context.safaaDataStore.edit { it[KEY_PASS_COOKIES_TO_EXTRACTOR] = enabled }
+  }
+
+  suspend fun setCloudApiConfig(baseUrl: String, apiKey: String) {
+    context.safaaDataStore.edit { prefs ->
+      val cleanUrl = baseUrl.trim().trimEnd('/')
+      val cleanKey = apiKey.trim()
+      if (cleanUrl.isBlank()) {
+        prefs.remove(KEY_CLOUD_API_BASE_URL)
+      } else {
+        prefs[KEY_CLOUD_API_BASE_URL] = cleanUrl
+      }
+      if (cleanKey.isBlank()) {
+        prefs.remove(KEY_CLOUD_API_KEY)
+      } else {
+        prefs[KEY_CLOUD_API_KEY] = cleanKey
+      }
+    }
+  }
+
+  suspend fun resetCloudApiConfig() {
+    context.safaaDataStore.edit { prefs ->
+      prefs.remove(KEY_CLOUD_API_BASE_URL)
+      prefs.remove(KEY_CLOUD_API_KEY)
+    }
   }
 
   suspend fun addRecentSearch(query: String) {
@@ -93,10 +117,17 @@ class SettingsRepository(private val context: Context) {
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")
     private val KEY_SKIP_SELF_PROMO = booleanPreferencesKey("skip_self_promo")
     private val KEY_SKIP_INTERACTION = booleanPreferencesKey("skip_interaction")
-    private val KEY_SEPARATION_QUALITY = stringPreferencesKey("separation_quality")
     private val KEY_USER_AGENT_MODE = stringPreferencesKey("webview_user_agent_mode")
     private val KEY_PASS_COOKIES_TO_EXTRACTOR = booleanPreferencesKey("pass_cookies_to_extractor")
+    private val KEY_CLOUD_API_BASE_URL = stringPreferencesKey("cloud_api_base_url")
+    private val KEY_CLOUD_API_KEY = stringPreferencesKey("cloud_api_key")
     private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
     private const val RECENT_SEPARATOR = "\u001F"
+    private const val PLACEHOLDER_API_KEY = "YOUR_SAFAA_API_KEY_HERE"
+
+    fun defaultBuildConfigApiKey(): String {
+      val raw = BuildConfig.SAFAA_API_KEY.trim()
+      return if (raw.equals(PLACEHOLDER_API_KEY, ignoreCase = true)) "" else raw
+    }
   }
 }

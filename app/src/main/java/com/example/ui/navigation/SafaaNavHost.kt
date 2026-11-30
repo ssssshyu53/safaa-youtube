@@ -55,8 +55,6 @@ fun SafaaNavHost(
       HybridMainScreen(
         hybridViewModel = hybridViewModel,
         homeViewModel = homeViewModel,
-        isModelBundled = container.vocalSeparator.isModelBundled,
-        modelPrecision = container.vocalSeparator.config.precision,
         incomingExternalUrl = sharedYouTubeUrl,
         onExternalUrlConsumed = onSharedUrlConsumed,
         onOpenSettings = { navController.navigate(SettingsRoute) },
@@ -86,9 +84,7 @@ fun SafaaNavHost(
       val settingsViewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.Factory(
           settingsRepository = container.settingsRepository,
-          diskCache = container.diskCache,
-          pipeline = container.audioPipeline,
-          separator = container.vocalSeparator,
+          cloudVocalRepository = container.cloudVocalRepository,
         )
       )
       SettingsScreen(

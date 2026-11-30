@@ -3,8 +3,8 @@ package com.example.ui.hybrid
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.audio.SeparationTelemetry
 import com.example.data.AppSettings
+import com.example.data.CloudVocalState
 import com.example.data.ExtractedStreamBundle
 import com.example.data.InnerTubeFallbackExtractor
 import com.example.data.NewPipeRepository
@@ -75,7 +75,7 @@ class HybridViewModel(
   val streamState: StateFlow<HybridStreamState> = _streamState.asStateFlow()
 
   val playbackSnapshot: StateFlow<PlaybackUiSnapshot> = playbackController.snapshot
-  val separationTelemetry: StateFlow<SeparationTelemetry> = playbackController.telemetry
+  val cloudVocalState: StateFlow<CloudVocalState> = playbackController.cloudVocalState
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -412,7 +412,6 @@ class HybridViewModel(
     playbackController.loadStreamBundle(
       bundle = bundle,
       qualityOption = bundle.selectedVideo,
-      separationQuality = currentSettings.separationQuality,
       preserveAudioMode = preserveAudioMode,
     )
 
@@ -473,8 +472,10 @@ class HybridViewModel(
 
   fun setAudioMode(mode: AudioMode) = playbackController.setAudioMode(mode)
 
+  fun retryCloudVocalSeparation() = playbackController.retryCloudVocalSeparation()
+
   fun selectVideoQuality(option: VideoQualityOption) {
-    playbackController.selectVideoQuality(option, settings.value.separationQuality)
+    playbackController.selectVideoQuality(option)
   }
 
   fun togglePlayPause() = playbackController.togglePlayPause()

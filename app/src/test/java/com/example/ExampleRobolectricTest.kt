@@ -1,8 +1,6 @@
 package com.example
 
-import com.example.audio.ModelConfig
 import java.io.File
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,12 +26,17 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun modelConfig_assetJson_loadsValidMdxNetConfiguration() {
-    val configFile = locateProjectFile("src/main/assets/model_config.json")
-    assertTrue("model_config.json should exist", configFile.exists())
-    val config = ModelConfig.fromJson(configFile.readText())
-    assertEquals("Kim_Vocal_2", config.modelName)
-    assertEquals(44100, config.sampleRate)
-    assertTrue(config.chunkSamples > 0)
+  fun playerLayout_usesTextureViewToPreventBlackScreen() {
+    val layoutFile = locateProjectFile("src/main/res/layout/view_safaa_player.xml")
+    assertTrue("view_safaa_player.xml should exist", layoutFile.exists())
+    val xml = layoutFile.readText()
+    assertTrue(
+      "Expected PlayerView to enforce surface_type=texture_view",
+      xml.contains("app:surface_type=\"texture_view\""),
+    )
+    assertTrue(
+      "Expected PlayerView to disable default controller",
+      xml.contains("app:use_controller=\"false\""),
+    )
   }
 }

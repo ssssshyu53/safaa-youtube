@@ -21,6 +21,8 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    buildConfigField("String", "SAFAA_API_URL", "\"https://safaa-api.brightpixelsbp.workers.dev\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -67,9 +69,6 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
-  }
-  androidResources {
-    noCompress += listOf("onnx")
   }
   packaging {
     resources {
@@ -154,10 +153,6 @@ dependencies {
 
   // Ad-free YouTube extraction
   implementation(libs.newpipe.extractor)
-
-  // On-device Studio Vocal Separation (MDX-Net ONNX + arbitrary-length FFT)
-  implementation(libs.onnxruntime.android)
-  implementation(libs.jtransforms)
 
   // Hybrid YouTube WebView (Dark mode, X-Requested-With suppression)
   implementation(libs.androidx.webkit)

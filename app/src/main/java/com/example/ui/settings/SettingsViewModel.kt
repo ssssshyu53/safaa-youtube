@@ -3,12 +3,8 @@ package com.example.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.audio.AudioChunkPipeline
-import com.example.audio.AudioDiskLruCache
-import com.example.audio.MdxNetVocalSeparator
-import com.example.audio.ModelConfig
-import com.example.audio.SeparationQuality
 import com.example.data.AppSettings
+import com.example.data.CloudVocalRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
@@ -22,27 +18,21 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class CacheDiagnostics(
-  val usedBytes: Long = 0L,
-  val maxBytes: Long = AudioDiskLruCache.DEFAULT_MAX_BYTES,
-  val clearedMessage: String? = null,
+data class SettingsFeedbackState(
+  val uploadCacheBytes: Long = 0L,
+  val statusMessage: String? = null,
 )
 
 class SettingsViewModel(
   private val settingsRepository: SettingsRepository,
-  private val diskCache: AudioDiskLruCache,
-  private val pipeline: AudioChunkPipeline,
-  private val separator: MdxNetVocalSeparator,
+  private val cloudVocalRepository: CloudVocalRepository,
 ) : ViewModel() {
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
-  val modelConfig: ModelConfig = separator.config
-  val isModelBundled: Boolean = separator.isModelBundled
-
-  private val _cacheDiagnostics = MutableStateFlow(CacheDiagnostics())
-  val cacheDiagnostics: StateFlow<CacheDiagnostics> = _cacheDiagnostics.asStateFlow()
+  private val _feedback = MutableStateFlow(SettingsFeedbackState())
+  val feedback: StateFlow<SettingsFeedbackState> = _feedback.asStateFlow()
 
   init {
     refreshCacheSize()
@@ -50,21 +40,14 @@ class SettingsViewModel(
 
   fun refreshCacheSize() {
     viewModelScope.launch {
-      val bytes = withContext(Dispatchers.IO) { diskCache.totalSizeBytes() }
-      _cacheDiagnostics.value = _cacheDiagnostics.value.copy(usedBytes = bytes)
+      val bytes = withContext(Dispatchers.IO) { cloudVocalRepository.uploadCacheSizeBytes() }
+      _feedback.value = _feedback.value.copy(uploadCacheBytes = bytes)
     }
   }
 
   fun setSponsorCategory(category: SponsorCategory, enabled: Boolean) {
     viewModelScope.launch {
       settingsRepository.setSponsorCategoryEnabled(category, enabled)
-    }
-  }
-
-  fun setSeparationQuality(quality: SeparationQuality) {
-    viewModelScope.launch {
-      settingsRepository.setSeparationQuality(quality)
-      pipeline.updateQuality(quality)
     }
   }
 
@@ -81,35 +64,57 @@ class SettingsViewModel(
     }
   }
 
-  fun clearDiskCache() {
+  fun saveCloudApiConfig(baseUrl: String, apiKey: String) {
+    val cleanUrl = baseUrl.trim()
+    if (cleanUrl.isNotBlank() && CloudVocalRepository.normalizeValidHttpsBaseUrl(cleanUrl) == null) {
+      _feedback.value = _feedback.value.copy(
+        statusMessage = "رابط الخادم غير صالح — يجب أن يبدأ بـ https://",
+      )
+      return
+    }
     viewModelScope.launch {
-      val freed = withContext(Dispatchers.IO) { diskCache.clear() }
+      settingsRepository.setCloudApiConfig(cleanUrl, apiKey)
+      _feedback.value = _feedback.value.copy(
+        statusMessage = "تم حفظ إعدادات خادم العزل السحابي بنجاح",
+      )
+    }
+  }
+
+  fun resetCloudApiConfig() {
+    viewModelScope.launch {
+      settingsRepository.resetCloudApiConfig()
+      _feedback.value = _feedback.value.copy(
+        statusMessage = "تمت استعادة الإعدادات الافتراضية للخادم السحابي",
+      )
+    }
+  }
+
+  fun clearUploadCache() {
+    viewModelScope.launch {
+      val freed = withContext(Dispatchers.IO) { cloudVocalRepository.clearUploadCache() }
       val mb = freed / (1024.0 * 1024.0)
-      _cacheDiagnostics.value = CacheDiagnostics(
-        usedBytes = 0L,
-        maxBytes = AudioDiskLruCache.DEFAULT_MAX_BYTES,
-        clearedMessage = if (freed > 0) {
-          "تم تحرير %.1f ميجابايت من ذاكرة العزل المؤقتة".format(mb)
+      _feedback.value = SettingsFeedbackState(
+        uploadCacheBytes = 0L,
+        statusMessage = if (freed > 0) {
+          "تم تحرير %.1f ميجابايت من ملفات الرفع المؤقتة".format(mb)
         } else {
-          "ذاكرة العزل المؤقتة فارغة بالفعل"
+          "ملفات الرفع المؤقتة فارغة بالفعل"
         },
       )
     }
   }
 
   fun clearStatusMessage() {
-    _cacheDiagnostics.value = _cacheDiagnostics.value.copy(clearedMessage = null)
+    _feedback.value = _feedback.value.copy(statusMessage = null)
   }
 
   class Factory(
     private val settingsRepository: SettingsRepository,
-    private val diskCache: AudioDiskLruCache,
-    private val pipeline: AudioChunkPipeline,
-    private val separator: MdxNetVocalSeparator,
+    private val cloudVocalRepository: CloudVocalRepository,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return SettingsViewModel(settingsRepository, diskCache, pipeline, separator) as T
+      return SettingsViewModel(settingsRepository, cloudVocalRepository) as T
     }
   }
 }
