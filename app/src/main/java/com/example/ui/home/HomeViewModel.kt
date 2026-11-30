@@ -15,6 +15,18 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class HomeCategoryChip(
+  val id: String,
+  val label: String,
+  val query: String?, // null = YouTube Trending/Home feed
+)
+
+sealed interface HomeFeedState {
+  data object Loading : HomeFeedState
+  data class Success(val videos: List<VideoSearchResult>) : HomeFeedState
+  data class Error(val message: String) : HomeFeedState
+}
+
 sealed interface SearchUiState {
   data object Idle : SearchUiState
   data object Loading : SearchUiState
@@ -27,6 +39,21 @@ class HomeViewModel(
   private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
+  val categories: List<HomeCategoryChip> = listOf(
+    HomeCategoryChip(id = "all", label = "الكل", query = null),
+    HomeCategoryChip(id = "quran", label = "قرآن وتلاوات", query = "تلاوات خاشعة القرآن الكريم"),
+    HomeCategoryChip(id = "podcast", label = "بودكاست", query = "بودكاست عربي ثمانية فنجان"),
+    HomeCategoryChip(id = "tech", label = "تقنية", query = "مراجعة تقنية ذكاء اصطناعي"),
+    HomeCategoryChip(id = "docs", label = "وثائقيات", query = "أفلام وثائقية عربية"),
+    HomeCategoryChip(id = "lectures", label = "محاضرات", query = "دروس ومحاضرات نافعة"),
+  )
+
+  private val _selectedCategoryId = MutableStateFlow("all")
+  val selectedCategoryId: StateFlow<String> = _selectedCategoryId.asStateFlow()
+
+  private val _homeFeedState = MutableStateFlow<HomeFeedState>(HomeFeedState.Loading)
+  val homeFeedState: StateFlow<HomeFeedState> = _homeFeedState.asStateFlow()
+
   private val _query = MutableStateFlow("")
   val query: StateFlow<String> = _query.asStateFlow()
 
@@ -37,7 +64,44 @@ class HomeViewModel(
     .map { it.recentSearches }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  private var feedJob: Job? = null
   private var searchJob: Job? = null
+
+  init {
+    loadHomeFeed()
+  }
+
+  fun selectCategory(chip: HomeCategoryChip) {
+    if (_selectedCategoryId.value == chip.id && _homeFeedState.value is HomeFeedState.Success) return
+    _selectedCategoryId.value = chip.id
+    loadHomeFeed(chip.query)
+  }
+
+  fun refreshHomeFeed() {
+    val activeChip = categories.firstOrNull { it.id == _selectedCategoryId.value }
+    loadHomeFeed(activeChip?.query)
+  }
+
+  private fun loadHomeFeed(categoryQuery: String? = null) {
+    feedJob?.cancel()
+    feedJob = viewModelScope.launch {
+      _homeFeedState.value = HomeFeedState.Loading
+      runCatching {
+        repository.fetchHomeFeed(categoryQuery)
+      }.onSuccess { list ->
+        if (list.isEmpty()) {
+          _homeFeedState.value = HomeFeedState.Error("تعذّر تحميل الفيديوهات المقترحة حالياً.")
+        } else {
+          _homeFeedState.value = HomeFeedState.Success(list)
+        }
+      }.onFailure { err ->
+        _homeFeedState.value = HomeFeedState.Error(
+          err.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "تعذّر الاتصال بيوتيوب. تحقق من الإنترنت وحاول مجدداً."
+        )
+      }
+    }
+  }
 
   fun onQueryChange(value: String) {
     _query.value = value
@@ -54,14 +118,16 @@ class HomeViewModel(
 
   fun submitSearch(
     input: String = _query.value,
-    onDirectVideoDetected: (String) -> Unit,
+    onDirectVideoDetected: (url: String, isShorts: Boolean) -> Unit,
   ) {
     val trimmed = input.trim()
     if (trimmed.isBlank()) return
     _query.value = trimmed
 
     if (NewPipeRepository.isYouTubeUrlOrId(trimmed)) {
-      onDirectVideoDetected(NewPipeRepository.normalizeYouTubeUrl(trimmed))
+      val isShorts = NewPipeRepository.isShortsUrl(trimmed)
+      val normalized = NewPipeRepository.normalizePreservingShorts(trimmed)
+      onDirectVideoDetected(normalized, isShorts)
       return
     }
 

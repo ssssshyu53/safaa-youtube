@@ -1,14 +1,7 @@
 package com.example.ui.hybrid
 
-import android.Manifest
-import android.app.Activity
-import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,670 +13,448 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.example.R
+import com.example.SafaaContainer
 import com.example.data.NewPipeRepository
+import com.example.player.AudioMode
+import com.example.player.PlaybackUiSnapshot
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
+import com.example.ui.settings.SettingsScreen
+import com.example.ui.settings.SettingsViewModel
+import com.example.ui.shorts.ShortsScreen
+import com.example.ui.shorts.ShortsViewModel
 import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
+import com.example.ui.theme.SponsorAmber
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.web.HybridWebViewController
+import com.example.web.WebViewUserAgentMode
 import com.example.web.YouTubeHybridWebView
 import kotlinx.coroutines.launch
 
+enum class SafaaBottomTab(
+  val routeTag: String,
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+) {
+  HOME("home", R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
+  SHORTS("shorts", R.string.nav_shorts, Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
+  WEB("web", R.string.nav_web, Icons.Filled.Explore, Icons.Outlined.Explore),
+  SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
+}
+
+/**
+ * Official YouTube Dark Mode (#0F0F0F) 4-Tab Root Shell:
+ * - **الرئيسية (Home)**: Native 16:9 YouTube discovery & search feed.
+ * - **ريلز (Shorts)**: Dedicated full-screen 9:16 VerticalPager player (zero WebView/16:9 overlap).
+ * - **تصفح (Web)**: Ad-free YouTube browser; tapping ANY video or `/shorts/{id}` immediately
+ *   silences WebView and opens the native 16:9 Watch screen or 9:16 Shorts screen.
+ * - **الإعدادات (Settings)**: Clean consumer-focused settings (with hidden 7-tap developer dialog).
+ */
 @Composable
 fun HybridMainScreen(
-  hybridViewModel: HybridViewModel,
+  container: SafaaContainer,
   homeViewModel: HomeViewModel,
-  incomingExternalUrl: String?,
-  onExternalUrlConsumed: () -> Unit,
-  onOpenSettings: () -> Unit,
+  settingsViewModel: SettingsViewModel,
+  onOpenWatchScreen: (videoUrl: String) -> Unit,
+  onOpenStandaloneShorts: (videoId: String) -> Unit,
 ) {
-  val browseMode by hybridViewModel.browseMode.collectAsStateWithLifecycle()
-  val presentation by hybridViewModel.presentation.collectAsStateWithLifecycle()
-  val streamState by hybridViewModel.streamState.collectAsStateWithLifecycle()
-  val snapshot by hybridViewModel.playbackSnapshot.collectAsStateWithLifecycle()
-  val cloudVocalState by hybridViewModel.cloudVocalState.collectAsStateWithLifecycle()
-  val settings by hybridViewModel.settings.collectAsStateWithLifecycle()
-  val webVocalIsolationEnabled by hybridViewModel.webVocalIsolationEnabled.collectAsStateWithLifecycle()
-
-  val webViewController = remember { HybridWebViewController() }
+  var selectedTab by rememberSaveable { mutableStateOf(SafaaBottomTab.HOME) }
   val snackbarHostState = remember { SnackbarHostState() }
-  val clipboardManager = LocalClipboardManager.current
-  val coroutineScope = rememberCoroutineScope()
-  val context = LocalContext.current
-  val activity = context as? Activity
+  val scope = rememberCoroutineScope()
 
-  var showQualitySheet by remember { mutableStateOf(false) }
+  val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+  val playbackSnapshot by container.playbackController.snapshot.collectAsStateWithLifecycle()
+  val webController = remember { HybridWebViewController() }
 
-  val isFullscreen = presentation == PlayerPresentation.FULLSCREEN
-  val isDocked = presentation == PlayerPresentation.DOCKED
-  val isMini = presentation == PlayerPresentation.MINI
-  val isWebFallback = presentation == PlayerPresentation.WEB_FALLBACK
-
-  // Request POST_NOTIFICATIONS runtime permission on Android 13+ when a video starts playing
-  val notificationPermissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-    onResult = {},
-  )
-  LaunchedEffect(presentation) {
-    if (presentation == PlayerPresentation.DOCKED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val granted = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-      ) == PackageManager.PERMISSION_GRANTED
-      if (!granted) {
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-      }
+  fun showToast(message: String) {
+    scope.launch {
+      snackbarHostState.currentSnackbarData?.dismiss()
+      snackbarHostState.showSnackbar(message)
     }
   }
 
-  // Handle incoming ACTION_VIEW / ACTION_SEND YouTube URLs immediately in Hybrid Dock
-  LaunchedEffect(incomingExternalUrl) {
-    if (!incomingExternalUrl.isNullOrBlank()) {
-      hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
-      hybridViewModel.openVideoDirectly(
-        urlOrId = incomingExternalUrl,
-        syncWebViewWatch = { vid -> webViewController.loadWatchPage(vid) },
-      )
-      onExternalUrlConsumed()
+  // Silence WebView whenever user leaves the Web tab
+  LaunchedEffect(selectedTab) {
+    if (selectedTab != SafaaBottomTab.WEB) {
+      webController.pauseAllMedia()
     }
   }
 
-  // Sync WebView playback ownership: kill WebView video when native ExoPlayer succeeds,
-  // or seamlessly reveal ad-free WebView playback if YouTube blocked native extraction (403 / LOGIN_REQUIRED).
-  LaunchedEffect(presentation, streamState) {
-    when {
-      streamState is HybridStreamState.Ready -> {
-        webViewController.stopWebVideo((streamState as HybridStreamState.Ready).bundle.videoId)
-      }
-      presentation == PlayerPresentation.WEB_FALLBACK && streamState is HybridStreamState.Error -> {
-        val fallbackVid = (streamState as HybridStreamState.Error).videoId
-        webViewController.enableWebFallbackForVideo(fallbackVid)
-      }
-      presentation == PlayerPresentation.DOCKED -> {
-        webViewController.clearWebFallback()
-      }
-    }
+  BackHandler(enabled = selectedTab == SafaaBottomTab.WEB && webController.canGoBack) {
+    webController.goBack()
   }
 
-  // Manage immersive fullscreen + landscape rotation cleanly
-  DisposableEffect(isFullscreen) {
-    val window = activity?.window
-    if (window != null) {
-      val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-      if (isFullscreen) {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        insetsController.systemBarsBehavior =
-          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController.hide(WindowInsetsCompat.Type.systemBars())
-      } else {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        insetsController.show(WindowInsetsCompat.Type.systemBars())
-      }
-    }
-    onDispose {
-      if (isFullscreen && activity != null) {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        val w = activity.window
-        WindowCompat.getInsetsController(w, w.decorView).show(WindowInsetsCompat.Type.systemBars())
-      }
-    }
+  BackHandler(enabled = selectedTab != SafaaBottomTab.HOME) {
+    selectedTab = SafaaBottomTab.HOME
   }
 
-  // SponsorBlock Auto-Skip Snackbar with Undo ("تراجع")
-  val undoLabel = stringResource(R.string.sponsorblock_undo)
-  val skippedPrefix = stringResource(R.string.sponsorblock_skipped_prefix)
-  LaunchedEffect(snapshot.lastSkippedSegment) {
-    val event = snapshot.lastSkippedSegment ?: return@LaunchedEffect
-    val result = snackbarHostState.showSnackbar(
-      message = "$skippedPrefix: ${event.segment.category.arabicLabel}",
-      actionLabel = undoLabel,
-      duration = SnackbarDuration.Short,
-    )
-    if (result == SnackbarResult.ActionPerformed) {
-      hybridViewModel.undoSponsorSkip()
-    } else {
-      hybridViewModel.dismissSponsorSkipBanner()
-    }
-  }
-
-  // Smart Android Back Button Handler:
-  // 1) Exit Fullscreen -> 2) webView.goBack() -> 3) Minimize Docked Player -> 4) Return from Search tab
-  val interceptBack = isFullscreen ||
-    (browseMode == BrowseMode.HYBRID_YOUTUBE && webViewController.canGoBack) ||
-    isDocked ||
-    browseMode == BrowseMode.DIRECT_SEARCH
-
-  BackHandler(enabled = interceptBack) {
-    when {
-      isFullscreen -> hybridViewModel.setFullscreen(false)
-      browseMode == BrowseMode.HYBRID_YOUTUBE && webViewController.goBack() -> Unit
-      isDocked -> hybridViewModel.minimizeDockedPlayer()
-      browseMode == BrowseMode.DIRECT_SEARCH -> hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
-    }
-  }
-
-  val invalidPasteText = stringResource(R.string.quick_paste_invalid)
+  val showMiniPlayer = selectedTab != SafaaBottomTab.SHORTS &&
+    playbackSnapshot.currentBundle != null &&
+    !playbackSnapshot.isShortsMode
 
   Scaffold(
-    modifier = Modifier.fillMaxSize(),
     containerColor = ObsidianBackground,
-    contentWindowInsets = if (isFullscreen) WindowInsets(0) else WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     bottomBar = {
-      AnimatedVisibility(visible = isMini && !isFullscreen) {
-        HybridMiniPlayerBar(
-          snapshot = snapshot,
-          isLoading = streamState is HybridStreamState.Loading,
-          onTogglePlayPause = hybridViewModel::togglePlayPause,
-          onExpand = {
-            hybridViewModel.expandMiniPlayer()
-            snapshot.currentBundle?.videoId?.let { vid ->
-              if (browseMode == BrowseMode.HYBRID_YOUTUBE) {
-                webViewController.loadWatchPage(vid)
-              }
-            }
-          },
-          onClose = hybridViewModel::closeMiniPlayer,
-        )
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(ObsidianBackground),
+      ) {
+        if (showMiniPlayer) {
+          SafaaMiniPlayerBar(
+            snapshot = playbackSnapshot,
+            onExpand = {
+              val url = playbackSnapshot.currentBundle?.canonicalUrl ?: return@SafaaMiniPlayerBar
+              onOpenWatchScreen(url)
+            },
+            onTogglePlayPause = { container.playbackController.togglePlayPause() },
+            onClose = { container.playbackController.stopAndClear() },
+          )
+        }
+
+        HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.7f))
+
+        NavigationBar(
+          containerColor = ObsidianBackground,
+          contentColor = TextPrimary,
+          windowInsets = WindowInsets.navigationBars,
+          tonalElevation = 0.dp,
+          modifier = Modifier.testTag("safaa_bottom_nav_bar"),
+        ) {
+          SafaaBottomTab.entries.forEach { tab ->
+            val selected = selectedTab == tab
+            NavigationBarItem(
+              selected = selected,
+              onClick = { selectedTab = tab },
+              icon = {
+                Icon(
+                  imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                  contentDescription = stringResource(tab.labelRes),
+                )
+              },
+              label = {
+                Text(
+                  text = stringResource(tab.labelRes),
+                  fontSize = 11.sp,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                  maxLines = 1,
+                )
+              },
+              colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = AcousticEmerald,
+                selectedTextColor = AcousticEmerald,
+                indicatorColor = AcousticEmerald.copy(alpha = 0.14f),
+                unselectedIconColor = TextSecondary,
+                unselectedTextColor = TextSecondary,
+              ),
+              modifier = Modifier.testTag("bottom_tab_${tab.routeTag}"),
+            )
+          }
+        }
       }
     },
   ) { innerPadding ->
-    Column(
+    Box(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding),
+        .padding(innerPadding)
+        .background(ObsidianBackground),
     ) {
-      // 1. Compact Top Mode Switcher Bar (hidden in Fullscreen)
-      if (!isFullscreen) {
-        HybridTopNavigationBar(
-          browseMode = browseMode,
-          onSelectBrowseMode = hybridViewModel::setBrowseMode,
-          onReloadWeb = { webViewController.reload() },
-          onQuickPasteLink = {
-            val clip = clipboardManager.getText()?.text?.trim().orEmpty()
-            if (NewPipeRepository.isYouTubeUrlOrId(clip)) {
-              hybridViewModel.openVideoDirectly(
-                urlOrId = clip,
-                syncWebViewWatch = { vid -> webViewController.loadWatchPage(vid) },
-              )
-            } else {
-              coroutineScope.launch { snackbarHostState.showSnackbar(invalidPasteText) }
-            }
-          },
-          onOpenSettings = onOpenSettings,
-        )
-      }
-
-      // 2. Docked 16:9 Native ExoPlayer + Studio AI Vocal Control Strip (or Fullscreen)
-      if (isDocked || isFullscreen) {
-        DockedExoPlayerSection(
-          player = hybridViewModel.playbackController.player,
-          streamState = streamState,
-          snapshot = snapshot,
-          cloudVocalState = cloudVocalState,
-          isFullscreen = isFullscreen,
-          onTogglePlayPause = hybridViewModel::togglePlayPause,
-          onSeekTo = hybridViewModel::seekTo,
-          onSeekBy = hybridViewModel::seekBy,
-          onSelectAudioMode = hybridViewModel::setAudioMode,
-          onRetryCloudVocal = hybridViewModel::retryCloudVocalSeparation,
-          onOpenQualityPicker = { showQualitySheet = true },
-          onToggleFullscreen = { hybridViewModel.setFullscreen(!isFullscreen) },
-          onMinimize = hybridViewModel::minimizeDockedPlayer,
-          onRetry = hybridViewModel::retryCurrentVideo,
-          onFallbackToWebPlayer = {
-            hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
-            hybridViewModel.minimizeDockedPlayer()
-            webViewController.allowWebPlayback()
-          },
-          onSignInInWebView = {
-            hybridViewModel.setBrowseMode(BrowseMode.HYBRID_YOUTUBE)
-            hybridViewModel.minimizeDockedPlayer()
-            webViewController.loadGoogleSignIn()
-          },
-          modifier = if (isFullscreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-        )
-        if (!isFullscreen) {
-          HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
+      when (selectedTab) {
+        SafaaBottomTab.HOME -> {
+          HomeScreen(
+            viewModel = homeViewModel,
+            onOpenVideo = onOpenWatchScreen,
+            onOpenShorts = onOpenStandaloneShorts,
+            onShowToast = ::showToast,
+          )
         }
-      }
 
-      // 2b. Compact Ad-Free Web Fallback Studio Bar with live Vocal Isolation ("بدون موسيقى") toggle
-      if (isWebFallback && !isFullscreen) {
-        WebFallbackStatusBanner(
-          isVocalIsolationEnabled = webVocalIsolationEnabled,
-          onToggleVocalIsolation = { enabled ->
-            hybridViewModel.setWebVocalIsolationEnabled(enabled)
-            webViewController.setWebVocalIsolationEnabled(enabled)
-          },
-          onRetryNative = {
-            webViewController.clearWebFallback()
-            hybridViewModel.retryCurrentVideo()
-          },
-          onSignIn = {
-            hybridViewModel.dismissWebFallbackBanner()
-            webViewController.loadGoogleSignIn()
-          },
-          onDismiss = hybridViewModel::dismissWebFallbackBanner,
-        )
-        HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
-      }
+        SafaaBottomTab.SHORTS -> {
+          val shortsViewModel: ShortsViewModel = viewModel(
+            key = "shorts_tab_feed",
+            factory = ShortsViewModel.Factory(
+              initialVideoId = null,
+              newPipeRepository = container.newPipeRepository,
+              cloudVocalRepository = container.cloudVocalRepository,
+              settingsRepository = container.settingsRepository,
+              playbackController = container.playbackController,
+            ),
+          )
+          ShortsScreen(
+            viewModel = shortsViewModel,
+            showBackButton = false,
+          )
+        }
 
-      // 4. Main Content Viewport: Persistent YouTubeHybridWebView + Direct Search Tab
-      if (!isFullscreen) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f),
-        ) {
-          // Keep YouTubeHybridWebView at full opacity (avoid alpha(0f) blanking hardware layers)
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .zIndex(if (browseMode == BrowseMode.HYBRID_YOUTUBE) 2f else 1f),
-          ) {
-            YouTubeHybridWebView(
-              controller = webViewController,
-              userAgentMode = settings.userAgentMode,
-              onVideoSelected = hybridViewModel::onWebViewVideoSelected,
-              onNonWatchPage = { hybridViewModel.onWebViewNonWatchPage() },
-              onPlayerResponseExtracted = hybridViewModel::onWebViewPlayerResponse,
-              onSniffedPlaybackUrl = hybridViewModel::onWebViewSniffedPlaybackUrl,
-              onSearchOverlayOpened = hybridViewModel::onWebViewSearchOverlayOpened,
-            )
-          }
+        SafaaBottomTab.WEB -> {
+          WebBrowseTabContent(
+            controller = webController,
+            userAgentMode = settings.userAgentMode,
+            onToggleUserAgent = {
+              val nextMode = settings.userAgentMode.toggled()
+              settingsViewModel.setUserAgentMode(nextMode)
+              webController.applyUserAgentAndReload(nextMode)
+            },
+            onVideoIntercepted = { videoId ->
+              webController.pauseAllMedia()
+              onOpenWatchScreen(NewPipeRepository.normalizeYouTubeUrl(videoId))
+            },
+            onShortsIntercepted = { videoId ->
+              webController.pauseAllMedia()
+              onOpenStandaloneShorts(videoId)
+            },
+          )
+        }
 
-          // Existing Direct Search / Paste Link screen preserved intact as secondary tab
-          if (browseMode == BrowseMode.DIRECT_SEARCH) {
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .background(ObsidianBackground)
-                .zIndex(3f),
-            ) {
-              HomeScreen(
-                viewModel = homeViewModel,
-                playbackSnapshot = snapshot,
-                onOpenVideo = { url ->
-                  hybridViewModel.openVideoDirectly(
-                    urlOrId = url,
-                    syncWebViewWatch = { vid -> webViewController.loadWatchPage(vid) },
-                  )
-                },
-                onOpenSettings = onOpenSettings,
-                onToggleMiniPlayPause = hybridViewModel::togglePlayPause,
-                showEmbeddedMode = true,
-              )
-            }
-          }
+        SafaaBottomTab.SETTINGS -> {
+          SettingsScreen(
+            viewModel = settingsViewModel,
+            onShowToast = ::showToast,
+          )
         }
       }
     }
   }
+}
 
-  if (showQualitySheet) {
-    QualitySelectionBottomSheet(
-      options = snapshot.currentBundle?.videoOptions.orEmpty(),
-      selectedUrl = snapshot.selectedVideoQuality?.url,
-      onSelect = hybridViewModel::selectVideoQuality,
-      onDismiss = { showQualitySheet = false },
+@Composable
+private fun WebBrowseTabContent(
+  controller: HybridWebViewController,
+  userAgentMode: WebViewUserAgentMode,
+  onToggleUserAgent: () -> Unit,
+  onVideoIntercepted: (String) -> Unit,
+  onShortsIntercepted: (String) -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(ObsidianBackground)
+      .statusBarsPadding()
+      .testTag("web_browse_tab_root"),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Text(
+        text = "تصفح يوتيوب بدون إعلانات",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = TextPrimary,
+      )
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+          onClick = { controller.reload() },
+          modifier = Modifier
+            .size(44.dp)
+            .testTag("web_reload_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Refresh,
+            contentDescription = stringResource(R.string.reload_webview_desc),
+            tint = TextPrimary,
+          )
+        }
+      }
+    }
+
+    if (controller.isOnGoogleAuthPage) {
+      Surface(
+        color = ObsidianSurfaceElevated,
+        border = BorderStroke(1.dp, SponsorAmber.copy(alpha = 0.5f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "في حال ظهور خطأ 403 أثناء تسجيل الدخول:",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(onClick = onToggleUserAgent) {
+            Text(
+              text = if (userAgentMode == WebViewUserAgentMode.CHROME_MOBILE) {
+                stringResource(R.string.switch_to_firefox_ua)
+              } else {
+                stringResource(R.string.switch_to_chrome_ua)
+              },
+              color = AcousticEmerald,
+              fontWeight = FontWeight.Bold,
+              fontSize = 12.sp,
+            )
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+
+    YouTubeHybridWebView(
+      controller = controller,
+      userAgentMode = userAgentMode,
+      onVideoSelected = onVideoIntercepted,
+      onShortsSelected = onShortsIntercepted,
+      onNonWatchPage = {},
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f),
     )
   }
 }
 
 @Composable
-private fun HybridTopNavigationBar(
-  browseMode: BrowseMode,
-  onSelectBrowseMode: (BrowseMode) -> Unit,
-  onReloadWeb: () -> Unit,
-  onQuickPasteLink: () -> Unit,
-  onOpenSettings: () -> Unit,
+private fun SafaaMiniPlayerBar(
+  snapshot: PlaybackUiSnapshot,
+  onExpand: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onClose: () -> Unit,
 ) {
+  val bundle = snapshot.currentBundle ?: return
   Surface(
-    modifier = Modifier.fillMaxWidth(),
     color = ObsidianSurface,
-  ) {
-    Column {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        // Mode Switcher Pill: Hybrid YouTube vs Direct Search
-        Row(
-          modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianSurfaceElevated)
-            .padding(3.dp),
-          horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-          val isHybrid = browseMode == BrowseMode.HYBRID_YOUTUBE
-          ModeTabChip(
-            label = stringResource(R.string.tab_hybrid_youtube),
-            icon = Icons.Filled.Language,
-            selected = isHybrid,
-            testTag = "tab_hybrid_youtube",
-            onClick = { onSelectBrowseMode(BrowseMode.HYBRID_YOUTUBE) },
-            modifier = Modifier.weight(1.1f),
-          )
-          ModeTabChip(
-            label = stringResource(R.string.tab_direct_search),
-            icon = Icons.Filled.Search,
-            selected = !isHybrid,
-            testTag = "tab_direct_search",
-            onClick = { onSelectBrowseMode(BrowseMode.DIRECT_SEARCH) },
-            modifier = Modifier.weight(0.95f),
-          )
-        }
-
-        if (browseMode == BrowseMode.HYBRID_YOUTUBE) {
-          IconButton(
-            onClick = onReloadWeb,
-            modifier = Modifier
-              .size(40.dp)
-              .testTag("webview_reload_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Refresh,
-              contentDescription = stringResource(R.string.reload_webview_desc),
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-        }
-
-        IconButton(
-          onClick = onQuickPasteLink,
-          modifier = Modifier
-            .size(40.dp)
-            .testTag("top_quick_paste_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.ContentPaste,
-            contentDescription = stringResource(R.string.paste_link_action),
-            tint = AcousticEmerald,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-
-        IconButton(
-          onClick = onOpenSettings,
-          modifier = Modifier
-            .size(40.dp)
-            .testTag("top_settings_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Settings,
-            contentDescription = stringResource(R.string.settings_title),
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-      HorizontalDivider(color = ObsidianBorder, thickness = 1.dp)
-    }
-  }
-}
-
-@Composable
-private fun ModeTabChip(
-  label: String,
-  icon: androidx.compose.ui.graphics.vector.ImageVector,
-  selected: Boolean,
-  testTag: String,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    modifier = modifier
-      .height(38.dp)
-      .clip(RoundedCornerShape(9.dp))
-      .clickable(onClick = onClick)
-      .testTag(testTag),
-    shape = RoundedCornerShape(9.dp),
-    color = if (selected) AcousticEmerald else Color.Transparent,
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 6.dp),
-      horizontalArrangement = Arrangement.Center,
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(
-        imageVector = icon,
-        contentDescription = null,
-        tint = if (selected) AcousticEmeraldDark else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(15.dp),
-      )
-      Spacer(Modifier.width(4.dp))
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        color = if (selected) AcousticEmeraldDark else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-  }
-}
-
-@Composable
-private fun WebFallbackStatusBanner(
-  isVocalIsolationEnabled: Boolean,
-  onToggleVocalIsolation: (Boolean) -> Unit,
-  onRetryNative: () -> Unit,
-  onSignIn: () -> Unit,
-  onDismiss: () -> Unit,
-) {
-  Surface(
+    tonalElevation = 4.dp,
     modifier = Modifier
       .fillMaxWidth()
-      .testTag("web_fallback_status_banner"),
-    color = ObsidianSurface,
+      .clickable(onClick = onExpand)
+      .testTag("safaa_mini_player_bar"),
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 6.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      // Prominent real-time Vocal Isolation ("بدون موسيقى") toggle working directly in WebView Fallback
+    Column {
+      HorizontalDivider(color = ObsidianBorder)
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(12.dp))
-          .background(ObsidianSurfaceElevated)
-          .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        Surface(
-          modifier = Modifier
-            .weight(1.3f)
-            .height(42.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { onToggleVocalIsolation(true) }
-            .testTag("web_fallback_vocal_isolation_on_button"),
-          shape = RoundedCornerShape(10.dp),
-          color = if (isVocalIsolationEnabled) AcousticEmerald else Color.Transparent,
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.GraphicEq,
-              contentDescription = null,
-              tint = if (isVocalIsolationEnabled) AcousticEmeraldDark else AcousticEmerald,
-              modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-              text = "بدون موسيقى (عزل فوري)",
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.Bold,
-              color = if (isVocalIsolationEnabled) AcousticEmeraldDark else MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-
-        Surface(
-          modifier = Modifier
-            .weight(0.85f)
-            .height(42.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { onToggleVocalIsolation(false) }
-            .testTag("web_fallback_original_audio_button"),
-          shape = RoundedCornerShape(10.dp),
-          color = if (!isVocalIsolationEnabled) ObsidianSurface else Color.Transparent,
-          border = if (!isVocalIsolationEnabled) BorderStroke(1.dp, ObsidianBorder) else null,
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.MusicNote,
-              contentDescription = null,
-              tint = if (!isVocalIsolationEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-              text = stringResource(R.string.mode_original_audio),
-              style = MaterialTheme.typography.labelMedium,
-              color = if (!isVocalIsolationEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
+          .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Icon(
-          imageVector = if (isVocalIsolationEnabled) Icons.Filled.GraphicEq else Icons.Filled.Language,
-          contentDescription = null,
-          tint = AcousticEmerald,
-          modifier = Modifier.size(15.dp),
-        )
-        Text(
-          text = if (isVocalIsolationEnabled) {
-            "عزل الموسيقى نشط (Web DSP) · بدون إعلانات"
-          } else {
-            "تشغيل بدون إعلانات (المتصفح)"
-          },
-          style = MaterialTheme.typography.labelSmall,
-          color = if (isVocalIsolationEnabled) AcousticEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        TextButton(
-          onClick = onRetryNative,
-          modifier = Modifier.testTag("web_fallback_retry_native_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Refresh,
-            contentDescription = null,
-            tint = AcousticEmerald,
-            modifier = Modifier.size(14.dp),
-          )
-          Spacer(Modifier.width(3.dp))
-          Text("مشغّل AI", color = AcousticEmerald, style = MaterialTheme.typography.labelSmall)
-        }
-        IconButton(
-          onClick = onSignIn,
+        AsyncImage(
+          model = bundle.thumbnailUrl,
+          contentDescription = bundle.title,
+          contentScale = ContentScale.Crop,
           modifier = Modifier
-            .size(34.dp)
-            .testTag("web_fallback_sign_in_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.AccountCircle,
-            contentDescription = "تسجيل الدخول",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
+            .width(68.dp)
+            .height(40.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = bundle.title,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = if (snapshot.audioMode == AudioMode.AI_VOCALS) {
+              "✨ صفاء AI · ${bundle.uploaderName}"
+            } else {
+              "♪ الأصلي · ${bundle.uploaderName}"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (snapshot.audioMode == AudioMode.AI_VOCALS) AcousticEmerald else TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
         IconButton(
-          onClick = onDismiss,
+          onClick = onTogglePlayPause,
           modifier = Modifier
-            .size(34.dp)
-            .testTag("web_fallback_dismiss_button"),
+            .size(44.dp)
+            .testTag("mini_player_play_pause_button"),
+        ) {
+          Icon(
+            imageVector = if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            contentDescription = stringResource(R.string.play_pause_desc),
+            tint = TextPrimary,
+          )
+        }
+        IconButton(
+          onClick = onClose,
+          modifier = Modifier
+            .size(44.dp)
+            .testTag("mini_player_close_button"),
         ) {
           Icon(
             imageVector = Icons.Filled.Close,
-            contentDescription = stringResource(R.string.minimize_player_desc),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
+            contentDescription = stringResource(R.string.close_mini_player_desc),
+            tint = TextSecondary,
           )
         }
       }

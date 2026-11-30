@@ -19,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -63,29 +65,30 @@ data class PlaybackUiSnapshot(
   val currentPositionMs: Long = 0L,
   val durationMs: Long = 0L,
   val bufferedPositionMs: Long = 0L,
-  val audioMode: AudioMode = AudioMode.ORIGINAL,
+  val audioMode: AudioMode = AudioMode.AI_VOCALS,
   val currentBundle: ExtractedStreamBundle? = null,
   val selectedVideoQuality: VideoQualityOption? = null,
   val sponsorSegments: List<SponsorSegment> = emptyList(),
   val lastSkippedSegment: SkippedSegmentEvent? = null,
   val playerErrorMessage: String? = null,
+  val isShortsMode: Boolean = false,
 )
 
 /**
- * Central Playback Engine powered by Media3 ExoPlayer + Cloud BS-RoFormer HLS Vocal Isolation:
- * - **Original Audio mode**: Direct YouTube playback (H.264 video + original audio) with zero Cloud API calls.
- * - **AI Vocals mode ("بدون موسيقى (صفاء AI)")**: Resolves an HLS `.m3u8` vocal stream from the
- *   Cloudflare Worker (`CloudVocalRepository`) and merges it seamlessly with YouTube's H.264 video via
- *   `MergingMediaSource(true, true, videoSource, hlsAudioSource)` while preserving `currentPositionMs`.
- * - Configured with `DefaultRenderersFactory.setEnableDecoderFallback(true)` and
- *   `DefaultHttpDataSource.Factory` (`allowCrossProtocolRedirects = true`, valid User-Agent) to prevent
- *   black screens and HTTP 403 errors.
+ * Central Playback Engine powered by Media3 ExoPlayer + 150 MB Disk `SimpleCache` + Triple-Cloud
+ * BS-RoFormer HLS Vocal Isolation:
+ * - **AI Vocals mode ("بدون موسيقى (صفاء AI)")** is the default mode (controlled by user preference):
+ *   resolves an HLS `.m3u8` vocal stream from the Cloudflare Worker (Server-to-Server, Kaggle Queue
+ *   202, or 422 fallback) and merges it with H.264 video via `MergingMediaSource`.
+ * - **Original Audio mode ("الصوت الأصلي")**: one-tap instant switch preserving `currentPositionMs`.
+ * - Fast buffering via `DefaultLoadControl(15_000, 35_000, 500, 1_000)` + 150 MB `SimpleCache`.
  */
 @OptIn(UnstableApi::class)
 class PlaybackController(
   private val context: Context,
   val cloudVocalRepository: CloudVocalRepository,
   private val settingsRepository: SettingsRepository,
+  private val mediaCache: SimpleCache? = null,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -105,10 +108,10 @@ class PlaybackController(
     .setLoadControl(
       DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-          /* minBufferMs = */ 6_000,
-          /* maxBufferMs = */ 25_000,
-          /* bufferForPlaybackMs = */ 1_200,
-          /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+          /* minBufferMs = */ 15_000,
+          /* maxBufferMs = */ 35_000,
+          /* bufferForPlaybackMs = */ 500,
+          /* bufferForPlaybackAfterRebufferMs = */ 1_000,
         )
         .build()
     )
@@ -124,7 +127,7 @@ class PlaybackController(
   private val ignoredSponsorUuids = mutableSetOf<String>()
   private val resolvedHlsStreams = mutableMapOf<String, String>()
 
-  private var desiredAudioMode: AudioMode = AudioMode.ORIGINAL
+  private var desiredAudioMode: AudioMode = AudioMode.AI_VOCALS
   private var tracksAppliedForCurrentMedia = false
 
   private var activeBundle: ExtractedStreamBundle? = null
@@ -217,25 +220,40 @@ class PlaybackController(
     }
   }
 
+  fun setLooping(enabled: Boolean) {
+    player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+  }
+
+  private fun wrapWithDiskCache(upstream: DataSource.Factory): DataSource.Factory {
+    val cache = mediaCache ?: return upstream
+    return CacheDataSource.Factory()
+      .setCache(cache)
+      .setUpstreamDataSourceFactory(upstream)
+      .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+  }
+
   /**
    * Loads an [ExtractedStreamBundle].
-   * - In [AudioMode.ORIGINAL]: plays YouTube video + audio directly with zero Cloud API calls.
-   * - In [AudioMode.AI_VOCALS]: resolves the Cloud HLS vocal stream and merges it with H.264 video.
+   * - Defaults to [defaultAudioMode] (usually [AudioMode.AI_VOCALS] when enabled in Settings).
+   * - Cancels any in-flight Cloud AI request from a previous video/Short immediately.
    */
   fun loadStreamBundle(
     bundle: ExtractedStreamBundle,
     qualityOption: VideoQualityOption = bundle.selectedVideo,
     startPositionMs: Long = 0L,
     preserveAudioMode: Boolean = false,
+    defaultAudioMode: AudioMode = AudioMode.AI_VOCALS,
+    isShortsMode: Boolean = false,
   ) {
     startBackgroundService()
     cloudPrepJob?.cancel()
     cloudPrepJob = null
     clearSponsorMessages()
     ignoredSponsorUuids.clear()
+    setLooping(isShortsMode)
 
     if (!preserveAudioMode) {
-      desiredAudioMode = AudioMode.ORIGINAL
+      desiredAudioMode = defaultAudioMode
       _cloudVocalState.value = CloudVocalState.Idle
     }
 
@@ -272,6 +290,8 @@ class PlaybackController(
         }
       }
 
+    val cachedYoutubeFactory = wrapWithDiskCache(youtubeHttpFactory)
+
     val metadata = MediaMetadata.Builder()
       .setTitle(bundle.title)
       .setArtist(bundle.uploaderName)
@@ -280,7 +300,7 @@ class PlaybackController(
 
     activeBundle = bundle
     activeQualityOption = qualityOption
-    activeYoutubeDataSourceFactory = youtubeHttpFactory
+    activeYoutubeDataSourceFactory = cachedYoutubeFactory
     activeMetadata = metadata
 
     _snapshot.update {
@@ -292,6 +312,7 @@ class PlaybackController(
         audioMode = desiredAudioMode,
         lastSkippedSegment = null,
         playerErrorMessage = null,
+        isShortsMode = isShortsMode,
       )
     }
 
@@ -380,13 +401,12 @@ class PlaybackController(
         .createMediaSource(videoMediaItem)
     }
 
-    // Scope X-Safaa-Key strictly to the Worker's own HTTPS origin
     val cloudHeaders = mutableMapOf<String, String>()
     if (apiKey.isNotBlank() && CloudVocalRepository.isSameOriginHost(hlsVocalStreamUrl, workerBaseUrl)) {
       cloudHeaders[CloudVocalRepository.HEADER_API_KEY] = apiKey
     }
 
-    val cloudHlsFactory = DefaultHttpDataSource.Factory()
+    val cloudHttpFactory = DefaultHttpDataSource.Factory()
       .setUserAgent(OkHttpDownloader.USER_AGENT)
       .setAllowCrossProtocolRedirects(true)
       .setConnectTimeoutMs(20_000)
@@ -397,12 +417,14 @@ class PlaybackController(
         }
       }
 
+    val cachedCloudHlsFactory = wrapWithDiskCache(cloudHttpFactory)
+
     val hlsAudioItem = MediaItem.Builder()
       .setUri(hlsVocalStreamUrl)
       .setMimeType(MimeTypes.APPLICATION_M3U8)
       .setMediaId("${bundle.videoId}_cloud_hls_vocals")
       .build()
-    val hlsAudioSource = HlsMediaSource.Factory(cloudHlsFactory)
+    val hlsAudioSource = HlsMediaSource.Factory(cachedCloudHlsFactory)
       .setAllowChunklessPreparation(true)
       .createMediaSource(hlsAudioItem)
 
@@ -470,15 +492,6 @@ class PlaybackController(
     forceRetry: Boolean,
   ) {
     val bundle = activeBundle ?: return
-    val quality = activeQualityOption ?: return
-
-    if (InnerTubeFallbackExtractor.isHlsUrl(bundle.uploadAudioUrl, bundle.uploadAudioMimeType)) {
-      _cloudVocalState.value = CloudVocalState.Error(
-        videoId = bundle.videoId,
-        message = "هذا البث المباشر (HLS) لا يحتوي على مسار صوتي قابل للرفع للعزل السحابي.",
-      )
-      return
-    }
 
     cloudPrepJob?.cancel()
     player.playWhenReady = false
@@ -560,13 +573,11 @@ class PlaybackController(
       qualityOption = option,
       startPositionMs = currentPos,
       preserveAudioMode = true,
+      isShortsMode = _snapshot.value.isShortsMode,
     )
     applySponsorSegments(segments)
   }
 
-  /**
-   * Retries Cloud BS-RoFormer vocal separation for the active video.
-   */
   fun retryCloudVocalSeparation() {
     val posMs = player.currentPosition.coerceAtLeast(0L)
     desiredAudioMode = AudioMode.AI_VOCALS
@@ -574,8 +585,8 @@ class PlaybackController(
   }
 
   /**
-   * Switches between Original Audio (direct, instant playback) and Cloud AI Vocals (HLS merged
-   * with H.264 video while preserving exact playback position).
+   * Switches instantly between Original Audio and Cloud AI Vocals while preserving exact
+   * `currentPositionMs` (`seekTo`).
    */
   fun setAudioMode(mode: AudioMode) {
     val previousMode = desiredAudioMode
@@ -590,7 +601,7 @@ class PlaybackController(
         cloudPrepJob?.cancel()
         cloudPrepJob = null
         _cloudVocalState.value = CloudVocalState.Idle
-        if (hasActiveStream && previousMode != AudioMode.ORIGINAL) {
+        if (hasActiveStream && (previousMode != AudioMode.ORIGINAL || player.playbackState == Player.STATE_IDLE)) {
           attachOriginalMediaSourceAndPlay(
             positionMs = posMs,
             shouldAutoPlay = true,
@@ -613,7 +624,6 @@ class PlaybackController(
       .filter { it.type == C.TRACK_TYPE_AUDIO }
     if (audioGroups.isEmpty()) return
 
-    // In AI_VOCALS mode with a muxed video fallback, the appended HLS vocal track is the last audio group.
     val chosenGroup = if (mode == AudioMode.AI_VOCALS) {
       audioGroups.lastOrNull()
     } else {
@@ -630,10 +640,6 @@ class PlaybackController(
     }
   }
 
-  /**
-   * Schedules automatic SponsorBlock segment skipping using ExoPlayer's precise
-   * `player.createMessage(...)` API.
-   */
   fun applySponsorSegments(segments: List<SponsorSegment>) {
     clearSponsorMessages()
     _snapshot.update { it.copy(sponsorSegments = segments) }
@@ -673,6 +679,10 @@ class PlaybackController(
     if (player.isPlaying) player.pause() else player.play()
   }
 
+  fun pause() {
+    player.pause()
+  }
+
   fun seekTo(positionMs: Long) {
     val clamped = positionMs.coerceIn(0L, _snapshot.value.durationMs.coerceAtLeast(1L))
     player.seekTo(clamped)
@@ -701,12 +711,29 @@ class PlaybackController(
     cloudPrepJob = null
   }
 
+  /** Current size of the 150 MB Media3 disk cache in bytes. */
+  fun mediaCacheSizeBytes(): Long = runCatching { mediaCache?.cacheSpace ?: 0L }.getOrDefault(0L)
+
+  /** Safely evicts all cached media resources from Media3 SimpleCache without releasing the lock. */
+  fun clearMediaCache(): Long {
+    val cache = mediaCache ?: return 0L
+    val before = runCatching { cache.cacheSpace }.getOrDefault(0L)
+    runCatching {
+      val keys = cache.keys.toList()
+      for (key in keys) {
+        cache.removeResource(key)
+      }
+    }
+    val after = runCatching { cache.cacheSpace }.getOrDefault(0L)
+    return (before - after).coerceAtLeast(0L)
+  }
+
   fun stopAndClear() {
     cloudPrepJob?.cancel()
     cloudPrepJob = null
     clearSponsorMessages()
     ignoredSponsorUuids.clear()
-    desiredAudioMode = AudioMode.ORIGINAL
+    desiredAudioMode = AudioMode.AI_VOCALS
     activeBundle = null
     activeQualityOption = null
     activeYoutubeDataSourceFactory = null

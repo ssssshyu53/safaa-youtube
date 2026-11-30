@@ -1,77 +1,63 @@
 package com.example.ui.player
 
-import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.content.pm.PackageManager
-import android.os.Build
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -81,20 +67,24 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -102,80 +92,82 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.CloudVocalState
+import com.example.data.NewPipeRepository
 import com.example.data.VideoQualityOption
+import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
 import com.example.ui.components.SponsorSeekBar
+import com.example.ui.home.formatDurationSeconds
+import com.example.ui.home.formatViewsCount
 import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldContainer
 import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.SponsorAmber
 import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TelemetryCyan
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
   viewModel: PlayerViewModel,
   onNavigateBack: () -> Unit,
-  onOpenSettings: () -> Unit,
+  onOpenShorts: (String) -> Unit = {},
 ) {
+  val context = LocalContext.current
+  val activity = context as? Activity
+
   val loadState by viewModel.loadState.collectAsStateWithLifecycle()
   val snapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
+  val relatedVideos by viewModel.relatedVideos.collectAsStateWithLifecycle()
 
-  val context = LocalContext.current
-  val activity = context as? Activity
-  val snackbarHostState = remember { SnackbarHostState() }
-
-  var isFullscreen by remember { mutableStateOf(false) }
+  var isFullscreen by rememberSaveable { mutableStateOf(false) }
+  var showControls by remember { mutableStateOf(true) }
   var showQualitySheet by remember { mutableStateOf(false) }
+  var doubleTapSeekBadge by remember { mutableStateOf<String?>(null) }
 
-  // Request POST_NOTIFICATIONS runtime permission on Android 13+ for MediaSessionService notification
-  val notificationPermissionLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.RequestPermission(),
-    onResult = { /* Gracefully continue playback even if user declines notifications */ },
-  )
-  LaunchedEffect(Unit) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val granted = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.POST_NOTIFICATIONS,
-      ) == PackageManager.PERMISSION_GRANTED
-      if (!granted) {
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-      }
+  LaunchedEffect(showControls, snapshot.isPlaying) {
+    if (showControls && snapshot.isPlaying) {
+      delay(3_500L)
+      showControls = false
     }
   }
 
-  // Handle fullscreen orientation + immersive system bars cleanly
-  DisposableEffect(isFullscreen) {
-    val window = activity?.window
-    if (window != null) {
-      val controller = WindowCompat.getInsetsController(window, window.decorView)
-      if (isFullscreen) {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        controller.systemBarsBehavior =
-          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-      } else {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        controller.show(WindowInsetsCompat.Type.systemBars())
-      }
+  LaunchedEffect(doubleTapSeekBadge) {
+    if (doubleTapSeekBadge != null) {
+      delay(750L)
+      doubleTapSeekBadge = null
     }
+  }
+
+  LaunchedEffect(isFullscreen) {
+    val window = activity?.window ?: return@LaunchedEffect
+    val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+    insetsController.systemBarsBehavior =
+      WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (isFullscreen) {
+      activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      insetsController.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+      insetsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  DisposableEffect(Unit) {
     onDispose {
-      if (isFullscreen && activity != null) {
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        val windowInner = activity.window
-        WindowCompat.getInsetsController(windowInner, windowInner.decorView)
-          .show(WindowInsetsCompat.Type.systemBars())
+      activity?.let { act ->
+        act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val insetsController = WindowCompat.getInsetsController(act.window, act.window.decorView)
+        insetsController.show(WindowInsetsCompat.Type.systemBars())
       }
     }
   }
@@ -184,114 +176,48 @@ fun PlayerScreen(
     isFullscreen = false
   }
 
-  // Show SponsorBlock auto-skip Snackbar with "تراجع" (Undo) action
-  val undoLabel = stringResource(R.string.sponsorblock_undo)
-  val skippedPrefix = stringResource(R.string.sponsorblock_skipped_prefix)
-  LaunchedEffect(snapshot.lastSkippedSegment) {
-    val event = snapshot.lastSkippedSegment ?: return@LaunchedEffect
-    val result = snackbarHostState.showSnackbar(
-      message = "$skippedPrefix: ${event.segment.category.arabicLabel}",
-      actionLabel = undoLabel,
-      duration = SnackbarDuration.Short,
-    )
-    if (result == SnackbarResult.ActionPerformed) {
-      viewModel.undoSponsorSkip()
-    } else {
-      viewModel.dismissSponsorSkipBanner()
-    }
-  }
+  val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
+  val isAiMode = snapshot.audioMode == AudioMode.AI_VOCALS
 
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = ObsidianBackground,
-    contentWindowInsets = if (isFullscreen) WindowInsets(0) else WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
-  ) { innerPadding ->
-    Column(
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(ObsidianBackground)
+      .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+      .testTag("watch_screen_root"),
+  ) {
+    // 1. 16:9 Native TextureView Video Player (fills entire screen in fullscreen landscape)
+    Box(
       modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding),
-    ) {
-      // Top navigation bar (hidden in immersive fullscreen)
-      if (!isFullscreen) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          IconButton(
-            onClick = onNavigateBack,
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("player_back_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = stringResource(R.string.back_content_desc),
-            )
-          }
-
-          Surface(
-            shape = RoundedCornerShape(50),
-            color = ObsidianSurfaceElevated,
-            border = BorderStroke(1.dp, ObsidianBorder),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Headphones,
-                contentDescription = null,
-                tint = AcousticEmerald,
-                modifier = Modifier.size(14.dp),
-              )
-              Text(
-                text = stringResource(R.string.background_playback_badge),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-
-          IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("player_settings_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Settings,
-              contentDescription = stringResource(R.string.settings_title),
-            )
-          }
-        }
-      }
-
-      // Video viewport container
-      Box(
-        modifier = if (isFullscreen) {
-          Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-        } else {
-          Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-            .background(Color.Black)
+        .fillMaxWidth()
+        .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+        .background(Color.Black)
+        .pointerInput(Unit) {
+          detectTapGestures(
+            onTap = { showControls = !showControls },
+            onDoubleTap = { offset ->
+              val isRightSide = offset.x > size.width / 2f
+              if (isRightSide) {
+                viewModel.seekBy(10_000L)
+                doubleTapSeekBadge = "+10 ثوانٍ ⏩"
+              } else {
+                viewModel.seekBy(-10_000L)
+                doubleTapSeekBadge = "⏪ -10 ثوانٍ"
+              }
+            },
+          )
         },
-        contentAlignment = Alignment.Center,
-      ) {
+    ) {
+      if (loadState is StreamLoadState.Ready || snapshot.currentBundle != null) {
         AndroidView(
           factory = { ctx ->
-            (LayoutInflater.from(ctx).inflate(R.layout.view_safaa_player, null) as PlayerView).apply {
-              player = viewModel.playbackController.player
+            val pv = LayoutInflater.from(ctx)
+              .inflate(R.layout.view_safaa_player, null, false) as PlayerView
+            pv.apply {
               useController = false
-              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
               keepScreenOn = true
+              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+              player = viewModel.playbackController.player
             }
           },
           update = { pv ->
@@ -302,854 +228,798 @@ fun PlayerScreen(
           onRelease = { pv ->
             pv.player = null
           },
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier
+            .fillMaxSize()
+            .testTag("watch_texture_player_view"),
         )
+      }
 
-        val isCloudBusy = snapshot.audioMode == AudioMode.AI_VOCALS && (
-          cloudVocalState is CloudVocalState.CheckingCache ||
-            cloudVocalState is CloudVocalState.PreparingAndUploading ||
-            cloudVocalState is CloudVocalState.ProcessingAi
-          )
-        val cloudError = if (snapshot.audioMode == AudioMode.AI_VOCALS) {
-          cloudVocalState as? CloudVocalState.Error
-        } else {
-          null
+      // Extraction Loading / Error overlays
+      when (val s = loadState) {
+        StreamLoadState.Loading -> {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color.Black.copy(alpha = 0.72f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              CircularProgressIndicator(color = AcousticEmerald)
+              Spacer(modifier = Modifier.height(10.dp))
+              Text(
+                text = "جاري تجهيز الفيديو...",
+                color = TextPrimary,
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
         }
 
-        if (snapshot.playerErrorMessage != null) {
+        is StreamLoadState.Error -> {
           Box(
             modifier = Modifier
               .fillMaxSize()
               .background(Color.Black.copy(alpha = 0.88f))
-              .padding(16.dp)
-              .testTag("player_error_overlay"),
+              .padding(20.dp),
             contentAlignment = Alignment.Center,
           ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Warning,
-                contentDescription = null,
-                tint = StudioCoral,
-                modifier = Modifier.size(30.dp),
-              )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Icon(Icons.Filled.Warning, contentDescription = null, tint = StudioCoral, modifier = Modifier.size(34.dp))
+              Spacer(modifier = Modifier.height(8.dp))
               Text(
-                text = snapshot.playerErrorMessage.orEmpty(),
+                text = s.message,
+                color = TextPrimary,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
               )
+              Spacer(modifier = Modifier.height(12.dp))
               Button(
-                onClick = viewModel::retryLoad,
-                colors = ButtonDefaults.buttonColors(containerColor = AcousticEmerald),
-                modifier = Modifier.testTag("player_overlay_retry_button"),
+                onClick = { viewModel.retryLoad() },
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = AcousticEmerald,
+                  contentColor = AcousticEmeraldDark,
+                ),
+                modifier = Modifier.testTag("watch_retry_button"),
               ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmeraldDark, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("إعادة المحاولة", color = AcousticEmeraldDark)
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("إعادة المحاولة", fontWeight = FontWeight.Bold)
               }
             }
-          }
-        } else if (isCloudBusy) {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .background(Color.Black.copy(alpha = 0.82f))
-              .testTag("player_cloud_preparing_overlay"),
-            contentAlignment = Alignment.Center,
-          ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.padding(horizontal = 20.dp),
-            ) {
-              when (val state = cloudVocalState) {
-                is CloudVocalState.PreparingAndUploading -> {
-                  Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AcousticEmerald,
-                  )
-                  LinearProgressIndicator(
-                    progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                      .fillMaxWidth(0.75f)
-                      .height(6.dp)
-                      .clip(RoundedCornerShape(3.dp)),
-                    color = AcousticEmerald,
-                    trackColor = ObsidianSurfaceElevated,
-                  )
-                }
-                is CloudVocalState.CheckingCache -> {
-                  CircularProgressIndicator(
-                    color = AcousticEmerald,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp),
-                  )
-                  Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AcousticEmerald,
-                  )
-                }
-                is CloudVocalState.ProcessingAi -> {
-                  CircularProgressIndicator(
-                    color = AcousticEmerald,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp),
-                  )
-                  Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = AcousticEmerald,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                else -> Unit
-              }
-              TextButton(
-                onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                modifier = Modifier.testTag("player_quick_original_button"),
-              ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("التشغيل بالصوت الأصلي الآن", color = Color.White, style = MaterialTheme.typography.labelMedium)
-              }
-            }
-          }
-        } else if (cloudError != null) {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .background(Color.Black.copy(alpha = 0.88f))
-              .padding(16.dp)
-              .testTag("player_cloud_error_overlay"),
-            contentAlignment = Alignment.Center,
-          ) {
-            Column(
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Warning,
-                contentDescription = null,
-                tint = SponsorAmber,
-                modifier = Modifier.size(28.dp),
-              )
-              Text(
-                text = cloudError.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!cloudError.isTooLong) {
-                  TextButton(
-                    onClick = viewModel::retryCloudVocalSeparation,
-                    modifier = Modifier.testTag("player_cloud_retry_button"),
-                  ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("إعادة المحاولة", color = AcousticEmerald)
-                  }
-                }
-                TextButton(
-                  onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                  modifier = Modifier.testTag("player_cloud_fallback_original_button"),
-                ) {
-                  Icon(Icons.Filled.MusicNote, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text("الصوت الأصلي", color = TelemetryCyan)
-                }
-              }
-            }
-          }
-        } else if (loadState is StreamLoadState.Loading || snapshot.isBuffering) {
-          Box(
-            modifier = Modifier
-              .size(58.dp)
-              .clip(CircleShape)
-              .background(Color.Black.copy(alpha = 0.65f)),
-            contentAlignment = Alignment.Center,
-          ) {
-            CircularProgressIndicator(
-              color = AcousticEmerald,
-              strokeWidth = 3.dp,
-              modifier = Modifier.size(34.dp),
-            )
           }
         }
 
-        // Fullscreen overlay controls when in landscape fullscreen
-        if (isFullscreen) {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .background(
-                Brush.verticalGradient(
-                  colors = listOf(
-                    Color.Black.copy(alpha = 0.55f),
-                    Color.Transparent,
-                    Color.Black.copy(alpha = 0.78f),
-                  )
+        is StreamLoadState.Ready -> Unit
+      }
+
+      // Cloud AI Indeterminate Waiting Overlay inside Player (with instant Original Audio escape)
+      val currentCloudState = cloudVocalState
+      val isCloudWaiting = isAiMode && (
+        currentCloudState is CloudVocalState.CheckingCache ||
+          currentCloudState is CloudVocalState.ServerProcessing ||
+          currentCloudState is CloudVocalState.QueuedLongVideo ||
+          currentCloudState is CloudVocalState.FallbackUploading
+        )
+      if (isCloudWaiting && loadState is StreamLoadState.Ready) {
+        val statusMsg = when (currentCloudState) {
+          is CloudVocalState.CheckingCache -> currentCloudState.message
+          is CloudVocalState.ServerProcessing -> currentCloudState.message
+          is CloudVocalState.QueuedLongVideo -> currentCloudState.message
+          is CloudVocalState.FallbackUploading -> "${currentCloudState.message} (${currentCloudState.progressPercent}%)"
+          else -> ""
+        }
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 20.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = statusMsg,
+              color = TextPrimary,
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            if (currentCloudState is CloudVocalState.FallbackUploading) {
+              LinearProgressIndicator(
+                progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                  .fillMaxWidth(0.75f)
+                  .height(4.dp)
+                  .clip(RoundedCornerShape(999.dp)),
+                color = SponsorAmber,
+                trackColor = ObsidianSurfaceElevated,
+              )
+            } else {
+              LinearProgressIndicator(
+                modifier = Modifier
+                  .fillMaxWidth(0.75f)
+                  .height(4.dp)
+                  .clip(RoundedCornerShape(999.dp)),
+                color = AcousticEmerald,
+                trackColor = ObsidianSurfaceElevated,
+              )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+              onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+              modifier = Modifier.testTag("watch_play_original_now_button"),
+            ) {
+              Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = stringResource(R.string.play_original_now),
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+          }
+        }
+      }
+
+      // Double-tap ±10s seek visual badge
+      androidx.compose.animation.AnimatedVisibility(
+        visible = doubleTapSeekBadge != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.Center),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = Color.Black.copy(alpha = 0.72f),
+        ) {
+          Text(
+            text = doubleTapSeekBadge.orEmpty(),
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+          )
+        }
+      }
+
+      // Buffering Spinner
+      if (snapshot.isBuffering && !isCloudWaiting && loadState is StreamLoadState.Ready) {
+        CircularProgressIndicator(
+          color = AcousticEmerald,
+          strokeWidth = 3.dp,
+          modifier = Modifier
+            .size(36.dp)
+            .align(Alignment.Center),
+        )
+      }
+
+      // Transport Controls Overlay
+      androidx.compose.animation.AnimatedVisibility(
+        visible = showControls && !isCloudWaiting && loadState is StreamLoadState.Ready,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(
+              Brush.verticalGradient(
+                colors = listOf(
+                  Color.Black.copy(alpha = 0.65f),
+                  Color.Black.copy(alpha = 0.2f),
+                  Color.Black.copy(alpha = 0.78f),
                 )
               )
-              .padding(16.dp),
+            ),
+        ) {
+          // Top bar inside player: Minimize / Back + Quality
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .align(Alignment.TopCenter)
+              .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(
+              onClick = {
+                if (isFullscreen) isFullscreen = false else onNavigateBack()
+              },
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("watch_back_minimize_button"),
+            ) {
+              Icon(
+                imageVector = if (isFullscreen) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.minimize_player_desc),
+                tint = Color.White,
+              )
+            }
+
+            if (activeBundle != null) {
+              Surface(
+                onClick = { showQualitySheet = true },
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier.testTag("watch_overlay_quality_pill"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(Icons.Filled.HighQuality, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text(
+                    text = snapshot.selectedVideoQuality?.label ?: "HD",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+          }
+
+          // Center transport buttons (-10s, Play/Pause, +10s)
+          Row(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(
+              onClick = { viewModel.seekBy(-10_000L) },
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f))
+                .testTag("seek_back_10_button"),
+            ) {
+              Icon(Icons.Filled.Replay10, contentDescription = stringResource(R.string.seek_back_desc), tint = Color.White)
+            }
+
+            IconButton(
+              onClick = { viewModel.togglePlayPause() },
+              modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(AcousticEmerald)
+                .testTag("play_pause_button"),
+            ) {
+              Icon(
+                imageVector = if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = stringResource(R.string.play_pause_desc),
+                tint = AcousticEmeraldDark,
+                modifier = Modifier.size(32.dp),
+              )
+            }
+
+            IconButton(
+              onClick = { viewModel.seekBy(10_000L) },
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f))
+                .testTag("seek_forward_10_button"),
+            ) {
+              Icon(Icons.Filled.Forward10, contentDescription = stringResource(R.string.seek_forward_desc), tint = Color.White)
+            }
+          }
+
+          // Bottom timeline + Fullscreen toggle
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .align(Alignment.BottomCenter)
+              .padding(horizontal = 12.dp, vertical = 4.dp),
           ) {
             Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter),
-              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = snapshot.currentBundle?.title.orEmpty(),
-                style = MaterialTheme.typography.titleMedium,
+                text = "${formatDurationSeconds(snapshot.currentPositionMs / 1000L)} / ${formatDurationSeconds(snapshot.durationMs / 1000L)}",
                 color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
               )
               IconButton(
-                onClick = { isFullscreen = false },
-                modifier = Modifier.size(48.dp),
+                onClick = { isFullscreen = !isFullscreen },
+                modifier = Modifier
+                  .size(40.dp)
+                  .testTag("fullscreen_toggle_button"),
               ) {
                 Icon(
-                  imageVector = Icons.Filled.FullscreenExit,
+                  imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                   contentDescription = stringResource(R.string.fullscreen_toggle_desc),
                   tint = Color.White,
                 )
               }
             }
-
-            Column(
-              modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              SponsorSeekBar(
-                currentPositionMs = snapshot.currentPositionMs,
-                bufferedPositionMs = snapshot.bufferedPositionMs,
-                durationMs = snapshot.durationMs,
-                sponsorSegments = snapshot.sponsorSegments,
-                onSeekTo = viewModel::seekTo,
-              )
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                PlaybackTransportButtons(
-                  isPlaying = snapshot.isPlaying,
-                  onSeekBack = { viewModel.seekBy(-10_000L) },
-                  onTogglePlay = viewModel::togglePlayPause,
-                  onSeekForward = { viewModel.seekBy(10_000L) },
-                )
-                AudioModeCompactChip(
-                  audioMode = snapshot.audioMode,
-                  onToggle = {
-                    val next = if (snapshot.audioMode == AudioMode.AI_VOCALS) {
-                      AudioMode.ORIGINAL
-                    } else {
-                      AudioMode.AI_VOCALS
-                    }
-                    viewModel.setAudioMode(next)
-                  },
-                )
-              }
-            }
+            SponsorSeekBar(
+              currentPositionMs = snapshot.currentPositionMs,
+              bufferedPositionMs = snapshot.bufferedPositionMs,
+              durationMs = snapshot.durationMs,
+              sponsorSegments = snapshot.sponsorSegments,
+              onSeekTo = viewModel::seekTo,
+            )
           }
         }
       }
 
-      if (!isFullscreen) {
-        when (val state = loadState) {
-          is StreamLoadState.Error -> {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Warning,
-                contentDescription = null,
-                tint = StudioCoral,
-                modifier = Modifier.size(42.dp),
-              )
-              Spacer(Modifier.height(12.dp))
-              Text(
-                text = state.message,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Spacer(Modifier.height(16.dp))
-              Button(
-                onClick = viewModel::retryLoad,
-                colors = ButtonDefaults.buttonColors(containerColor = AcousticEmerald),
-                modifier = Modifier.testTag("retry_video_load_button"),
-              ) {
-                Icon(Icons.Filled.Refresh, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("إعادة المحاولة")
-              }
+      // SponsorBlock Undo Banner
+      val skipped = snapshot.lastSkippedSegment
+      if (skipped != null) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = ObsidianSurface.copy(alpha = 0.94f),
+          border = BorderStroke(1.dp, SponsorAmber),
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 52.dp, start = 16.dp, end = 16.dp),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "${stringResource(R.string.sponsorblock_skipped_prefix)}: ${skipped.segment.category.arabicLabel}",
+              color = TextPrimary,
+              fontSize = 12.sp,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(onClick = { viewModel.undoSponsorSkip() }) {
+              Text(stringResource(R.string.sponsorblock_undo), color = SponsorAmber, fontWeight = FontWeight.Bold)
             }
           }
-          else -> {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-              verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-              // Timeline with SponsorBlock segments
-              SponsorSeekBar(
-                currentPositionMs = snapshot.currentPositionMs,
-                bufferedPositionMs = snapshot.bufferedPositionMs,
-                durationMs = snapshot.durationMs,
-                sponsorSegments = snapshot.sponsorSegments,
-                onSeekTo = viewModel::seekTo,
-              )
+        }
+      }
+    }
 
-              // Transport controls + Quality + Fullscreen row
+    // 2. Below-Player YouTube Watch Details + Safaa AI Action Bar + Related Videos (hidden in fullscreen)
+    if (!isFullscreen) {
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(ObsidianBackground)
+          .testTag("watch_details_and_related_list"),
+        contentPadding = PaddingValues(bottom = 24.dp),
+      ) {
+        // Video Title & Channel Row
+        item(key = "watch_header") {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+          ) {
+            Text(
+              text = activeBundle?.title?.ifBlank { "جاري تحميل العنوان..." } ?: "جاري تحميل الفيديو...",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = TextPrimary,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(ObsidianSurfaceElevated),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = activeBundle?.uploaderName?.firstOrNull()?.toString() ?: "ص",
+                  color = AcousticEmerald,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+              Spacer(modifier = Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = activeBundle?.uploaderName.orEmpty(),
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = if (isAiMode) "وضع صفاء AI نشط · بدون إعلانات" else "الصوت الأصلي نشط · بدون إعلانات",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = if (isAiMode) AcousticEmerald else TextSecondary,
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Primary YouTube-Style Action Bar: [بدون موسيقى (صفاء AI) | الصوت الأصلي]
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = ObsidianSurface,
+              border = BorderStroke(1.dp, ObsidianBorder),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
               Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
               ) {
                 Surface(
+                  onClick = { viewModel.setAudioMode(AudioMode.AI_VOCALS) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = if (isAiMode) AcousticEmerald else Color.Transparent,
                   modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = snapshot.currentBundle != null) {
-                      showQualitySheet = true
-                    }
-                    .testTag("video_quality_button"),
-                  shape = RoundedCornerShape(12.dp),
-                  color = ObsidianSurfaceElevated,
-                  border = BorderStroke(1.dp, ObsidianBorder),
+                    .weight(1.25f)
+                    .height(48.dp)
+                    .testTag("mode_ai_vocals_button"),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
                     Icon(
-                      imageVector = Icons.Filled.HighQuality,
-                      contentDescription = stringResource(R.string.video_quality_title),
-                      tint = TelemetryCyan,
+                      imageVector = Icons.Filled.GraphicEq,
+                      contentDescription = null,
+                      tint = if (isAiMode) AcousticEmeraldDark else TextSecondary,
                       modifier = Modifier.size(18.dp),
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                      text = snapshot.selectedVideoQuality?.label ?: "Auto",
-                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                      text = stringResource(R.string.mode_ai_vocals),
+                      color = if (isAiMode) AcousticEmeraldDark else TextPrimary,
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 12.sp,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
                 }
 
-                PlaybackTransportButtons(
-                  isPlaying = snapshot.isPlaying,
-                  onSeekBack = { viewModel.seekBy(-10_000L) },
-                  onTogglePlay = viewModel::togglePlayPause,
-                  onSeekForward = { viewModel.seekBy(10_000L) },
-                )
-
-                IconButton(
-                  onClick = { isFullscreen = true },
+                Surface(
+                  onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = if (!isAiMode) ObsidianSurfaceElevated else Color.Transparent,
+                  border = if (!isAiMode) BorderStroke(1.dp, TextSecondary.copy(alpha = 0.4f)) else null,
                   modifier = Modifier
-                    .size(48.dp)
-                    .testTag("fullscreen_toggle_button"),
+                    .weight(0.85f)
+                    .height(48.dp)
+                    .testTag("mode_original_audio_button"),
                 ) {
-                  Icon(
-                    imageVector = Icons.Filled.Fullscreen,
-                    contentDescription = stringResource(R.string.fullscreen_toggle_desc),
+                  Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.MusicNote,
+                      contentDescription = null,
+                      tint = if (!isAiMode) TextPrimary else TextSecondary,
+                      modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                      text = stringResource(R.string.mode_original_audio),
+                      color = if (!isAiMode) TextPrimary else TextSecondary,
+                      fontWeight = FontWeight.SemiBold,
+                      fontSize = 12.sp,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Secondary YouTube Action Pills: Quality + Share + Retry Cloud AI if needed
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Surface(
+                onClick = { showQualitySheet = true },
+                shape = RoundedCornerShape(999.dp),
+                color = ObsidianSurfaceElevated,
+                modifier = Modifier
+                  .height(42.dp)
+                  .testTag("watch_quality_button"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(Icons.Filled.HighQuality, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = snapshot.selectedVideoQuality?.label ?: "الجودة",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                   )
                 }
               }
 
-              // Prominent Studio AI Vocal Separation Switcher
-              StudioAudioModeToggleCard(
-                activeMode = snapshot.audioMode,
-                onSelectMode = viewModel::setAudioMode,
-              )
-
-              // Live Cloud BS-RoFormer HLS Vocal Isolation Status Card
-              CloudVocalStatusCard(
-                audioMode = snapshot.audioMode,
-                cloudVocalState = cloudVocalState,
-                onRetryCloudVocal = viewModel::retryCloudVocalSeparation,
-                onSwitchToOriginal = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-              )
-
-              // Video Title & SponsorBlock summary card
-              snapshot.currentBundle?.let { bundle ->
-                Card(
-                  modifier = Modifier.fillMaxWidth(),
-                  shape = RoundedCornerShape(16.dp),
-                  colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
-                  border = BorderStroke(1.dp, ObsidianBorder),
+              Surface(
+                onClick = {
+                  val urlToShare = activeBundle?.canonicalUrl ?: return@Surface
+                  val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, activeBundle.title)
+                    putExtra(Intent.EXTRA_TEXT, "${activeBundle.title}\n$urlToShare")
+                  }
+                  runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, "مشاركة الفيديو"))
+                  }
+                },
+                shape = RoundedCornerShape(999.dp),
+                color = ObsidianSurfaceElevated,
+                modifier = Modifier
+                  .height(42.dp)
+                  .testTag("watch_share_button"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                  ) {
-                    Text(
-                      text = bundle.title,
-                      style = MaterialTheme.typography.titleMedium,
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                      text = "${bundle.uploaderName} · صوت ${bundle.audioBitrateKbps}kbps · بدون إعلانات",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (snapshot.sponsorSegments.isNotEmpty()) {
-                      Row(
-                        modifier = Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                      ) {
-                        Icon(
-                          imageVector = Icons.Filled.Shield,
-                          contentDescription = null,
-                          tint = SponsorAmber,
-                          modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                          text = "SponsorBlock: تم رصد ${snapshot.sponsorSegments.size} مقطع دعائي للتخطي التلقائي",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = SponsorAmber,
-                        )
-                      }
+                  Icon(Icons.Filled.Share, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(17.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = stringResource(R.string.share_video_action),
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+              }
+            }
+
+            // Cloud Vocal Error Banner (with one-tap Retry or Switch to Original)
+            if (isAiMode && cloudVocalState is CloudVocalState.Error) {
+              val errState = cloudVocalState as CloudVocalState.Error
+              Spacer(modifier = Modifier.height(10.dp))
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StudioCoral.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                  Text(
+                    text = errState.message,
+                    color = TextPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                      onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                      colors = ButtonDefaults.buttonColors(
+                        containerColor = AcousticEmerald,
+                        contentColor = AcousticEmeraldDark,
+                      ),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                      Text(stringResource(R.string.play_original_now), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                      onClick = { viewModel.retryCloudVocalSeparation() },
+                      border = BorderStroke(1.dp, ObsidianBorder),
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                      Text("إعادة المحاولة", color = TextPrimary, fontSize = 12.sp)
                     }
                   }
                 }
               }
+            } else if (isAiMode && cloudVocalState is CloudVocalState.Ready) {
+              val readyState = cloudVocalState as CloudVocalState.Ready
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = if (readyState.fromCache) "✨ تم التشغيل الفوري من الكاش السحابي (BS-RoFormer)" else "✨ تم العزل السحابي بنجاح (BS-RoFormer)",
+                color = AcousticEmerald,
+                style = MaterialTheme.typography.labelSmall,
+              )
+            }
+
+            val playerErr = snapshot.playerErrorMessage
+            if (!playerErr.isNullOrBlank()) {
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = playerErr,
+                color = StudioCoral,
+                style = MaterialTheme.typography.bodySmall,
+              )
             }
           }
+          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.7f))
         }
-      }
-    }
-  }
 
-  // Video Quality Bottom Sheet
-  if (showQualitySheet) {
-    val options = snapshot.currentBundle?.videoOptions.orEmpty()
-    ModalBottomSheet(
-      onDismissRequest = { showQualitySheet = false },
-      containerColor = ObsidianSurface,
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 20.dp, vertical = 8.dp)
-          .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Text(
-          text = stringResource(R.string.video_quality_title),
-          style = MaterialTheme.typography.titleLarge,
-          modifier = Modifier.padding(bottom = 6.dp),
-        )
-        options.forEach { opt ->
-          QualityOptionRow(
-            option = opt,
-            selected = opt.url == snapshot.selectedVideoQuality?.url,
-            onSelect = {
-              viewModel.selectVideoQuality(opt)
-              showQualitySheet = false
-            },
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun PlaybackTransportButtons(
-  isPlaying: Boolean,
-  onSeekBack: () -> Unit,
-  onTogglePlay: () -> Unit,
-  onSeekForward: () -> Unit,
-) {
-  Row(
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    IconButton(
-      onClick = onSeekBack,
-      modifier = Modifier
-        .size(48.dp)
-        .testTag("seek_back_10s_button"),
-    ) {
-      Icon(
-        imageVector = Icons.Filled.Replay10,
-        contentDescription = stringResource(R.string.seek_back_desc),
-        tint = Color.White,
-      )
-    }
-
-    Surface(
-      modifier = Modifier
-        .size(56.dp)
-        .clip(CircleShape)
-        .clickable(onClick = onTogglePlay)
-        .testTag("play_pause_button"),
-      shape = CircleShape,
-      color = AcousticEmerald,
-    ) {
-      Box(contentAlignment = Alignment.Center) {
-        Icon(
-          imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-          contentDescription = stringResource(R.string.play_pause_desc),
-          tint = AcousticEmeraldDark,
-          modifier = Modifier.size(30.dp),
-        )
-      }
-    }
-
-    IconButton(
-      onClick = onSeekForward,
-      modifier = Modifier
-        .size(48.dp)
-        .testTag("seek_forward_10s_button"),
-    ) {
-      Icon(
-        imageVector = Icons.Filled.Forward10,
-        contentDescription = stringResource(R.string.seek_forward_desc),
-        tint = Color.White,
-      )
-    }
-  }
-}
-
-@Composable
-private fun StudioAudioModeToggleCard(
-  activeMode: AudioMode,
-  onSelectMode: (AudioMode) -> Unit,
-) {
-  Card(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
-    border = BorderStroke(
-      width = 1.2.dp,
-      color = if (activeMode == AudioMode.AI_VOCALS) AcousticEmerald else ObsidianBorder,
-    ),
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(6.dp),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      val aiActive = activeMode == AudioMode.AI_VOCALS
-      Surface(
-        modifier = Modifier
-          .weight(1.25f)
-          .height(54.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .clickable { onSelectMode(AudioMode.AI_VOCALS) }
-          .testTag("toggle_ai_vocals_button"),
-        shape = RoundedCornerShape(14.dp),
-        color = if (aiActive) AcousticEmerald else ObsidianSurfaceElevated,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp),
-          horizontalArrangement = Arrangement.Center,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = Icons.Filled.GraphicEq,
-            contentDescription = null,
-            tint = if (aiActive) AcousticEmeraldDark else AcousticEmerald,
-            modifier = Modifier.size(20.dp),
-          )
-          Spacer(Modifier.width(6.dp))
-          Text(
-            text = stringResource(R.string.mode_ai_vocals),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (aiActive) AcousticEmeraldDark else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
-      val origActive = activeMode == AudioMode.ORIGINAL
-      Surface(
-        modifier = Modifier
-          .weight(0.95f)
-          .height(54.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .clickable { onSelectMode(AudioMode.ORIGINAL) }
-          .testTag("toggle_original_audio_button"),
-        shape = RoundedCornerShape(14.dp),
-        color = if (origActive) ObsidianSurfaceElevated else Color.Transparent,
-        border = if (origActive) BorderStroke(1.dp, ObsidianBorder) else null,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp),
-          horizontalArrangement = Arrangement.Center,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = Icons.Filled.MusicNote,
-            contentDescription = null,
-            tint = if (origActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(Modifier.width(6.dp))
-          Text(
-            text = stringResource(R.string.mode_original_audio),
-            style = MaterialTheme.typography.labelLarge,
-            color = if (origActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun CloudVocalStatusCard(
-  audioMode: AudioMode,
-  cloudVocalState: CloudVocalState,
-  onRetryCloudVocal: () -> Unit,
-  onSwitchToOriginal: () -> Unit,
-) {
-  val statusLabel = when {
-    audioMode == AudioMode.ORIGINAL ->
-      "الصوت الأصلي نشط — تشغيل فوري بدون استهلاك خدمة العزل السحابي"
-    cloudVocalState is CloudVocalState.CheckingCache -> cloudVocalState.message
-    cloudVocalState is CloudVocalState.PreparingAndUploading -> cloudVocalState.message
-    cloudVocalState is CloudVocalState.ProcessingAi -> cloudVocalState.message
-    cloudVocalState is CloudVocalState.Ready -> if (cloudVocalState.fromCache) {
-      "${cloudVocalState.message} (بث فوري من الكاش السحابي)"
-    } else {
-      "${cloudVocalState.message} (BS-RoFormer HLS)"
-    }
-    cloudVocalState is CloudVocalState.Error -> cloudVocalState.message
-    else -> "جاهز لتشغيل العزل السحابي (BS-RoFormer + HLS)"
-  }
-
-  val accent = when {
-    audioMode == AudioMode.AI_VOCALS && cloudVocalState is CloudVocalState.Error -> SponsorAmber
-    audioMode == AudioMode.AI_VOCALS -> AcousticEmerald
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
-  }
-
-  Card(
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("ai_telemetry_card"),
-    shape = RoundedCornerShape(16.dp),
-    colors = CardDefaults.cardColors(
-      containerColor = if (audioMode == AudioMode.AI_VOCALS) AcousticEmeraldContainer.copy(alpha = 0.45f) else ObsidianSurface,
-    ),
-    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
-  ) {
-    Column(
-      modifier = Modifier.padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        AnimatedEqualizerBars(isActive = audioMode == AudioMode.AI_VOCALS && cloudVocalState is CloudVocalState.Ready)
-        Text(
-          text = statusLabel,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-
-      if (audioMode == AudioMode.AI_VOCALS && cloudVocalState is CloudVocalState.PreparingAndUploading) {
-        LinearProgressIndicator(
-          progress = { (cloudVocalState.progressPercent / 100f).coerceIn(0f, 1f) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(3.dp)),
-          color = AcousticEmerald,
-          trackColor = ObsidianSurfaceElevated,
-        )
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        TelemetryBadge(text = "BS-RoFormer Cloud")
-        TelemetryBadge(text = "HLS Streaming")
-        if (cloudVocalState is CloudVocalState.Ready && cloudVocalState.fromCache) {
-          TelemetryBadge(text = "كاش فوري ⚡")
-        }
-      }
-
-      if (audioMode == AudioMode.AI_VOCALS && cloudVocalState is CloudVocalState.Error) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          if (!cloudVocalState.isTooLong) {
-            TextButton(onClick = onRetryCloudVocal) {
-              Text("إعادة المحاولة", color = AcousticEmerald)
-            }
+        // Native Related Videos Section ("الفيديوهات المقترحة")
+        if (relatedVideos.isNotEmpty()) {
+          item(key = "related_header") {
+            Text(
+              text = stringResource(R.string.related_videos_title),
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = TextPrimary,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
           }
-          TextButton(onClick = onSwitchToOriginal) {
-            Text("التشغيل بالصوت الأصلي", color = TelemetryCyan)
+
+          items(relatedVideos, key = { it.videoId }) { related ->
+            RelatedVideoRow(
+              video = related,
+              onClick = {
+                if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
+                  onOpenShorts(related.videoId)
+                } else {
+                  viewModel.openAnotherVideo(NewPipeRepository.normalizeYouTubeUrl(related.url))
+                }
+              },
+            )
           }
         }
       }
     }
   }
-}
 
-@Composable
-private fun TelemetryBadge(text: String) {
-  Surface(
-    shape = RoundedCornerShape(8.dp),
-    color = ObsidianSurfaceElevated,
-    border = BorderStroke(1.dp, ObsidianBorder),
-  ) {
-    Text(
-      text = text,
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+  if (showQualitySheet && activeBundle != null) {
+    WatchQualityBottomSheet(
+      options = activeBundle.videoOptions,
+      selected = snapshot.selectedVideoQuality ?: activeBundle.selectedVideo,
+      onSelect = { opt ->
+        viewModel.selectVideoQuality(opt)
+        showQualitySheet = false
+      },
+      onDismiss = { showQualitySheet = false },
     )
   }
 }
 
 @Composable
-private fun AnimatedEqualizerBars(isActive: Boolean) {
-  val transition = rememberInfiniteTransition(label = "eq")
-  val b1 by transition.animateFloat(
-    initialValue = 0.25f,
-    targetValue = 1.0f,
-    animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-    label = "bar1",
-  )
-  val b2 by transition.animateFloat(
-    initialValue = 0.9f,
-    targetValue = 0.3f,
-    animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
-    label = "bar2",
-  )
-  val b3 by transition.animateFloat(
-    initialValue = 0.4f,
-    targetValue = 0.95f,
-    animationSpec = infiniteRepeatable(tween(510, easing = LinearEasing), RepeatMode.Reverse),
-    label = "bar3",
-  )
-
+private fun RelatedVideoRow(
+  video: VideoSearchResult,
+  onClick: () -> Unit,
+) {
   Row(
-    modifier = Modifier.height(18.dp),
-    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-    verticalAlignment = Alignment.Bottom,
-  ) {
-    listOf(b1, b2, b3).forEach { frac ->
-      Box(
-        modifier = Modifier
-          .width(3.dp)
-          .fillMaxHeight(if (isActive) frac else 0.25f)
-          .clip(RoundedCornerShape(2.dp))
-          .background(if (isActive) AcousticEmerald else MaterialTheme.colorScheme.onSurfaceVariant),
-      )
-    }
-  }
-}
-
-@Composable
-private fun AudioModeCompactChip(
-  audioMode: AudioMode,
-  onToggle: () -> Unit,
-) {
-  val aiOn = audioMode == AudioMode.AI_VOCALS
-  Surface(
-    modifier = Modifier
-      .clip(RoundedCornerShape(50))
-      .clickable(onClick = onToggle),
-    shape = RoundedCornerShape(50),
-    color = if (aiOn) AcousticEmerald else ObsidianSurfaceElevated,
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Icon(
-        imageVector = if (aiOn) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
-        contentDescription = null,
-        tint = if (aiOn) AcousticEmeraldDark else Color.White,
-        modifier = Modifier.size(16.dp),
-      )
-      Text(
-        text = if (aiOn) "بدون موسيقى (AI)" else "الصوت الأصلي",
-        style = MaterialTheme.typography.labelMedium,
-        color = if (aiOn) AcousticEmeraldDark else Color.White,
-      )
-    }
-  }
-}
-
-@Composable
-private fun QualityOptionRow(
-  option: VideoQualityOption,
-  selected: Boolean,
-  onSelect: () -> Unit,
-) {
-  Surface(
     modifier = Modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .clickable(onClick = onSelect),
-    shape = RoundedCornerShape(14.dp),
-    color = if (selected) AcousticEmeraldContainer else ObsidianSurfaceElevated,
-    border = BorderStroke(1.dp, if (selected) AcousticEmerald else ObsidianBorder),
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 8.dp)
+      .testTag("related_video_${video.videoId}"),
+    verticalAlignment = Alignment.Top,
   ) {
-    Row(
+    Box(
+      modifier = Modifier
+        .width(156.dp)
+        .aspectRatio(16f / 9f)
+        .clip(RoundedCornerShape(10.dp))
+        .background(ObsidianSurface),
+    ) {
+      AsyncImage(
+        model = video.thumbnailUrl,
+        contentDescription = video.title,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+      )
+      if (video.durationSeconds > 0L) {
+        Surface(
+          shape = RoundedCornerShape(4.dp),
+          color = Color.Black.copy(alpha = 0.82f),
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(5.dp),
+        ) {
+          Text(
+            text = formatDurationSeconds(video.durationSeconds),
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+          )
+        }
+      }
+    }
+
+    Spacer(modifier = Modifier.width(12.dp))
+
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = video.title,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = TextPrimary,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Spacer(modifier = Modifier.height(4.dp))
+      if (video.uploaderName.isNotBlank()) {
+        Text(
+          text = video.uploaderName,
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (video.viewCount > 0L) {
+        Text(
+          text = formatViewsCount(video.viewCount),
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary,
+        )
+      }
+    }
+  }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WatchQualityBottomSheet(
+  options: List<VideoQualityOption>,
+  selected: VideoQualityOption,
+  onSelect: (VideoQualityOption) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = ObsidianSurface,
+    contentColor = TextPrimary,
+  ) {
+    Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 14.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically,
+        .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
-      Column {
-        Text(
-          text = option.label,
-          style = MaterialTheme.typography.titleMedium,
-          color = if (selected) AcousticEmerald else MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = if (option.isVideoOnly) "مسار فيديو H.264 صامت (مزامنة مع الصوت)" else "مسار مدمج",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+      Text(
+        text = stringResource(R.string.video_quality_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = TextPrimary,
+      )
+      Spacer(modifier = Modifier.height(12.dp))
+      options.forEach { option ->
+        val isSelected = option.url == selected.url
+        Surface(
+          onClick = { onSelect(option) },
+          shape = RoundedCornerShape(12.dp),
+          color = if (isSelected) AcousticEmerald.copy(alpha = 0.16f) else ObsidianSurfaceElevated,
+          border = BorderStroke(1.dp, if (isSelected) AcousticEmerald else ObsidianBorder),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = option.label,
+              color = if (isSelected) AcousticEmerald else TextPrimary,
+              fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            )
+            Text(
+              text = if (isSelected) "نشطة" else option.codec.take(14),
+              color = if (isSelected) AcousticEmerald else TextSecondary,
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+        }
       }
-      if (selected) {
-        Icon(
-          imageVector = Icons.Filled.CheckCircle,
-          contentDescription = null,
-          tint = AcousticEmerald,
-        )
-      }
+      Spacer(modifier = Modifier.height(24.dp))
     }
   }
 }

@@ -35,7 +35,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# 4. OkHttp / Media3 HLS / AndroidX WebKit
+# 4. Obfuscated Secure Config & OkHttp / Media3 HLS / AndroidX WebKit
+-keep class com.example.data.SafaaSecureConfig { *; }
+-keepclassmembers class com.example.data.SafaaSecureConfig { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keep class androidx.webkit.** { *; }

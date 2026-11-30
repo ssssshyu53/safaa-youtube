@@ -1,9 +1,11 @@
 package com.example.data
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -19,6 +21,7 @@ data class VideoSearchResult(
   val thumbnailUrl: String,
   val durationSeconds: Long,
   val viewCount: Long,
+  val isShort: Boolean = false,
 )
 
 data class VideoQualityOption(
@@ -59,17 +62,92 @@ data class ExtractedStreamBundle(
   val attachCookies: Boolean = false,
   val sendOriginHeaders: Boolean = false,
   val originUrl: String = "https://www.youtube.com",
+  val relatedVideos: List<VideoSearchResult> = emptyList(),
 )
 
 /**
- * Ad-free YouTube search & stream extractor built on NewPipeExtractor + custom OkHttpDownloader.
- * Extracts silent video-only tracks alongside independent audio-only tracks and exact durationMs
- * for 3-track MergingMediaSource synchronization.
+ * Ad-free YouTube search, native Home/Shorts discovery, related videos, and resilient stream
+ * extractor built on NewPipeExtractor + InnerTube multi-client fallback + in-memory Shorts
+ * stream pre-extraction cache (< 1s swipe start).
  */
 class NewPipeRepository {
 
+  private data class CachedBundleEntry(
+    val cachedAtMs: Long,
+    val bundle: ExtractedStreamBundle,
+  )
+
+  private val preExtractedBundles = ConcurrentHashMap<String, CachedBundleEntry>()
+
   init {
     ensureInitialized()
+  }
+
+  /** Fetches the native YouTube Home feed (Trending kiosk or category search query). */
+  suspend fun fetchHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    if (!categoryQuery.isNullOrBlank()) {
+      return@withContext searchVideos(categoryQuery)
+    }
+
+    val kioskItems = runCatching {
+      val youtube = ServiceList.YouTube
+      val kioskLink = youtube.kioskList.defaultKioskExtractor.linkHandler
+      val info = KioskInfo.getInfo(youtube, kioskLink.url)
+      mapStreamInfoItems(info.relatedItems.filterIsInstance<StreamInfoItem>())
+    }.getOrDefault(emptyList())
+
+    if (kioskItems.isNotEmpty()) {
+      return@withContext kioskItems
+    }
+
+    // Fallback discovery query if kiosk fails on datacenter/restricted IPs
+    runCatching {
+      searchVideos("بودكاست عربي وثائقيات")
+    }.getOrDefault(emptyList())
+  }
+
+  /**
+   * Fetches native vertical YouTube Shorts candidates (`duration in 1..65` seconds) for
+   * seamless infinite `VerticalPager` pagination.
+   */
+  suspend fun fetchShortsFeed(
+    pageIndex: Int = 0,
+    excludeIds: Set<String> = emptySet(),
+  ): List<VideoSearchResult> = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    val queries = listOf(
+      "#shorts مقاطع قصيرة هادفة",
+      "#shorts معلومات ثقافية سريعة",
+      "#shorts تلاوات خاشعة ومواعظ",
+      "#shorts تقنية وذكاء اصطناعي",
+      "#shorts وثائقيات قصيرة وتاريخ",
+      "#shorts نصائح وتطوير الذات",
+    )
+    val query = queries[pageIndex.mod(queries.size)]
+    val youtube = ServiceList.YouTube
+    val queryHandler = youtube.searchQHFactory.fromQuery(query)
+    val searchInfo = SearchInfo.getInfo(youtube, queryHandler)
+
+    val allItems = mapStreamInfoItems(searchInfo.relatedItems.filterIsInstance<StreamInfoItem>())
+    val shortsOnly = allItems
+      .filter { item ->
+        item.videoId.isNotBlank() &&
+          item.videoId !in excludeIds &&
+          (item.isShort || item.durationSeconds in 1L..70L)
+      }
+      .map { it.copy(isShort = true, url = "https://www.youtube.com/shorts/${it.videoId}") }
+      .distinctBy { it.videoId }
+
+    if (shortsOnly.isNotEmpty()) {
+      shortsOnly
+    } else {
+      allItems
+        .filter { it.videoId.isNotBlank() && it.videoId !in excludeIds }
+        .take(10)
+        .map { it.copy(isShort = true, url = "https://www.youtube.com/shorts/${it.videoId}") }
+        .distinctBy { it.videoId }
+    }
   }
 
   suspend fun searchVideos(query: String): List<VideoSearchResult> = withContext(Dispatchers.IO) {
@@ -81,23 +159,67 @@ class NewPipeRepository {
     val queryHandler = youtube.searchQHFactory.fromQuery(cleanQuery)
     val searchInfo = SearchInfo.getInfo(youtube, queryHandler)
 
-    searchInfo.relatedItems
-      .filterIsInstance<StreamInfoItem>()
+    mapStreamInfoItems(searchInfo.relatedItems.filterIsInstance<StreamInfoItem>())
+  }
+
+  /**
+   * Pre-extracts the next Short's H.264 stream bundle into memory so swiping up starts playback
+   * in under 1 second. Safe to call fire-and-forget.
+   */
+  suspend fun prefetchStreamBundle(videoId: String) = withContext(Dispatchers.IO) {
+    val cleanId = extractYouTubeVideoId(videoId) ?: return@withContext
+    if (getFreshCachedBundle(cleanId) != null) return@withContext
+    runCatching {
+      val extracted = extractStreamBundleResilient(cleanId)
+      cacheBundle(extracted)
+    }
+  }
+
+  fun getFreshCachedBundle(videoId: String): ExtractedStreamBundle? {
+    val entry = preExtractedBundles[videoId] ?: return null
+    val ageMs = System.currentTimeMillis() - entry.cachedAtMs
+    return if (ageMs <= BUNDLE_CACHE_TTL_MS) {
+      entry.bundle
+    } else {
+      preExtractedBundles.remove(videoId)
+      null
+    }
+  }
+
+  private fun cacheBundle(bundle: ExtractedStreamBundle) {
+    if (bundle.videoId.isBlank()) return
+    // Keep memory cache bounded to 12 most recent bundles
+    if (preExtractedBundles.size >= 12) {
+      val oldestKey = preExtractedBundles.entries.minByOrNull { it.value.cachedAtMs }?.key
+      if (oldestKey != null) preExtractedBundles.remove(oldestKey)
+    }
+    preExtractedBundles[bundle.videoId] = CachedBundleEntry(
+      cachedAtMs = System.currentTimeMillis(),
+      bundle = bundle,
+    )
+  }
+
+  private fun mapStreamInfoItems(items: List<StreamInfoItem>): List<VideoSearchResult> {
+    return items
       .filter { !it.url.isNullOrBlank() && it.duration > 0 }
-      .map { item ->
+      .mapNotNull { item ->
+        val vid = extractYouTubeVideoId(item.url).orEmpty()
+        if (vid.isBlank()) return@mapNotNull null
         val thumb = item.thumbnails.maxByOrNull { it.width }?.url
           ?: item.thumbnails.lastOrNull()?.url
-          ?: ""
+          ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
         VideoSearchResult(
-          videoId = extractYouTubeVideoId(item.url).orEmpty(),
+          videoId = vid,
           url = item.url,
           title = item.name.orEmpty(),
           uploaderName = item.uploaderName.orEmpty(),
           thumbnailUrl = thumb,
           durationSeconds = item.duration,
           viewCount = item.viewCount,
+          isShort = isShortsUrl(item.url) || item.isShortFormContent,
         )
       }
+      .distinctBy { it.videoId }
   }
 
   suspend fun extractStreamBundle(urlOrId: String): ExtractedStreamBundle = withContext(Dispatchers.IO) {
@@ -117,7 +239,7 @@ class NewPipeRepository {
     val videoId = streamInfo.id.ifBlank { extractYouTubeVideoId(canonicalUrl).orEmpty() }
     val thumbnailUrl = streamInfo.thumbnails.maxByOrNull { it.width }?.url
       ?: streamInfo.thumbnails.lastOrNull()?.url
-      ?: ""
+      ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
     val videoOnlyOptions = mapVideoStreams(streamInfo.videoOnlyStreams, isVideoOnly = true)
     val progressiveFallback = mapVideoStreams(streamInfo.videoStreams, isVideoOnly = false)
@@ -143,6 +265,9 @@ class NewPipeRepository {
 
     val inferredUserAgent = InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(defaultVideo.url)
     val inferredSendOrigin = InnerTubeFallbackExtractor.shouldSendOriginHeadersForStreamUrl(defaultVideo.url)
+    val related = runCatching {
+      mapStreamInfoItems(streamInfo.relatedItems.filterIsInstance<StreamInfoItem>()).take(20)
+    }.getOrDefault(emptyList())
 
     return ExtractedStreamBundle(
       videoId = videoId,
@@ -163,22 +288,29 @@ class NewPipeRepository {
       customUserAgent = inferredUserAgent,
       attachCookies = attachCookies,
       sendOriginHeaders = inferredSendOrigin,
+      relatedVideos = related,
     )
   }
 
   /**
    * Resilient multi-layer stream extraction that automatically recovers from YouTube's
-   * `LOGIN_REQUIRED` (bot-check on cloud/datacenter IPs), `UNPLAYABLE`, and HTTP `403` errors:
-   * 1. Live WebView-captured stream bundle (verified HTTP 200/206).
-   * 2. NewPipeExtractor (tries adaptive first, then muxed progressive MP4 if adaptive returns 403).
-   * 3. Multi-client InnerTube (`ANDROID_VR` -> `TVHTML5_AUTH` -> `TV_EMBEDDED` -> `IOS` incl. HLS -> `WEB_EMBEDDED` -> `MWEB_AUTH`).
-   * 4. Signed-in NewPipeExtractor retry with `SAPISIDHASH` cookies if user is logged in.
+   * `LOGIN_REQUIRED`, `UNPLAYABLE`, and HTTP `403` errors, and leverages pre-extracted memory cache.
    */
   suspend fun extractStreamBundleResilient(
     urlOrId: String,
     capturedWebBundle: ExtractedStreamBundle? = null,
     skipNewPipe: Boolean = false,
+    forceFresh: Boolean = false,
   ): ExtractedStreamBundle = withContext(Dispatchers.IO) {
+    val videoId = extractYouTubeVideoId(urlOrId)
+
+    // 0. Instant in-memory pre-extracted Shorts/video cache (< 1s swipe playback)
+    if (!forceFresh && videoId != null && capturedWebBundle == null) {
+      getFreshCachedBundle(videoId)?.let { cached ->
+        return@withContext cached
+      }
+    }
+
     val downloader = OkHttpDownloader.getInstance()
     val webCookie = runCatching {
       downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
@@ -215,10 +347,10 @@ class NewPipeRepository {
 
     // 1. Live WebView-captured bundle (verified playable)
     if (capturedWebBundle != null && isBundleVerifiedPlayable(capturedWebBundle)) {
+      cacheBundle(capturedWebBundle)
       return@withContext capturedWebBundle
     }
 
-    val videoId = extractYouTubeVideoId(urlOrId)
     var primaryError: Throwable? = null
 
     // 2. Standard NewPipeExtractor (tries adaptive, then progressive MP4 fallback on same StreamInfo)
@@ -235,12 +367,14 @@ class NewPipeRepository {
           buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = false, attachCookies = false)
         }.getOrNull()
         if (adaptive != null && isBundleVerifiedPlayable(adaptive)) {
+          cacheBundle(adaptive)
           return@withContext adaptive
         }
         val progressive = runCatching {
           buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = true, attachCookies = false)
         }.getOrNull()
         if (progressive != null && isBundleVerifiedPlayable(progressive)) {
+          cacheBundle(progressive)
           return@withContext progressive
         }
       }
@@ -255,11 +389,12 @@ class NewPipeRepository {
         client = downloader.client,
       )
       if (innerTubeResult != null) {
+        cacheBundle(innerTubeResult)
         return@withContext innerTubeResult
       }
     }
 
-    // 4. If user is already signed in inside the WebView, retry NewPipe once with SAPISIDHASH-signed session
+    // 4. Signed-in NewPipeExtractor retry with SAPISIDHASH cookies if user is logged in
     if (!skipNewPipe && InnerTubeFallbackExtractor.hasSignedInSessionCookie(webCookie)) {
       val authPair = runCatching {
         downloader.withTemporaryAccountAuth {
@@ -274,12 +409,14 @@ class NewPipeRepository {
           buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = false, attachCookies = true)
         }.getOrNull()
         if (authAdaptive != null && isBundleVerifiedPlayable(authAdaptive)) {
+          cacheBundle(authAdaptive)
           return@withContext authAdaptive
         }
         val authProgressive = runCatching {
           buildBundleFromStreamInfo(info, canonicalUrl, preferProgressive = true, attachCookies = true)
         }.getOrNull()
         if (authProgressive != null && isBundleVerifiedPlayable(authProgressive)) {
+          cacheBundle(authProgressive)
           return@withContext authProgressive
         }
       }
@@ -289,9 +426,9 @@ class NewPipeRepository {
     val friendlyMessage = when {
       rawMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
         rawMsg.contains("not a bot", ignoreCase = true) ->
-        "يوتيوب طلب التحقق من الحساب لهذا الاتصال. سجّل دخولك داخل المتصفح بالأسفل أو أعد المحاولة."
+        "يوتيوب طلب التحقق من الحساب لهذا الاتصال. سجّل دخولك داخل تبويب التصفح أو أعد المحاولة."
       rawMsg.contains("UNPLAYABLE", ignoreCase = true) ->
-        "هذا الفيديو مقيد مؤقتاً من يوتيوب. جاري انتظار التقاط البث أو أعد المحاولة."
+        "هذا الفيديو مقيد مؤقتاً من يوتيوب. يرجى إعادة المحاولة."
       else -> rawMsg.takeIf { it.isNotBlank() }
         ?: "تعذّر تشغيل الفيديو حالياً (رفض الخادم 403). يرجى إعادة المحاولة."
     }
@@ -305,8 +442,7 @@ class NewPipeRepository {
     val valid = streams.filter { !it.content.isNullOrBlank() }
     if (valid.isEmpty()) return emptyList()
 
-    // Avoid AV1 (av01) streams whenever H.264/VP9 alternatives exist — AV1 lacks hardware
-    // decoding on many Android phones and frequently causes black video playback.
+    // Avoid AV1 (av01) streams whenever H.264/VP9 alternatives exist — AV1 frequently causes black screen
     val nonAv1 = valid.filterNot { isAv1Codec(it.codec, it.format?.mimeType) }
     val pool = if (nonAv1.isNotEmpty()) nonAv1 else valid
 
@@ -336,7 +472,6 @@ class NewPipeRepository {
   private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
     val valid = streams.filter { !it.content.isNullOrBlank() }
     if (valid.isEmpty()) return null
-    // Prefer M4A/AAC (highest MediaExtractor/MediaCodec compatibility across Android devices)
     val m4a = valid.filter {
       val mime = it.format?.mimeType.orEmpty()
       mime.contains("mp4", ignoreCase = true) || mime.contains("m4a", ignoreCase = true)
@@ -366,6 +501,8 @@ class NewPipeRepository {
   }
 
   companion object {
+    private const val BUNDLE_CACHE_TTL_MS = 12L * 60L * 1000L // 12 minutes
+
     @Volatile
     private var initialized = false
 
@@ -383,6 +520,10 @@ class NewPipeRepository {
     private val YOUTUBE_ID_REGEX = Regex(
       """(?:youtube\.com/(?:watch\?.*v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})"""
     )
+    private val SHORTS_URL_REGEX = Regex(
+      """youtube\.com/shorts/([A-Za-z0-9_-]{11})""",
+      RegexOption.IGNORE_CASE,
+    )
     private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
 
     fun extractYouTubeVideoId(input: String): String? {
@@ -391,11 +532,23 @@ class NewPipeRepository {
       return YOUTUBE_ID_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
     }
 
+    fun isShortsUrl(input: String): Boolean = SHORTS_URL_REGEX.containsMatchIn(input.trim())
+
     fun isYouTubeUrlOrId(input: String): Boolean = extractYouTubeVideoId(input) != null
 
     fun normalizeYouTubeUrl(urlOrId: String): String {
       val id = extractYouTubeVideoId(urlOrId)
       return if (id != null) "https://www.youtube.com/watch?v=$id" else urlOrId.trim()
+    }
+
+    /** Preserves `/shorts/{id}` routing intent for deep-links and clipboard paste. */
+    fun normalizePreservingShorts(urlOrId: String): String {
+      val id = extractYouTubeVideoId(urlOrId) ?: return urlOrId.trim()
+      return if (isShortsUrl(urlOrId)) {
+        "https://www.youtube.com/shorts/$id"
+      } else {
+        "https://www.youtube.com/watch?v=$id"
+      }
     }
 
     private fun parseResolutionHeight(res: String?): Int {
@@ -441,12 +594,21 @@ class NewPipeRepository {
         ?: options.first()
     }
 
-    /**
-     * Selects the lightest pure audio track suitable for fast cloud vocal upload (<= 44 MB):
-     * 1. Sweet-spot 48–70 kbps (M4A ~48k or Opus/WebM 50–70k) — smallest upload with clean vocals.
-     * 2. Fallback to lowest bitrate <= 128 kbps if no 48–70k track exists.
-     * 3. Fallback to lowest bitrate available.
-     */
+    /** Selects the best H.264 stream matching user's preferred default resolution (0 = Auto/720p). */
+    fun selectVideoForPreferredHeight(
+      options: List<VideoQualityOption>,
+      preferredHeight: Int,
+    ): VideoQualityOption {
+      if (options.isEmpty()) error("No video options available")
+      if (preferredHeight <= 0) return selectPreferredH264Default(options)
+
+      val h264 = options.filter { isH264AvcCodec(it.codec, it.mimeType) }
+      val pool = if (h264.isNotEmpty()) h264 else options
+      return pool.firstOrNull { it.resolutionHeight == preferredHeight }
+        ?: pool.filter { it.resolutionHeight in 1..preferredHeight }.maxByOrNull { it.resolutionHeight }
+        ?: selectPreferredH264Default(options)
+    }
+
     fun selectLightestAudioCandidate(candidates: List<AudioStreamCandidate>): AudioStreamCandidate? {
       if (candidates.isEmpty()) return null
       val idealBand = candidates.filter { it.bitrateKbps in 40..75 }

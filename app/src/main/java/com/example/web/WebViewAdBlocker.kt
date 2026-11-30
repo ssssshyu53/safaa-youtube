@@ -691,8 +691,12 @@ object WebViewAdBlocker {
               restoreWatchPlayerLayout();
             }
             tryReadLiveMoviePlayerResponse();
-            if (!webFallbackAllowed && window.AndroidBridge && typeof window.AndroidBridge.onVideoSelected === 'function') {
-              window.AndroidBridge.onVideoSelected(videoId);
+            if (!webFallbackAllowed && window.AndroidBridge) {
+              if (route.isShorts && typeof window.AndroidBridge.onShortsSelected === 'function') {
+                window.AndroidBridge.onShortsSelected(videoId);
+              } else if (typeof window.AndroidBridge.onVideoSelected === 'function') {
+                window.AndroidBridge.onVideoSelected(videoId);
+              }
             }
           }
           silenceOrKillWebVideos(false);
@@ -746,19 +750,24 @@ object WebViewAdBlocker {
         }
       }, true);
 
-      // 3. MutationObserver for cosmetic ads, spacer collapse, and search overlay detection
+      // 3. Throttled MutationObserver (250ms debounce) to prevent renderer memory/CPU spikes on YouTube SPA
+      var mutationTimer = null;
       var observer = new MutationObserver(function() {
-        hidePromotionalDialogs();
-        checkSearchOverlayState();
-        if (lastVideoId) {
-          silenceOrKillWebVideos(false);
-        }
+        if (mutationTimer) return;
+        mutationTimer = setTimeout(function() {
+          mutationTimer = null;
+          hidePromotionalDialogs();
+          checkSearchOverlayState();
+          if (lastVideoId) {
+            silenceOrKillWebVideos(false);
+          }
+        }, 250);
       });
       if (document.documentElement) {
         observer.observe(document.documentElement, { childList: true, subtree: true });
       }
 
-      // 4. Lightweight fallback watcher
+      // 4. Lightweight fallback watcher (1000ms)
       setInterval(function() {
         reportVisitorDataIfAvailable();
         if (window.location.href !== lastNotifiedHref) {
@@ -774,7 +783,7 @@ object WebViewAdBlocker {
           }
           silenceOrKillWebVideos(false);
         }
-      }, 350);
+      }, 1000);
 
       hidePromotionalDialogs();
       evaluateRoute();

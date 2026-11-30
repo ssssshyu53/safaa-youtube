@@ -5,9 +5,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.BuildConfig
 import com.example.web.WebViewUserAgentMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -17,13 +17,17 @@ private val Context.safaaDataStore: DataStore<Preferences> by preferencesDataSto
 )
 
 data class AppSettings(
+  val aiVocalsByDefault: Boolean = true,
+  val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
+  val prefetchShortsEnabled: Boolean = true,
   val skipSponsor: Boolean = true,
   val skipSelfPromo: Boolean = true,
   val skipInteraction: Boolean = true,
   val userAgentMode: WebViewUserAgentMode = WebViewUserAgentMode.CHROME_MOBILE,
   val passCookiesToExtractor: Boolean = false,
-  val cloudApiBaseUrl: String = BuildConfig.SAFAA_API_URL,
-  val cloudApiKey: String = SettingsRepository.defaultBuildConfigApiKey(),
+  val cloudApiBaseUrl: String = SafaaSecureConfig.defaultWorkerBaseUrl(),
+  val cloudApiKey: String = SafaaSecureConfig.defaultApiKey(),
+  val hasDeveloperServerOverride: Boolean = false,
   val recentSearches: List<String> = emptyList(),
 ) {
   fun enabledSponsorCategories(): Set<SponsorCategory> = buildSet {
@@ -45,15 +49,32 @@ class SettingsRepository(private val context: Context) {
     val savedBaseUrl = prefs[KEY_CLOUD_API_BASE_URL]?.trim().orEmpty()
     val savedApiKey = prefs[KEY_CLOUD_API_KEY]?.trim().orEmpty()
     AppSettings(
+      aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
+      defaultVideoQualityHeight = prefs[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] ?: 0,
+      prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
       skipSelfPromo = prefs[KEY_SKIP_SELF_PROMO] ?: true,
       skipInteraction = prefs[KEY_SKIP_INTERACTION] ?: true,
       userAgentMode = WebViewUserAgentMode.fromId(prefs[KEY_USER_AGENT_MODE]),
       passCookiesToExtractor = prefs[KEY_PASS_COOKIES_TO_EXTRACTOR] ?: false,
-      cloudApiBaseUrl = savedBaseUrl.ifBlank { BuildConfig.SAFAA_API_URL },
-      cloudApiKey = savedApiKey.ifBlank { defaultBuildConfigApiKey() },
+      cloudApiBaseUrl = SafaaSecureConfig.resolveWorkerBaseUrl(savedBaseUrl),
+      cloudApiKey = SafaaSecureConfig.resolveApiKey(savedApiKey),
+      hasDeveloperServerOverride = savedBaseUrl.isNotBlank() || savedApiKey.isNotBlank(),
       recentSearches = recentList,
     )
+  }
+
+  suspend fun setAiVocalsByDefault(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_AI_VOCALS_BY_DEFAULT] = enabled }
+  }
+
+  suspend fun setDefaultVideoQualityHeight(height: Int) {
+    val sanitized = if (height in setOf(0, 360, 480, 720)) height else 0
+    context.safaaDataStore.edit { it[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] = sanitized }
+  }
+
+  suspend fun setPrefetchShortsEnabled(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_PREFETCH_SHORTS_ENABLED] = enabled }
   }
 
   suspend fun setSponsorCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
@@ -114,6 +135,9 @@ class SettingsRepository(private val context: Context) {
   }
 
   companion object {
+    private val KEY_AI_VOCALS_BY_DEFAULT = booleanPreferencesKey("ai_vocals_by_default")
+    private val KEY_DEFAULT_VIDEO_QUALITY_HEIGHT = intPreferencesKey("default_video_quality_height")
+    private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")
     private val KEY_SKIP_SELF_PROMO = booleanPreferencesKey("skip_self_promo")
     private val KEY_SKIP_INTERACTION = booleanPreferencesKey("skip_interaction")
@@ -123,11 +147,5 @@ class SettingsRepository(private val context: Context) {
     private val KEY_CLOUD_API_KEY = stringPreferencesKey("cloud_api_key")
     private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
     private const val RECENT_SEPARATOR = "\u001F"
-    private const val PLACEHOLDER_API_KEY = "YOUR_SAFAA_API_KEY_HERE"
-
-    fun defaultBuildConfigApiKey(): String {
-      val raw = BuildConfig.SAFAA_API_KEY.trim()
-      return if (raw.equals(PLACEHOLDER_API_KEY, ignoreCase = true)) "" else raw
-    }
   }
 }

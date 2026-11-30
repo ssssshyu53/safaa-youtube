@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
     }
 
     if (!rawCandidate.isNullOrBlank() && NewPipeRepository.isYouTubeUrlOrId(rawCandidate)) {
-      pendingExternalYouTubeUrl = NewPipeRepository.normalizeYouTubeUrl(rawCandidate)
+      pendingExternalYouTubeUrl = NewPipeRepository.normalizePreservingShorts(rawCandidate)
     }
   }
 }

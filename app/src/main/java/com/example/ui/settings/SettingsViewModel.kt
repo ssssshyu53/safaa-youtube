@@ -8,6 +8,7 @@ import com.example.data.CloudVocalRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
+import com.example.player.PlaybackController
 import com.example.web.WebViewUserAgentMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,13 +20,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class SettingsFeedbackState(
-  val uploadCacheBytes: Long = 0L,
+  val totalCacheBytes: Long = 0L,
   val statusMessage: String? = null,
 )
 
 class SettingsViewModel(
   private val settingsRepository: SettingsRepository,
   private val cloudVocalRepository: CloudVocalRepository,
+  private val playbackController: PlaybackController,
 ) : ViewModel() {
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
@@ -40,8 +42,28 @@ class SettingsViewModel(
 
   fun refreshCacheSize() {
     viewModelScope.launch {
-      val bytes = withContext(Dispatchers.IO) { cloudVocalRepository.uploadCacheSizeBytes() }
-      _feedback.value = _feedback.value.copy(uploadCacheBytes = bytes)
+      val bytes = withContext(Dispatchers.IO) {
+        playbackController.mediaCacheSizeBytes() + cloudVocalRepository.uploadCacheSizeBytes()
+      }
+      _feedback.value = _feedback.value.copy(totalCacheBytes = bytes)
+    }
+  }
+
+  fun setAiVocalsByDefault(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setAiVocalsByDefault(enabled)
+    }
+  }
+
+  fun setDefaultVideoQualityHeight(height: Int) {
+    viewModelScope.launch {
+      settingsRepository.setDefaultVideoQualityHeight(height)
+    }
+  }
+
+  fun setPrefetchShortsEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setPrefetchShortsEnabled(enabled)
     }
   }
 
@@ -64,7 +86,8 @@ class SettingsViewModel(
     }
   }
 
-  fun saveCloudApiConfig(baseUrl: String, apiKey: String) {
+  /** Hidden 7-tap developer override for server URL & API key. */
+  fun saveDeveloperServerOverride(baseUrl: String, apiKey: String) {
     val cleanUrl = baseUrl.trim()
     if (cleanUrl.isNotBlank() && CloudVocalRepository.normalizeValidHttpsBaseUrl(cleanUrl) == null) {
       _feedback.value = _feedback.value.copy(
@@ -75,30 +98,35 @@ class SettingsViewModel(
     viewModelScope.launch {
       settingsRepository.setCloudApiConfig(cleanUrl, apiKey)
       _feedback.value = _feedback.value.copy(
-        statusMessage = "تم حفظ إعدادات خادم العزل السحابي بنجاح",
+        statusMessage = "تم حفظ إعدادات المطور بنجاح",
       )
     }
   }
 
-  fun resetCloudApiConfig() {
+  fun resetDeveloperServerOverride() {
     viewModelScope.launch {
       settingsRepository.resetCloudApiConfig()
       _feedback.value = _feedback.value.copy(
-        statusMessage = "تمت استعادة الإعدادات الافتراضية للخادم السحابي",
+        statusMessage = "تمت استعادة الإعدادات الافتراضية المدمجة",
       )
     }
   }
 
-  fun clearUploadCache() {
+  fun clearLocalCache() {
     viewModelScope.launch {
-      val freed = withContext(Dispatchers.IO) { cloudVocalRepository.clearUploadCache() }
+      val freed = withContext(Dispatchers.IO) {
+        playbackController.clearMediaCache() + cloudVocalRepository.clearUploadCache()
+      }
       val mb = freed / (1024.0 * 1024.0)
+      val remaining = withContext(Dispatchers.IO) {
+        playbackController.mediaCacheSizeBytes() + cloudVocalRepository.uploadCacheSizeBytes()
+      }
       _feedback.value = SettingsFeedbackState(
-        uploadCacheBytes = 0L,
-        statusMessage = if (freed > 0) {
-          "تم تحرير %.1f ميجابايت من ملفات الرفع المؤقتة".format(mb)
+        totalCacheBytes = remaining,
+        statusMessage = if (freed > 0L) {
+          "تم تحرير %.1f ميجابايت من الذاكرة المؤقتة".format(mb)
         } else {
-          "ملفات الرفع المؤقتة فارغة بالفعل"
+          "الذاكرة المؤقتة فارغة بالفعل"
         },
       )
     }
@@ -111,10 +139,11 @@ class SettingsViewModel(
   class Factory(
     private val settingsRepository: SettingsRepository,
     private val cloudVocalRepository: CloudVocalRepository,
+    private val playbackController: PlaybackController,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return SettingsViewModel(settingsRepository, cloudVocalRepository) as T
+      return SettingsViewModel(settingsRepository, cloudVocalRepository, playbackController) as T
     }
   }
 }

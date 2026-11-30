@@ -10,9 +10,11 @@ import com.example.data.NewPipeRepository
 import com.example.data.SettingsRepository
 import com.example.data.SponsorBlockManager
 import com.example.data.VideoQualityOption
+import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,15 +32,20 @@ sealed interface StreamLoadState {
 }
 
 class PlayerViewModel(
-  private val videoUrl: String,
+  initialVideoUrl: String,
   private val newPipeRepository: NewPipeRepository,
   private val sponsorBlockManager: SponsorBlockManager,
   private val settingsRepository: SettingsRepository,
   val playbackController: PlaybackController,
 ) : ViewModel() {
 
+  private var currentVideoUrl: String = initialVideoUrl
+
   private val _loadState = MutableStateFlow<StreamLoadState>(StreamLoadState.Loading)
   val loadState: StateFlow<StreamLoadState> = _loadState.asStateFlow()
+
+  private val _relatedVideos = MutableStateFlow<List<VideoSearchResult>>(emptyList())
+  val relatedVideos: StateFlow<List<VideoSearchResult>> = _relatedVideos.asStateFlow()
 
   val playbackSnapshot: StateFlow<PlaybackUiSnapshot> = playbackController.snapshot
   val cloudVocalState: StateFlow<CloudVocalState> = playbackController.cloudVocalState
@@ -46,8 +53,10 @@ class PlayerViewModel(
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
+  private var loadJob: Job? = null
+
   init {
-    loadVideoIfNeeded()
+    loadVideoIfNeeded(currentVideoUrl)
     startProgressTicker()
   }
 
@@ -60,34 +69,61 @@ class PlayerViewModel(
     }
   }
 
-  fun retryLoad() {
-    loadVideo(forceReload = true)
+  fun openAnotherVideo(videoUrl: String) {
+    currentVideoUrl = videoUrl
+    loadVideo(url = videoUrl, forceReload = false)
   }
 
-  private fun loadVideoIfNeeded() {
+  fun retryLoad() {
+    loadVideo(url = currentVideoUrl, forceReload = true)
+  }
+
+  private fun loadVideoIfNeeded(url: String) {
     val existing = playbackController.snapshot.value.currentBundle
-    val requestedId = NewPipeRepository.extractYouTubeVideoId(videoUrl)
-    if (existing != null && requestedId != null && existing.videoId == requestedId) {
+    val requestedId = NewPipeRepository.extractYouTubeVideoId(url)
+    if (existing != null && requestedId != null && existing.videoId == requestedId &&
+      !playbackController.snapshot.value.isShortsMode
+    ) {
       _loadState.value = StreamLoadState.Ready(existing)
+      populateRelatedVideos(existing)
       return
     }
-    loadVideo(forceReload = false)
+    loadVideo(url = url, forceReload = false)
   }
 
-  private fun loadVideo(forceReload: Boolean) {
-    viewModelScope.launch {
+  private fun loadVideo(url: String, forceReload: Boolean) {
+    loadJob?.cancel()
+    playbackController.cancelPendingCloudJob()
+
+    loadJob = viewModelScope.launch {
       _loadState.value = StreamLoadState.Loading
       val currentSettings = settingsRepository.settingsFlow.first()
+      val defaultAudioMode = if (currentSettings.aiVocalsByDefault) {
+        AudioMode.AI_VOCALS
+      } else {
+        AudioMode.ORIGINAL
+      }
 
       runCatching {
-        newPipeRepository.extractStreamBundleResilient(videoUrl)
+        newPipeRepository.extractStreamBundleResilient(
+          urlOrId = url,
+          forceFresh = forceReload,
+        )
       }.onSuccess { bundle ->
         _loadState.value = StreamLoadState.Ready(bundle)
+        val preferredQuality = NewPipeRepository.selectVideoForPreferredHeight(
+          options = bundle.videoOptions,
+          preferredHeight = currentSettings.defaultVideoQualityHeight,
+        )
         playbackController.loadStreamBundle(
           bundle = bundle,
-          qualityOption = bundle.selectedVideo,
-          preserveAudioMode = forceReload && playbackController.snapshot.value.audioMode == AudioMode.AI_VOCALS,
+          qualityOption = preferredQuality,
+          preserveAudioMode = forceReload,
+          defaultAudioMode = defaultAudioMode,
+          isShortsMode = false,
         )
+
+        populateRelatedVideos(bundle)
 
         // Fetch SponsorBlock skip segments asynchronously without delaying video start
         launch {
@@ -100,6 +136,25 @@ class PlayerViewModel(
           err.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "تعذّر استخراج روابط الفيديو. جرّب فيديو آخر أو أعد المحاولة."
         )
+      }
+    }
+  }
+
+  private fun populateRelatedVideos(bundle: ExtractedStreamBundle) {
+    if (bundle.relatedVideos.isNotEmpty()) {
+      _relatedVideos.value = bundle.relatedVideos.filter { it.videoId != bundle.videoId }
+      return
+    }
+    // Fallback related discovery via NewPipe search if InnerTube fallback returned empty relatedItems
+    viewModelScope.launch {
+      val query = bundle.uploaderName.ifBlank { bundle.title.take(36) }
+      if (query.isBlank()) return@launch
+      val fallback = runCatching { newPipeRepository.searchVideos(query) }
+        .getOrDefault(emptyList())
+        .filter { it.videoId != bundle.videoId }
+        .take(15)
+      if (fallback.isNotEmpty()) {
+        _relatedVideos.value = fallback
       }
     }
   }
@@ -122,6 +177,11 @@ class PlayerViewModel(
   fun undoSponsorSkip() = playbackController.undoLastSponsorSkip()
   fun dismissSponsorSkipBanner() = playbackController.dismissSponsorUndoBanner()
 
+  override fun onCleared() {
+    loadJob?.cancel()
+    super.onCleared()
+  }
+
   class Factory(
     private val videoUrl: String,
     private val newPipeRepository: NewPipeRepository,
@@ -132,7 +192,7 @@ class PlayerViewModel(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
       return PlayerViewModel(
-        videoUrl = videoUrl,
+        initialVideoUrl = videoUrl,
         newPipeRepository = newPipeRepository,
         sponsorBlockManager = sponsorBlockManager,
         settingsRepository = settingsRepository,

@@ -4,106 +4,85 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.RadioButtonChecked
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SponsorCategory
 import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldContainer
 import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.SponsorAmber
 import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TelemetryCyan
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.web.WebViewUserAgentMode
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
   viewModel: SettingsViewModel,
-  onNavigateBack: () -> Unit,
+  onShowToast: (String) -> Unit = {},
+  modifier: Modifier = Modifier,
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
-  val snackbarHostState = remember { SnackbarHostState() }
 
-  var urlInput by remember { mutableStateOf(settings.cloudApiBaseUrl) }
-  var apiKeyInput by remember { mutableStateOf(settings.cloudApiKey) }
-  var showApiKey by remember { mutableStateOf(false) }
-
-  LaunchedEffect(settings.cloudApiBaseUrl, settings.cloudApiKey) {
-    urlInput = settings.cloudApiBaseUrl
-    apiKeyInput = settings.cloudApiKey
-  }
+  // Hidden developer server dialog triggered ONLY after 7 consecutive taps on version footer
+  var versionTapCount by remember { mutableIntStateOf(0) }
+  var showDeveloperDialog by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     viewModel.refreshCacheSize()
@@ -111,421 +90,502 @@ fun SettingsScreen(
 
   LaunchedEffect(feedback.statusMessage) {
     val msg = feedback.statusMessage ?: return@LaunchedEffect
-    snackbarHostState.showSnackbar(msg)
+    onShowToast(msg)
     viewModel.clearStatusMessage()
   }
 
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = ObsidianBackground,
-    contentWindowInsets = WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
-    topBar = {
-      TopAppBar(
-        title = {
-          Text(
-            text = stringResource(R.string.settings_title),
-            style = MaterialTheme.typography.titleLarge,
-          )
-        },
-        navigationIcon = {
-          IconButton(
-            onClick = onNavigateBack,
-            modifier = Modifier
-              .size(48.dp)
-              .testTag("settings_back_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = stringResource(R.string.back_content_desc),
-            )
-          }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = ObsidianBackground,
-          titleContentColor = MaterialTheme.colorScheme.onBackground,
-        ),
-      )
-    },
-  ) { innerPadding ->
-    Box(
+  Column(
+    modifier = modifier
+      .fillMaxSize()
+      .background(ObsidianBackground)
+      .statusBarsPadding()
+      .testTag("settings_screen_root"),
+  ) {
+    // Clean YouTube Dark Header
+    Row(
       modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding),
-      contentAlignment = Alignment.TopCenter,
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxSize()
-          .widthIn(max = 720.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-      ) {
-        // Section 1: Cloud Vocal Separation Server (Cloudflare Worker + BS-RoFormer HLS)
-        item(key = "cloud_api_section") {
-          SettingsSectionCard(
-            icon = Icons.Filled.CloudQueue,
-            title = stringResource(R.string.cloud_ai_section_title),
-            accent = AcousticEmerald,
+      Text(
+        text = stringResource(R.string.settings_title),
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+        color = TextPrimary,
+      )
+    }
+
+    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.65f))
+
+    LazyColumn(
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      // 1. Audio & AI Isolation Preferences
+      item(key = "section_ai_audio") {
+        SettingsSectionCard(
+          icon = Icons.Filled.GraphicEq,
+          title = stringResource(R.string.audio_preferences_section_title),
+        ) {
+          SettingsToggleRow(
+            title = stringResource(R.string.ai_default_toggle_title),
+            description = stringResource(R.string.ai_default_toggle_desc),
+            checked = settings.aiVocalsByDefault,
+            onCheckedChange = viewModel::setAiVocalsByDefault,
+            testTag = "toggle_ai_vocals_default",
+          )
+          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = stringResource(R.string.prefetch_shorts_toggle_title),
+            description = stringResource(R.string.prefetch_shorts_toggle_desc),
+            checked = settings.prefetchShortsEnabled,
+            onCheckedChange = viewModel::setPrefetchShortsEnabled,
+            testTag = "toggle_prefetch_shorts",
+          )
+        }
+      }
+
+      // 2. Default Video Quality Selector
+      item(key = "section_quality") {
+        SettingsSectionCard(
+          icon = Icons.Filled.HighQuality,
+          title = stringResource(R.string.default_quality_section_title),
+        ) {
+          val options = listOf(
+            0 to stringResource(R.string.quality_auto_label),
+            720 to "720p HD (H.264)",
+            480 to "480p متوسطة (H.264)",
+            360 to "360p موفّرة للبيانات (H.264)",
+          )
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Text(
-              text = "يُستخدم هذا الخادم لعزل الموسيقى سحابياً بدقة BS-RoFormer وبث الصوت المعزول عبر HLS بدون إجهاد معالج الهاتف.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-              value = urlInput,
-              onValueChange = { urlInput = it },
-              label = { Text(stringResource(R.string.cloud_api_url_label)) },
-              singleLine = true,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_api_url_input"),
-              shape = RoundedCornerShape(12.dp),
-              colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = ObsidianSurfaceElevated,
-                unfocusedContainerColor = ObsidianSurfaceElevated,
-                focusedBorderColor = AcousticEmerald,
-                unfocusedBorderColor = ObsidianBorder,
-              ),
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-              value = apiKeyInput,
-              onValueChange = { apiKeyInput = it },
-              label = { Text(stringResource(R.string.cloud_api_key_label)) },
-              singleLine = true,
-              visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-              trailingIcon = {
-                IconButton(
-                  onClick = { showApiKey = !showApiKey },
-                  modifier = Modifier.testTag("cloud_api_key_visibility_toggle"),
-                ) {
-                  Icon(
-                    imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = if (showApiKey) "إخفاء المفتاح" else "إظهار المفتاح",
-                  )
-                }
-              },
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cloud_api_key_input"),
-              shape = RoundedCornerShape(12.dp),
-              colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = ObsidianSurfaceElevated,
-                unfocusedContainerColor = ObsidianSurfaceElevated,
-                focusedBorderColor = AcousticEmerald,
-                unfocusedBorderColor = ObsidianBorder,
-              ),
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Button(
-                onClick = { viewModel.saveCloudApiConfig(urlInput, apiKeyInput) },
+            options.take(2).forEach { (height, label) ->
+              QualityChip(
+                label = label,
+                selected = settings.defaultVideoQualityHeight == height,
+                onClick = { viewModel.setDefaultVideoQualityHeight(height) },
                 modifier = Modifier
                   .weight(1f)
-                  .height(48.dp)
-                  .testTag("cloud_api_save_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                  containerColor = AcousticEmerald,
-                  contentColor = AcousticEmeraldDark,
-                ),
-              ) {
-                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.cloud_api_save_button))
-              }
-              OutlinedButton(
-                onClick = viewModel::resetCloudApiConfig,
+                  .testTag("default_quality_$height"),
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            options.drop(2).forEach { (height, label) ->
+              QualityChip(
+                label = label,
+                selected = settings.defaultVideoQualityHeight == height,
+                onClick = { viewModel.setDefaultVideoQualityHeight(height) },
                 modifier = Modifier
-                  .height(48.dp)
-                  .testTag("cloud_api_reset_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
-              ) {
-                Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.cloud_api_reset_button))
-              }
-            }
-          }
-        }
-
-        // Section 2: Hybrid Browser User-Agent (403 disallowed_useragent bypass)
-        item(key = "hybrid_browser_section") {
-          SettingsSectionCard(
-            icon = Icons.Filled.Language,
-            title = stringResource(R.string.hybrid_browser_section_title),
-            accent = TelemetryCyan,
-          ) {
-            SelectionOptionCard(
-              title = stringResource(R.string.ua_chrome_title),
-              subtitle = stringResource(R.string.ua_chrome_desc),
-              selected = settings.userAgentMode == WebViewUserAgentMode.CHROME_MOBILE,
-              testTag = "ua_chrome_option",
-              onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.CHROME_MOBILE) },
-            )
-            Spacer(Modifier.height(8.dp))
-            SelectionOptionCard(
-              title = stringResource(R.string.ua_firefox_title),
-              subtitle = stringResource(R.string.ua_firefox_desc),
-              selected = settings.userAgentMode == WebViewUserAgentMode.FIREFOX_ANDROID,
-              testTag = "ua_firefox_option",
-              onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.FIREFOX_ANDROID) },
-            )
-          }
-        }
-
-        // Section 3: Google Account Safety (NewPipe Cookie Isolation)
-        item(key = "account_safety_section") {
-          SettingsSectionCard(
-            icon = Icons.Filled.Lock,
-            title = stringResource(R.string.account_safety_title),
-            accent = AcousticEmerald,
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                  text = stringResource(R.string.pass_cookies_title),
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                  text = stringResource(R.string.pass_cookies_desc),
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Switch(
-                checked = settings.passCookiesToExtractor,
-                onCheckedChange = viewModel::setPassCookiesToExtractor,
-                modifier = Modifier.testTag("switch_pass_cookies_extractor"),
-                colors = SwitchDefaults.colors(
-                  checkedThumbColor = AcousticEmeraldDark,
-                  checkedTrackColor = AcousticEmerald,
-                ),
+                  .weight(1f)
+                  .testTag("default_quality_$height"),
               )
             }
           }
         }
+      }
 
-        // Section 4: SponsorBlock Categories
-        item(key = "sponsorblock_section") {
-          SettingsSectionCard(
-            icon = Icons.Filled.Shield,
-            title = stringResource(R.string.sponsorblock_title),
-            accent = SponsorAmber,
-          ) {
-            SponsorToggleRow(
-              category = SponsorCategory.SPONSOR,
-              title = stringResource(R.string.sponsorblock_sponsor),
-              checked = settings.skipSponsor,
-              testTag = "switch_sponsor_category",
-              onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SPONSOR, it) },
-            )
-            SponsorToggleRow(
-              category = SponsorCategory.SELF_PROMO,
-              title = stringResource(R.string.sponsorblock_selfpromo),
-              checked = settings.skipSelfPromo,
-              testTag = "switch_selfpromo_category",
-              onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SELF_PROMO, it) },
-            )
-            SponsorToggleRow(
-              category = SponsorCategory.INTERACTION,
-              title = stringResource(R.string.sponsorblock_interaction),
-              checked = settings.skipInteraction,
-              testTag = "switch_interaction_category",
-              onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.INTERACTION, it) },
-            )
-          }
+      // 3. SponsorBlock Categories
+      item(key = "section_sponsorblock") {
+        SettingsSectionCard(
+          icon = Icons.Filled.Shield,
+          title = stringResource(R.string.sponsorblock_title),
+        ) {
+          SettingsToggleRow(
+            title = stringResource(R.string.sponsorblock_sponsor),
+            checked = settings.skipSponsor,
+            onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SPONSOR, it) },
+            testTag = "toggle_sponsorblock_sponsor",
+          )
+          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = stringResource(R.string.sponsorblock_selfpromo),
+            checked = settings.skipSelfPromo,
+            onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SELF_PROMO, it) },
+            testTag = "toggle_sponsorblock_selfpromo",
+          )
+          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = stringResource(R.string.sponsorblock_interaction),
+            checked = settings.skipInteraction,
+            onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.INTERACTION, it) },
+            testTag = "toggle_sponsorblock_interaction",
+          )
         }
+      }
 
-        // Section 5: Temporary Upload Cache Cleanup
-        item(key = "upload_cache_section") {
-          val usedMb = feedback.uploadCacheBytes / (1024.0 * 1024.0)
-          SettingsSectionCard(
-            icon = Icons.Filled.Storage,
-            title = stringResource(R.string.upload_cache_title),
-            accent = MaterialTheme.colorScheme.secondary,
+      // 4. Local Disk Cache (150 MB SimpleCache + Temp Uploads)
+      item(key = "section_cache") {
+        SettingsSectionCard(
+          icon = Icons.Filled.Bolt,
+          title = stringResource(R.string.local_cache_title),
+        ) {
+          val cacheMb = feedback.totalCacheBytes / (1024.0 * 1024.0)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
           ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "الملفات الصوتية المؤقتة قبل الرفع السحابي",
+                text = "المساحة المستخدمة حالياً: %.1f MB / 150 MB".format(cacheMb),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = TextPrimary,
+                fontWeight = FontWeight.Medium,
               )
               Text(
-                text = "%.2f MB".format(usedMb),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurface,
+                text = "تُسرّع تشغيل الفيديوهات ومقاطع الريلز وتُقلّل استهلاك البيانات.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
               )
             }
-            Spacer(Modifier.height(12.dp))
-            Button(
-              onClick = viewModel::clearUploadCache,
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("clear_cache_button"),
-              shape = RoundedCornerShape(12.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = StudioCoral.copy(alpha = 0.16f),
-                contentColor = StudioCoral,
-              ),
+            Spacer(modifier = Modifier.width(12.dp))
+            OutlinedButton(
+              onClick = { viewModel.clearLocalCache() },
+              border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.6f)),
+              modifier = Modifier.testTag("clear_local_cache_button"),
             ) {
-              Icon(Icons.Filled.DeleteSweep, contentDescription = null)
-              Spacer(Modifier.width(8.dp))
-              Text(stringResource(R.string.upload_cache_clear_button))
+              Icon(
+                imageVector = Icons.Filled.DeleteSweep,
+                contentDescription = null,
+                tint = StudioCoral,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "تفريغ",
+                color = StudioCoral,
+                fontWeight = FontWeight.Bold,
+              )
             }
+          }
+        }
+      }
+
+      // 5. Embedded Browser User-Agent & Account Safety
+      item(key = "section_browser") {
+        SettingsSectionCard(
+          icon = Icons.Filled.Language,
+          title = stringResource(R.string.hybrid_browser_section_title),
+        ) {
+          UserAgentRadioRow(
+            title = stringResource(R.string.ua_chrome_title),
+            description = stringResource(R.string.ua_chrome_desc),
+            selected = settings.userAgentMode == WebViewUserAgentMode.CHROME_MOBILE,
+            onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.CHROME_MOBILE) },
+            testTag = "ua_chrome_option",
+          )
+          UserAgentRadioRow(
+            title = stringResource(R.string.ua_firefox_title),
+            description = stringResource(R.string.ua_firefox_desc),
+            selected = settings.userAgentMode == WebViewUserAgentMode.FIREFOX_ANDROID,
+            onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.FIREFOX_ANDROID) },
+            testTag = "ua_firefox_option",
+          )
+          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = stringResource(R.string.pass_cookies_title),
+            description = stringResource(R.string.pass_cookies_desc),
+            checked = settings.passCookiesToExtractor,
+            onCheckedChange = viewModel::setPassCookiesToExtractor,
+            testTag = "toggle_pass_cookies",
+          )
+        }
+      }
+
+      // 6. App Version Footer (7 consecutive taps unlocks hidden Developer Server dialog)
+      item(key = "version_footer") {
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = ObsidianSurface,
+          border = BorderStroke(1.dp, ObsidianBorder.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+              versionTapCount++
+              if (versionTapCount >= 7) {
+                versionTapCount = 0
+                showDeveloperDialog = true
+              }
+            }
+            .testTag("settings_version_footer"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Filled.Security,
+                contentDescription = null,
+                tint = AcousticEmerald,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = stringResource(R.string.app_version_label),
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+                fontWeight = FontWeight.Medium,
+              )
+            }
+            Text(
+              text = if (settings.hasDeveloperServerOverride) "مخصص" else "جاهز",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted,
+            )
           }
         }
       }
     }
   }
+
+  // Hidden 7-tap Developer Server Override Dialog (never visible to normal users)
+  if (showDeveloperDialog) {
+    var draftUrl by remember(settings.cloudApiBaseUrl) { mutableStateOf(settings.cloudApiBaseUrl) }
+    var draftKey by remember(settings.cloudApiKey) { mutableStateOf(settings.cloudApiKey) }
+
+    AlertDialog(
+      onDismissRequest = { showDeveloperDialog = false },
+      containerColor = ObsidianSurface,
+      titleContentColor = TextPrimary,
+      textContentColor = TextSecondary,
+      title = {
+        Text(
+          text = stringResource(R.string.developer_server_title),
+          fontWeight = FontWeight.Bold,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          OutlinedTextField(
+            value = draftUrl,
+            onValueChange = { draftUrl = it },
+            label = { Text(stringResource(R.string.cloud_api_url_label)) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = AcousticEmerald,
+              unfocusedBorderColor = ObsidianBorder,
+              focusedTextColor = TextPrimary,
+              unfocusedTextColor = TextPrimary,
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("dev_worker_url_input"),
+          )
+          OutlinedTextField(
+            value = draftKey,
+            onValueChange = { draftKey = it },
+            label = { Text(stringResource(R.string.cloud_api_key_label)) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = AcousticEmerald,
+              unfocusedBorderColor = ObsidianBorder,
+              focusedTextColor = TextPrimary,
+              unfocusedTextColor = TextPrimary,
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("dev_worker_key_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.saveDeveloperServerOverride(draftUrl, draftKey)
+            showDeveloperDialog = false
+          },
+          colors = ButtonDefaults.buttonColors(
+            containerColor = AcousticEmerald,
+            contentColor = AcousticEmeraldDark,
+          ),
+          modifier = Modifier.testTag("dev_server_save_button"),
+        ) {
+          Text(stringResource(R.string.cloud_api_save_button), fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        Row {
+          TextButton(
+            onClick = {
+              viewModel.resetDeveloperServerOverride()
+              showDeveloperDialog = false
+            },
+          ) {
+            Text(stringResource(R.string.cloud_api_reset_button), color = StudioCoral)
+          }
+          TextButton(onClick = { showDeveloperDialog = false }) {
+            Text("إغلاق", color = TextSecondary)
+          }
+        }
+      },
+    )
+  }
 }
 
 @Composable
 private fun SettingsSectionCard(
-  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  icon: ImageVector,
   title: String,
-  accent: Color,
   content: @Composable () -> Unit,
 ) {
-  Card(
-    modifier = Modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(18.dp),
-    colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = ObsidianSurface,
     border = BorderStroke(1.dp, ObsidianBorder),
+    modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(accent.copy(alpha = 0.14f)),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(18.dp),
-          )
-        }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+          imageVector = icon,
+          contentDescription = null,
+          tint = AcousticEmerald,
+          modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
           text = title,
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.onSurface,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = TextPrimary,
         )
       }
-      Spacer(Modifier.height(14.dp))
+      Spacer(modifier = Modifier.height(12.dp))
       content()
     }
   }
 }
 
 @Composable
-private fun SponsorToggleRow(
-  category: SponsorCategory,
+private fun SettingsToggleRow(
   title: String,
+  description: String? = null,
   checked: Boolean,
-  testTag: String,
   onCheckedChange: (Boolean) -> Unit,
+  testTag: String,
 ) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(vertical = 6.dp),
+      .clickable { onCheckedChange(!checked) }
+      .padding(vertical = 8.dp)
+      .testTag(testTag),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.SpaceBetween,
   ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      modifier = Modifier.weight(1f),
-    ) {
-      Box(
-        modifier = Modifier
-          .size(10.dp)
-          .clip(CircleShape)
-          .background(Color(category.colorHex)),
-      )
+    Column(modifier = Modifier.weight(1f)) {
       Text(
         text = title,
-        style = MaterialTheme.typography.bodyLarge,
-        color = MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.bodyMedium,
+        color = TextPrimary,
+        fontWeight = FontWeight.Medium,
       )
+      if (!description.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = description,
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+      }
     }
+    Spacer(modifier = Modifier.width(12.dp))
     Switch(
       checked = checked,
       onCheckedChange = onCheckedChange,
-      modifier = Modifier.testTag(testTag),
       colors = SwitchDefaults.colors(
         checkedThumbColor = AcousticEmeraldDark,
         checkedTrackColor = AcousticEmerald,
+        uncheckedTrackColor = ObsidianSurfaceElevated,
       ),
     )
   }
 }
 
 @Composable
-private fun SelectionOptionCard(
-  title: String,
-  subtitle: String,
+private fun QualityChip(
+  label: String,
   selected: Boolean,
-  testTag: String,
   onClick: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Surface(
-    modifier = Modifier
-      .fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .clickable(onClick = onClick)
-      .testTag(testTag),
-    shape = RoundedCornerShape(14.dp),
-    color = if (selected) AcousticEmeraldContainer.copy(alpha = 0.7f) else ObsidianSurfaceElevated,
+    onClick = onClick,
+    shape = RoundedCornerShape(10.dp),
+    color = if (selected) AcousticEmerald.copy(alpha = 0.16f) else ObsidianSurfaceElevated,
     border = BorderStroke(1.dp, if (selected) AcousticEmerald else ObsidianBorder),
+    modifier = modifier.height(44.dp),
   ) {
     Row(
-      modifier = Modifier.padding(14.dp),
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 10.dp),
+      horizontalArrangement = Arrangement.Center,
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Icon(
-        imageVector = if (selected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked,
-        contentDescription = null,
-        tint = if (selected) AcousticEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+      Text(
+        text = label,
+        color = if (selected) AcousticEmerald else TextPrimary,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
       )
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = title,
-          style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
+    }
+  }
+}
+
+@Composable
+private fun UserAgentRadioRow(
+  title: String,
+  description: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .padding(vertical = 6.dp)
+      .testTag(testTag),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    RadioButton(
+      selected = selected,
+      onClick = onClick,
+      colors = RadioButtonDefaults.colors(
+        selectedColor = AcousticEmerald,
+        unselectedColor = TextSecondary,
+      ),
+    )
+    Spacer(modifier = Modifier.width(6.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = TextPrimary,
+      )
+      Text(
+        text = description,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary,
+      )
     }
   }
 }
