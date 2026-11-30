@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -55,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -65,14 +67,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.SafaaContainer
+import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.player.AudioMode
 import com.example.player.PlaybackUiSnapshot
+import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.settings.SettingsScreen
@@ -87,6 +91,7 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.SponsorAmber
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vision.SafaaVisualShieldEngine
 import com.example.web.HybridWebViewController
 import com.example.web.WebViewUserAgentMode
 import com.example.web.YouTubeHybridWebView
@@ -105,12 +110,12 @@ enum class SafaaBottomTab(
 }
 
 /**
- * Official YouTube Dark Mode (#0F0F0F) 4-Tab Root Shell:
- * - **الرئيسية (Home)**: Native 16:9 YouTube discovery & search feed.
- * - **ريلز (Shorts)**: Dedicated full-screen 9:16 VerticalPager player (zero WebView/16:9 overlap).
- * - **تصفح (Web)**: Ad-free YouTube browser; tapping ANY video or `/shorts/{id}` immediately
- *   silences WebView and opens the native 16:9 Watch screen or 9:16 Shorts screen.
- * - **الإعدادات (Settings)**: Clean consumer-focused settings (with hidden 7-tap developer dialog).
+ * V4 4-Tab Root Shell:
+ * - Preserves WebView live in memory (with Bundle + scrollY snapshot backup) across tab switches
+ *   and Watch/Shorts transitions so `m.youtube.com` NEVER reloads or loses channel/search scroll!
+ * - Kills WebView HTML5 media + calls `webView.onPause()` whenever switching away or opening
+ *   native ExoPlayer so Chromium releases MediaCodec decoders immediately.
+ * - Integrates Safaa Visual Shield (On-Device Blur-First) across Home, Web, Mini-Player & Shorts.
  */
 @Composable
 fun HybridMainScreen(
@@ -121,12 +126,15 @@ fun HybridMainScreen(
   onOpenStandaloneShorts: (videoId: String) -> Unit,
 ) {
   var selectedTab by rememberSaveable { mutableStateOf(SafaaBottomTab.HOME) }
+  var hasMountedWebTab by rememberSaveable { mutableStateOf(false) }
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
 
   val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
   val playbackSnapshot by container.playbackController.snapshot.collectAsStateWithLifecycle()
-  val webController = remember { HybridWebViewController() }
+  val webController = remember(container.webSessionPersistence) {
+    HybridWebViewController(container.webSessionPersistence)
+  }
 
   fun showToast(message: String) {
     scope.launch {
@@ -135,13 +143,24 @@ fun HybridMainScreen(
     }
   }
 
-  // Silence WebView whenever user leaves the Web tab
-  LaunchedEffect(selectedTab) {
-    if (selectedTab != SafaaBottomTab.WEB) {
-      webController.pauseAllMedia()
+  // Warm up on-device Visual Shield model once in background if enabled
+  LaunchedEffect(settings.visualShieldEnabled) {
+    if (settings.visualShieldEnabled) {
+      container.visualShieldEngine.warmUpModelIfNeeded()
     }
   }
 
+  // Mount Web tab lazily on first visit, and pause/resume WebView cleanly across tab switches
+  LaunchedEffect(selectedTab) {
+    if (selectedTab == SafaaBottomTab.WEB) {
+      hasMountedWebTab = true
+      webController.resumeWebView()
+    } else if (hasMountedWebTab) {
+      webController.pauseAllMediaAndWebView()
+    }
+  }
+
+  // Back button: navigate back inside WebView history first without reloading home
   BackHandler(enabled = selectedTab == SafaaBottomTab.WEB && webController.canGoBack) {
     webController.goBack()
   }
@@ -167,8 +186,11 @@ fun HybridMainScreen(
         if (showMiniPlayer) {
           SafaaMiniPlayerBar(
             snapshot = playbackSnapshot,
+            visualShieldEngine = container.visualShieldEngine,
+            settings = settings,
             onExpand = {
               val url = playbackSnapshot.currentBundle?.canonicalUrl ?: return@SafaaMiniPlayerBar
+              webController.pauseAllMediaAndWebView()
               onOpenWatchScreen(url)
             },
             onTogglePlayPause = { container.playbackController.togglePlayPause() },
@@ -224,58 +246,104 @@ fun HybridMainScreen(
         .padding(innerPadding)
         .background(ObsidianBackground),
     ) {
-      when (selectedTab) {
-        SafaaBottomTab.HOME -> {
-          HomeScreen(
-            viewModel = homeViewModel,
-            onOpenVideo = onOpenWatchScreen,
-            onOpenShorts = onOpenStandaloneShorts,
-            onShowToast = ::showToast,
+      // Keep WebView mounted once visited so switching tabs NEVER reloads m.youtube.com or loses scroll!
+      if (hasMountedWebTab) {
+        val isWebActive = selectedTab == SafaaBottomTab.WEB
+        val activeChannelLabel = webController.activeChannelName.ifBlank { webController.activeChannelHandle }
+        val isChannelWhitelisted = activeChannelLabel.isNotBlank() && (
+          settings.isChannelWhitelisted(webController.activeChannelName) ||
+            settings.isChannelWhitelisted(webController.activeChannelHandle)
           )
-        }
 
-        SafaaBottomTab.SHORTS -> {
-          val shortsViewModel: ShortsViewModel = viewModel(
-            key = "shorts_tab_feed",
-            factory = ShortsViewModel.Factory(
-              initialVideoId = null,
-              newPipeRepository = container.newPipeRepository,
-              cloudVocalRepository = container.cloudVocalRepository,
-              settingsRepository = container.settingsRepository,
-              playbackController = container.playbackController,
-            ),
-          )
-          ShortsScreen(
-            viewModel = shortsViewModel,
-            showBackButton = false,
-          )
-        }
-
-        SafaaBottomTab.WEB -> {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isWebActive) 1f else 0f)
+            .alpha(if (isWebActive) 1f else 0f),
+        ) {
           WebBrowseTabContent(
             controller = webController,
             userAgentMode = settings.userAgentMode,
+            visualShieldEnabled = settings.visualShieldEnabled,
+            visualStrictness = settings.visualStrictness,
+            visualShieldEngine = container.visualShieldEngine,
+            activeChannelLabel = activeChannelLabel,
+            isCurrentChannelWhitelisted = isChannelWhitelisted,
+            onToggleWhitelistChannel = { channel ->
+              if (isChannelWhitelisted) {
+                if (webController.activeChannelName.isNotBlank()) {
+                  settingsViewModel.removeWhitelistedChannel(webController.activeChannelName)
+                }
+                if (webController.activeChannelHandle.isNotBlank()) {
+                  settingsViewModel.removeWhitelistedChannel(webController.activeChannelHandle)
+                }
+              } else {
+                settingsViewModel.addWhitelistedChannel(channel)
+              }
+            },
             onToggleUserAgent = {
               val nextMode = settings.userAgentMode.toggled()
               settingsViewModel.setUserAgentMode(nextMode)
               webController.applyUserAgentAndReload(nextMode)
             },
             onVideoIntercepted = { videoId ->
-              webController.pauseAllMedia()
+              webController.pauseAllMediaAndWebView()
               onOpenWatchScreen(NewPipeRepository.normalizeYouTubeUrl(videoId))
             },
             onShortsIntercepted = { videoId ->
-              webController.pauseAllMedia()
+              webController.pauseAllMediaAndWebView()
               onOpenStandaloneShorts(videoId)
             },
           )
         }
+      }
 
-        SafaaBottomTab.SETTINGS -> {
-          SettingsScreen(
-            viewModel = settingsViewModel,
-            onShowToast = ::showToast,
-          )
+      if (selectedTab != SafaaBottomTab.WEB) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .zIndex(2f)
+            .background(ObsidianBackground),
+        ) {
+          when (selectedTab) {
+            SafaaBottomTab.HOME -> {
+              HomeScreen(
+                viewModel = homeViewModel,
+                visualShieldEngine = container.visualShieldEngine,
+                settings = settings,
+                onOpenVideo = onOpenWatchScreen,
+                onOpenShorts = onOpenStandaloneShorts,
+                onShowToast = ::showToast,
+              )
+            }
+
+            SafaaBottomTab.SHORTS -> {
+              val shortsViewModel: ShortsViewModel = viewModel(
+                key = "shorts_tab_feed",
+                factory = ShortsViewModel.Factory(
+                  initialVideoId = null,
+                  newPipeRepository = container.newPipeRepository,
+                  cloudVocalRepository = container.cloudVocalRepository,
+                  settingsRepository = container.settingsRepository,
+                  playbackController = container.playbackController,
+                  visualShieldEngine = container.visualShieldEngine,
+                ),
+              )
+              ShortsScreen(
+                viewModel = shortsViewModel,
+                showBackButton = false,
+              )
+            }
+
+            SafaaBottomTab.SETTINGS -> {
+              SettingsScreen(
+                viewModel = settingsViewModel,
+                onShowToast = ::showToast,
+              )
+            }
+
+            SafaaBottomTab.WEB -> Unit
+          }
         }
       }
     }
@@ -286,6 +354,12 @@ fun HybridMainScreen(
 private fun WebBrowseTabContent(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
+  visualShieldEnabled: Boolean,
+  visualStrictness: com.example.data.VisualStrictness,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  activeChannelLabel: String,
+  isCurrentChannelWhitelisted: Boolean,
+  onToggleWhitelistChannel: (String) -> Unit,
   onToggleUserAgent: () -> Unit,
   onVideoIntercepted: (String) -> Unit,
   onShortsIntercepted: (String) -> Unit,
@@ -305,12 +379,46 @@ private fun WebBrowseTabContent(
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Text(
-        text = "تصفح يوتيوب بدون إعلانات",
+        text = if (activeChannelLabel.isNotBlank()) activeChannelLabel else "تصفح يوتيوب بدون إعلانات",
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Bold,
         color = TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
       )
+
       Row(verticalAlignment = Alignment.CenterVertically) {
+        if (activeChannelLabel.isNotBlank()) {
+          Surface(
+            onClick = { onToggleWhitelistChannel(activeChannelLabel) },
+            shape = RoundedCornerShape(999.dp),
+            color = if (isCurrentChannelWhitelisted) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
+            border = BorderStroke(1.dp, if (isCurrentChannelWhitelisted) AcousticEmerald else ObsidianBorder),
+            modifier = Modifier.testTag("web_whitelist_channel_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = null,
+                tint = if (isCurrentChannelWhitelisted) AcousticEmerald else TextSecondary,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = if (isCurrentChannelWhitelisted) "موثوقة ✓" else "توثيق القناة",
+                color = if (isCurrentChannelWhitelisted) AcousticEmerald else TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+          Spacer(modifier = Modifier.width(4.dp))
+        }
+
         IconButton(
           onClick = { controller.reload() },
           modifier = Modifier
@@ -367,6 +475,10 @@ private fun WebBrowseTabContent(
     YouTubeHybridWebView(
       controller = controller,
       userAgentMode = userAgentMode,
+      visualShieldEnabled = visualShieldEnabled,
+      visualStrictness = visualStrictness,
+      visualShieldEngine = visualShieldEngine,
+      isCurrentChannelWhitelisted = isCurrentChannelWhitelisted,
       onVideoSelected = onVideoIntercepted,
       onShortsSelected = onShortsIntercepted,
       onNonWatchPage = {},
@@ -380,6 +492,8 @@ private fun WebBrowseTabContent(
 @Composable
 private fun SafaaMiniPlayerBar(
   snapshot: PlaybackUiSnapshot,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  settings: AppSettings,
   onExpand: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onClose: () -> Unit,
@@ -401,9 +515,13 @@ private fun SafaaMiniPlayerBar(
           .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        AsyncImage(
-          model = bundle.thumbnailUrl,
+        VisualShieldThumbnail(
+          imageUrl = bundle.thumbnailUrl,
           contentDescription = bundle.title,
+          engine = visualShieldEngine,
+          enabled = settings.visualShieldEnabled,
+          strictness = settings.visualStrictness,
+          channelWhitelisted = settings.isChannelWhitelisted(bundle.uploaderName),
           contentScale = ContentScale.Crop,
           modifier = Modifier
             .width(68.dp)

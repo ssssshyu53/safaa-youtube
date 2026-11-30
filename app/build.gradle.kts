@@ -157,6 +157,10 @@ dependencies {
   // Hybrid YouTube WebView (Dark mode, X-Requested-With suppression)
   implementation(libs.androidx.webkit)
 
+  // On-Device Visual Shield ("صفاء البصري"): ML Kit Face Detection + ONNX Runtime
+  implementation(libs.mlkit.face.detection)
+  implementation(libs.onnxruntime.android)
+
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

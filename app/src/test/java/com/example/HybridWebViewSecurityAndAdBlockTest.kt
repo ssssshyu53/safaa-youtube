@@ -99,6 +99,40 @@ class HybridWebViewSecurityAndAdBlockTest {
   }
 
   @Test
+  fun playbackRouteClassifier_interceptsOnlyWatchAndShorts_allowsChannelsPlaylistsSearchAndFeeds() {
+    // Playback routes MUST be intercepted
+    val watch = WebViewAdBlocker.parseYouTubePlaybackRoute("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=12s")
+    assertTrue(watch != null && watch.videoId == "dQw4w9WgXcQ" && !watch.isShorts)
+    assertTrue(WebViewAdBlocker.isYouTubePlaybackUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+    val shorts = WebViewAdBlocker.parseYouTubePlaybackRoute("https://m.youtube.com/shorts/9bZkp7q19f0?feature=share")
+    assertTrue(shorts != null && shorts.videoId == "9bZkp7q19f0" && shorts.isShorts)
+    assertTrue(WebViewAdBlocker.isYouTubePlaybackUrl("https://www.youtube.com/shorts/9bZkp7q19f0"))
+
+    // Channels, playlists, search, subscriptions, home MUST stay natively in WebView
+    val browseUrls = listOf(
+      "https://m.youtube.com/",
+      "https://m.youtube.com/@othmanalkamees",
+      "https://m.youtube.com/@othmanalkamees/videos",
+      "https://m.youtube.com/channel/UC1234567890abcdef",
+      "https://m.youtube.com/c/SomeChannel",
+      "https://m.youtube.com/user/LegacyUser",
+      "https://m.youtube.com/playlist?list=PL1234567890",
+      "https://m.youtube.com/results?search_query=quran",
+      "https://m.youtube.com/feed/subscriptions",
+    )
+    for (url in browseUrls) {
+      assertFalse("Must NOT intercept browse URL: $url", WebViewAdBlocker.isYouTubePlaybackUrl(url))
+      assertTrue("Must allow browse URL inside WebView: $url", WebViewAdBlocker.isYouTubeBrowseUrl(url))
+      assertTrue("Must be allowed in WebView: $url", WebViewAdBlocker.isAllowedInWebView(url))
+    }
+
+    assertTrue(WebViewAdBlocker.extractChannelHandleOrPath("https://m.youtube.com/@othmanalkamees/videos") == "@othmanalkamees")
+    assertTrue(WebViewAdBlocker.extractChannelHandleOrPath("https://m.youtube.com/channel/UC12345") == "channel/UC12345")
+    assertTrue(WebViewAdBlocker.extractChannelHandleOrPath("https://m.youtube.com/results?search_query=test") == null)
+  }
+
+  @Test
   fun cookieEligibility_restrictsAccountCookiesToHttpsYouTubeOnly() {
     assertTrue(OkHttpDownloader.isEligibleForYouTubeCookie("https://www.youtube.com/youtubei/v1/player"))
     assertTrue(OkHttpDownloader.isEligibleForYouTubeCookie("https://rr1---sn-abc.googlevideo.com/videoplayback"))

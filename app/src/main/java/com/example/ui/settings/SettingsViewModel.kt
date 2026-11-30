@@ -8,7 +8,10 @@ import com.example.data.CloudVocalRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
+import com.example.data.VisualStrictness
 import com.example.player.PlaybackController
+import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.VisualModelState
 import com.example.web.WebViewUserAgentMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +31,13 @@ class SettingsViewModel(
   private val settingsRepository: SettingsRepository,
   private val cloudVocalRepository: CloudVocalRepository,
   private val playbackController: PlaybackController,
+  private val visualShieldEngine: SafaaVisualShieldEngine,
 ) : ViewModel() {
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+  val visualModelState: StateFlow<VisualModelState> = visualShieldEngine.modelState
 
   private val _feedback = MutableStateFlow(SettingsFeedbackState())
   val feedback: StateFlow<SettingsFeedbackState> = _feedback.asStateFlow()
@@ -46,6 +52,50 @@ class SettingsViewModel(
         playbackController.mediaCacheSizeBytes() + cloudVocalRepository.uploadCacheSizeBytes()
       }
       _feedback.value = _feedback.value.copy(totalCacheBytes = bytes)
+    }
+  }
+
+  fun setVisualShieldEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setVisualShieldEnabled(enabled)
+      if (enabled) {
+        visualShieldEngine.warmUpModelIfNeeded()
+      }
+    }
+  }
+
+  fun setVisualStrictness(strictness: VisualStrictness) {
+    viewModelScope.launch {
+      visualShieldEngine.clearThumbnailCache()
+      settingsRepository.setVisualStrictness(strictness)
+    }
+  }
+
+  fun setWhitelistAutoOriginalAudio(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setWhitelistAutoOriginalAudio(enabled)
+    }
+  }
+
+  fun addWhitelistedChannel(channelName: String) {
+    val clean = channelName.trim()
+    if (clean.isBlank()) return
+    viewModelScope.launch {
+      settingsRepository.addWhitelistedChannel(clean)
+      _feedback.value = _feedback.value.copy(statusMessage = "تمت إضافة «$clean» إلى القنوات الموثوقة")
+    }
+  }
+
+  fun removeWhitelistedChannel(channelName: String) {
+    viewModelScope.launch {
+      settingsRepository.removeWhitelistedChannel(channelName)
+      _feedback.value = _feedback.value.copy(statusMessage = "تمت إزالة «$channelName» من القائمة البيضاء")
+    }
+  }
+
+  fun downloadOrRetryVisualModel() {
+    viewModelScope.launch {
+      visualShieldEngine.warmUpModelIfNeeded(forceRetry = true)
     }
   }
 
@@ -117,6 +167,7 @@ class SettingsViewModel(
       val freed = withContext(Dispatchers.IO) {
         playbackController.clearMediaCache() + cloudVocalRepository.clearUploadCache()
       }
+      visualShieldEngine.clearThumbnailCache()
       val mb = freed / (1024.0 * 1024.0)
       val remaining = withContext(Dispatchers.IO) {
         playbackController.mediaCacheSizeBytes() + cloudVocalRepository.uploadCacheSizeBytes()
@@ -140,10 +191,16 @@ class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val cloudVocalRepository: CloudVocalRepository,
     private val playbackController: PlaybackController,
+    private val visualShieldEngine: SafaaVisualShieldEngine,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return SettingsViewModel(settingsRepository, cloudVocalRepository, playbackController) as T
+      return SettingsViewModel(
+        settingsRepository = settingsRepository,
+        cloudVocalRepository = cloudVocalRepository,
+        playbackController = playbackController,
+        visualShieldEngine = visualShieldEngine,
+      ) as T
     }
   }
 }

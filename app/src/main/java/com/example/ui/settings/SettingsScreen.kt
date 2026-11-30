@@ -18,18 +18,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,25 +57,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SponsorCategory
+import com.example.data.VisualStrictness
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
+import com.example.ui.theme.SponsorAmber
 import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vision.VisualModelState
 import com.example.web.WebViewUserAgentMode
 
 @Composable
@@ -79,10 +92,12 @@ fun SettingsScreen(
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
+  val visualModelState by viewModel.visualModelState.collectAsStateWithLifecycle()
 
   // Hidden developer server dialog triggered ONLY after 7 consecutive taps on version footer
   var versionTapCount by remember { mutableIntStateOf(0) }
   var showDeveloperDialog by remember { mutableStateOf(false) }
+  var showAddChannelDialog by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     viewModel.refreshCacheSize()
@@ -123,7 +138,161 @@ fun SettingsScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // 1. Audio & AI Isolation Preferences
+      // 1. Safaa Visual Shield ("صفاء البصري" — 100% On-Device HaramBlur-Style Filtering)
+      item(key = "section_visual_shield") {
+        SettingsSectionCard(
+          icon = Icons.Filled.VisibilityOff,
+          title = stringResource(R.string.visual_shield_section_title),
+        ) {
+          SettingsToggleRow(
+            title = stringResource(R.string.visual_shield_toggle_title),
+            description = stringResource(R.string.visual_shield_toggle_desc),
+            checked = settings.visualShieldEnabled,
+            onCheckedChange = viewModel::setVisualShieldEnabled,
+            testTag = "toggle_visual_shield",
+          )
+
+          if (settings.visualShieldEnabled) {
+            HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+              text = stringResource(R.string.visual_strictness_title),
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.Bold,
+              color = TextSecondary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VisualStrictness.entries.forEach { level ->
+                QualityChip(
+                  label = level.arabicLabel,
+                  selected = settings.visualStrictness == level,
+                  onClick = { viewModel.setVisualStrictness(level) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("visual_strictness_${level.id}"),
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            VisualModelStatusCard(
+              modelState = visualModelState,
+              onDownloadOrRetry = { viewModel.downloadOrRetryVisualModel() },
+            )
+          }
+
+          HorizontalDivider(
+            color = ObsidianBorder.copy(alpha = 0.6f),
+            modifier = Modifier.padding(top = 10.dp),
+          )
+          SettingsToggleRow(
+            title = stringResource(R.string.whitelist_auto_original_title),
+            description = stringResource(R.string.whitelist_auto_original_desc),
+            checked = settings.whitelistAutoOriginalAudio,
+            onCheckedChange = viewModel::setWhitelistAutoOriginalAudio,
+            testTag = "toggle_whitelist_auto_original",
+          )
+        }
+      }
+
+      // 2. Trusted Channels Whitelist ("القائمة البيضاء للقنوات")
+      item(key = "section_whitelist_channels") {
+        SettingsSectionCard(
+          icon = Icons.Filled.VerifiedUser,
+          title = stringResource(R.string.whitelist_channels_section_title),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = stringResource(R.string.whitelist_channels_desc),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+              onClick = { showAddChannelDialog = true },
+              border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.65f)),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+              modifier = Modifier.testTag("add_whitelist_channel_button"),
+            ) {
+              Icon(Icons.Filled.Add, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("إضافة قناة", color = AcousticEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+          }
+
+          if (settings.whitelistedChannels.isEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+              text = stringResource(R.string.whitelist_channels_empty),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextMuted,
+            )
+          } else {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              settings.whitelistedChannels.sorted().forEach { channel ->
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = ObsidianSurfaceElevated,
+                  border = BorderStroke(1.dp, ObsidianBorder),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        tint = AcousticEmerald,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Spacer(modifier = Modifier.width(8.dp))
+                      Text(
+                        text = channel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    IconButton(
+                      onClick = { viewModel.removeWhitelistedChannel(channel) },
+                      modifier = Modifier.size(36.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "إزالة القناة",
+                        tint = StudioCoral,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Audio & AI Isolation Preferences
       item(key = "section_ai_audio") {
         SettingsSectionCard(
           icon = Icons.Filled.GraphicEq,
@@ -147,7 +316,7 @@ fun SettingsScreen(
         }
       }
 
-      // 2. Default Video Quality Selector
+      // 4. Default Video Quality Selector
       item(key = "section_quality") {
         SettingsSectionCard(
           icon = Icons.Filled.HighQuality,
@@ -195,7 +364,7 @@ fun SettingsScreen(
         }
       }
 
-      // 3. SponsorBlock Categories
+      // 5. SponsorBlock Categories
       item(key = "section_sponsorblock") {
         SettingsSectionCard(
           icon = Icons.Filled.Shield,
@@ -224,7 +393,7 @@ fun SettingsScreen(
         }
       }
 
-      // 4. Local Disk Cache (150 MB SimpleCache + Temp Uploads)
+      // 6. Local Disk Cache (150 MB SimpleCache + Temp Uploads)
       item(key = "section_cache") {
         SettingsSectionCard(
           icon = Icons.Filled.Bolt,
@@ -272,7 +441,7 @@ fun SettingsScreen(
         }
       }
 
-      // 5. Embedded Browser User-Agent & Account Safety
+      // 7. Embedded Browser User-Agent & Account Safety
       item(key = "section_browser") {
         SettingsSectionCard(
           icon = Icons.Filled.Language,
@@ -303,7 +472,7 @@ fun SettingsScreen(
         }
       }
 
-      // 6. App Version Footer (7 consecutive taps unlocks hidden Developer Server dialog)
+      // 8. App Version Footer (7 consecutive taps unlocks hidden Developer Server dialog)
       item(key = "version_footer") {
         Surface(
           shape = RoundedCornerShape(14.dp),
@@ -351,6 +520,54 @@ fun SettingsScreen(
         }
       }
     }
+  }
+
+  // Add Whitelisted Channel Dialog
+  if (showAddChannelDialog) {
+    var draftChannel by remember { mutableStateOf("") }
+    AlertDialog(
+      onDismissRequest = { showAddChannelDialog = false },
+      containerColor = ObsidianSurface,
+      titleContentColor = TextPrimary,
+      textContentColor = TextSecondary,
+      title = { Text("إضافة قناة موثوقة", fontWeight = FontWeight.Bold) },
+      text = {
+        OutlinedTextField(
+          value = draftChannel,
+          onValueChange = { draftChannel = it },
+          label = { Text("اسم القناة أو المعرّف (@handle)") },
+          singleLine = true,
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AcousticEmerald,
+            unfocusedBorderColor = ObsidianBorder,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+          ),
+          modifier = Modifier.fillMaxWidth(),
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (draftChannel.isNotBlank()) {
+              viewModel.addWhitelistedChannel(draftChannel)
+              showAddChannelDialog = false
+            }
+          },
+          colors = ButtonDefaults.buttonColors(
+            containerColor = AcousticEmerald,
+            contentColor = AcousticEmeraldDark,
+          ),
+        ) {
+          Text("إضافة", fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showAddChannelDialog = false }) {
+          Text("إلغاء", color = TextSecondary)
+        }
+      },
+    )
   }
 
   // Hidden 7-tap Developer Server Override Dialog (never visible to normal users)
@@ -435,6 +652,79 @@ fun SettingsScreen(
         }
       },
     )
+  }
+}
+
+@Composable
+private fun VisualModelStatusCard(
+  modelState: VisualModelState,
+  onDownloadOrRetry: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = ObsidianSurfaceElevated,
+    border = BorderStroke(1.dp, ObsidianBorder),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.padding(12.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "نموذج الذكاء البصري المحلي (On-Device ONNX)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          val subtitle = when (modelState) {
+            VisualModelState.Ready -> "جاهز ويعمل 100% محلياً على جهازك (ONNX)"
+            is VisualModelState.Downloading -> "جاري التحميل لمرة واحدة (${modelState.progressPercent}%)..."
+            is VisualModelState.FallbackMode -> modelState.reason
+            VisualModelState.NotDownloaded -> "غير محمّل بعد — يُحمّل تلقائياً لمرة واحدة بالخلفية"
+          }
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = when (modelState) {
+              VisualModelState.Ready -> AcousticEmerald
+              is VisualModelState.FallbackMode -> SponsorAmber
+              else -> TextSecondary
+            },
+          )
+        }
+
+        if (modelState is VisualModelState.NotDownloaded || modelState is VisualModelState.FallbackMode) {
+          Spacer(modifier = Modifier.width(8.dp))
+          OutlinedButton(
+            onClick = onDownloadOrRetry,
+            border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.65f)),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("download_visual_model_button"),
+          ) {
+            Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("تحميل", color = AcousticEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+
+      if (modelState is VisualModelState.Downloading) {
+        Spacer(modifier = Modifier.height(8.dp))
+        LinearProgressIndicator(
+          progress = { (modelState.progressPercent / 100f).coerceIn(0f, 1f) },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(RoundedCornerShape(999.dp)),
+          color = AcousticEmerald,
+          trackColor = ObsidianSurface,
+        )
+      }
+    }
   }
 }
 
@@ -535,15 +825,17 @@ private fun QualityChip(
     Row(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = 10.dp),
+        .padding(horizontal = 8.dp),
       horizontalArrangement = Arrangement.Center,
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
         text = label,
         color = if (selected) AcousticEmerald else TextPrimary,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.labelSmall,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
     }
   }

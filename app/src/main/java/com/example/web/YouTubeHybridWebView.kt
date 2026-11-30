@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -40,12 +41,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.example.WebSessionPersistence
+import com.example.data.VisualStrictness
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -63,12 +68,20 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vision.SafaaVisualShieldEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 @Stable
-class HybridWebViewController {
+class HybridWebViewController(
+  private val sessionPersistence: WebSessionPersistence = WebSessionPersistence(),
+) {
   internal var webView: WebView? = null
 
-  var currentUrl: String by mutableStateOf(YOUTUBE_MOBILE_HOME)
+  var currentUrl: String by mutableStateOf(sessionPersistence.lastUrl)
     internal set
 
   var canGoBack: Boolean by mutableStateOf(false)
@@ -80,16 +93,28 @@ class HybridWebViewController {
   var isOnGoogleAuthPage: Boolean by mutableStateOf(false)
     internal set
 
-  var isWebVocalIsolationEnabled: Boolean by mutableStateOf(false)
+  var activeChannelName: String by mutableStateOf("")
     internal set
 
-  @Volatile
-  internal var webPlaybackFallbackVideoId: String? = null
+  var activeChannelHandle: String by mutableStateOf("")
+    internal set
+
+  fun saveSessionSnapshot() {
+    val wv = webView ?: return
+    runCatching {
+      val bundle = Bundle()
+      wv.saveState(bundle)
+      sessionPersistence.savedWebViewState = bundle
+      sessionPersistence.lastUrl = wv.url?.takeIf { it.isNotBlank() } ?: currentUrl
+      sessionPersistence.lastScrollY = wv.scrollY
+    }
+  }
 
   fun goBack(): Boolean {
     val wv = webView ?: return false
     if (wv.canGoBack()) {
       wv.goBack()
+      canGoBack = wv.canGoBack()
       return true
     }
     return false
@@ -100,27 +125,51 @@ class HybridWebViewController {
   }
 
   fun loadHome() {
-    webPlaybackFallbackVideoId = null
     webView?.loadUrl(YOUTUBE_MOBILE_HOME)
   }
 
-  fun loadWatchPage(videoId: String) {
-    if (!WebViewAdBlocker.isValidVideoId(videoId)) return
-    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
-    if (currentId != videoId) {
-      webView?.loadUrl("https://m.youtube.com/watch?v=$videoId")
-    }
-  }
-
-  fun stopWebVideo(videoId: String) {
-    if (!WebViewAdBlocker.isValidVideoId(videoId)) return
-    webPlaybackFallbackVideoId = null
+  /**
+   * Immediately silences/strips any WebView HTML5 `<video>/<audio>` elements AND calls
+   * `webView.onPause()` so Chromium releases MediaCodec decoders and RAM whenever native
+   * ExoPlayer (Watch/Shorts) or another tab takes focus.
+   */
+  fun pauseAllMediaAndWebView() {
+    saveSessionSnapshot()
     val wv = webView ?: return
     wv.post {
       if (webView === wv) {
         runCatching {
           wv.evaluateJavascript(
-            "window.__safaaFallbackVideoId = ''; window.__safaaStopWebVideo && window.__safaaStopWebVideo('$videoId');",
+            "window.__safaaStopWebVideo && window.__safaaStopWebVideo();",
+            null,
+          )
+          wv.onPause()
+        }
+      }
+    }
+  }
+
+  /** Resumes WebView smoothly without reloading the page or resetting scroll position. */
+  fun resumeWebView() {
+    val wv = webView ?: return
+    wv.post {
+      if (webView === wv) {
+        runCatching {
+          wv.onResume()
+          canGoBack = wv.canGoBack()
+        }
+      }
+    }
+  }
+
+  /** Updates Visual Shield state in the live DOM (with optional cache reset when strictness changes). */
+  fun setVisualShieldState(enabled: Boolean, resetCache: Boolean = false) {
+    val wv = webView ?: return
+    wv.post {
+      if (webView === wv) {
+        runCatching {
+          wv.evaluateJavascript(
+            "window.__safaaInitialVisualShield = $enabled; window.__safaaSetVisualShield && window.__safaaSetVisualShield($enabled, $resetCache);",
             null,
           )
         }
@@ -128,85 +177,23 @@ class HybridWebViewController {
     }
   }
 
-  /** Silences and pauses all HTML5 media inside WebView whenever a native player screen takes focus. */
-  fun pauseAllMedia() {
-    webPlaybackFallbackVideoId = null
+  /** Pushes a batch of analyzed thumbnail decisions (`url -> "safe"|"blocked"`) back to DOM in 1 JS call. */
+  fun applyVisualResults(decisions: Map<String, String>) {
+    if (decisions.isEmpty()) return
     val wv = webView ?: return
+    val jsonObj = JSONObject()
+    decisions.forEach { (url, status) -> jsonObj.put(url, status) }
+    val payload = jsonObj.toString()
     wv.post {
       if (webView === wv) {
         runCatching {
           wv.evaluateJavascript(
-            "window.__safaaFallbackVideoId = ''; window.__safaaStopWebVideo && window.__safaaStopWebVideo('');",
+            "window.__safaaApplyVisualResults && window.__safaaApplyVisualResults($payload);",
             null,
           )
         }
       }
     }
-  }
-
-  fun setWebVocalIsolationEnabled(enabled: Boolean) {
-    isWebVocalIsolationEnabled = enabled
-    val wv = webView ?: return
-    wv.post {
-      if (webView === wv) {
-        runCatching {
-          wv.evaluateJavascript(
-            "window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($enabled);",
-            null,
-          )
-        }
-      }
-    }
-  }
-
-  fun enableWebFallbackForVideo(videoId: String) {
-    if (!WebViewAdBlocker.isValidVideoId(videoId)) return
-    webPlaybackFallbackVideoId = videoId
-    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
-    if (currentId != videoId) {
-      webView?.loadUrl("https://m.youtube.com/watch?v=$videoId")
-    }
-    val vocalFlag = isWebVocalIsolationEnabled
-    val wv = webView ?: return
-    wv.post {
-      if (webView === wv) {
-        runCatching {
-          wv.evaluateJavascript(
-            "window.__safaaFallbackVideoId = '$videoId'; window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
-            null,
-          )
-        }
-      }
-    }
-  }
-
-  fun allowWebPlayback() {
-    val currentId = com.example.data.NewPipeRepository.extractYouTubeVideoId(currentUrl)
-    if (currentId != null) {
-      enableWebFallbackForVideo(currentId)
-    } else {
-      val vocalFlag = isWebVocalIsolationEnabled
-      val wv = webView ?: return
-      wv.post {
-        if (webView === wv) {
-          runCatching {
-            wv.evaluateJavascript(
-              "window.__safaaAllowWebPlayback && window.__safaaAllowWebPlayback(); window.__safaaSetWebVocalIsolation && window.__safaaSetWebVocalIsolation($vocalFlag);",
-              null,
-            )
-          }
-        }
-      }
-    }
-  }
-
-  fun clearWebFallback() {
-    webPlaybackFallbackVideoId = null
-  }
-
-  fun loadGoogleSignIn() {
-    webPlaybackFallbackVideoId = null
-    webView?.loadUrl(GOOGLE_YOUTUBE_SIGN_IN_URL)
   }
 
   fun applyUserAgentAndReload(mode: WebViewUserAgentMode) {
@@ -218,10 +205,11 @@ class HybridWebViewController {
     }
   }
 
+  internal fun getSavedBundle(): Bundle? = sessionPersistence.savedWebViewState
+  internal fun getSavedScrollY(): Int = sessionPersistence.lastScrollY
+
   companion object {
     const val YOUTUBE_MOBILE_HOME = "https://m.youtube.com"
-    const val GOOGLE_YOUTUBE_SIGN_IN_URL =
-      "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
   }
 }
 
@@ -230,8 +218,8 @@ private class YouTubeAndroidBridge(
   private val onVideoSelectedCallback: (String) -> Unit,
   private val onShortsSelectedCallback: (String) -> Unit,
   private val onNonWatchPageCallback: (String) -> Unit,
-  private val onPlayerResponseCallback: (String, String) -> Unit,
-  private val onSearchOverlayOpenedCallback: () -> Unit,
+  private val onChannelPageVisitedCallback: (String, String) -> Unit,
+  private val onVisibleImagesBatchCallback: (List<String>) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -268,23 +256,30 @@ private class YouTubeAndroidBridge(
   }
 
   @JavascriptInterface
-  fun onPlayerResponseExtracted(videoId: String?, rawJson: String?) {
-    if (!WebViewAdBlocker.isValidVideoId(videoId)) return
-    if (rawJson.isNullOrBlank() || rawJson.length > 512_000) return
-    val safeId = videoId ?: return
+  fun onChannelPageVisited(name: String?, handle: String?) {
+    val safeName = name.orEmpty().trim().take(80)
+    val safeHandle = handle.orEmpty().trim().take(80)
     mainHandler.post {
-      if (WebViewAdBlocker.isYouTubeHost(getCurrentUrl())) {
-        onPlayerResponseCallback(safeId, rawJson)
-      }
+      onChannelPageVisitedCallback(safeName, safeHandle)
     }
   }
 
   @JavascriptInterface
-  fun onSearchOverlayOpened() {
-    mainHandler.post {
-      if (WebViewAdBlocker.isYouTubeHost(getCurrentUrl())) {
-        onSearchOverlayOpenedCallback()
+  fun onVisibleImagesBatch(rawUrlsJson: String?) {
+    if (rawUrlsJson.isNullOrBlank() || rawUrlsJson.length > 32_000) return
+    val urls = runCatching {
+      val arr = JSONArray(rawUrlsJson)
+      buildList(arr.length().coerceAtMost(24)) {
+        for (i in 0 until arr.length().coerceAtMost(24)) {
+          val u = arr.optString(i).trim()
+          if (u.startsWith("https://") || u.startsWith("http://")) {
+            add(u)
+          }
+        }
       }
+    }.getOrDefault(emptyList())
+    if (urls.isNotEmpty()) {
+      onVisibleImagesBatchCallback(urls)
     }
   }
 
@@ -313,32 +308,23 @@ private fun safelyDestroyWebView(wv: WebView) {
 fun YouTubeHybridWebView(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
+  visualShieldEnabled: Boolean,
+  visualStrictness: VisualStrictness,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  isCurrentChannelWhitelisted: Boolean,
   onVideoSelected: (String) -> Unit,
   onShortsSelected: (String) -> Unit = onVideoSelected,
-  onNonWatchPage: (String) -> Unit,
-  onPlayerResponseExtracted: (videoId: String, rawJson: String, userAgent: String) -> Unit = { _, _, _ -> },
-  onSniffedPlaybackUrl: (videoId: String, playbackUrl: String, userAgent: String) -> Boolean = { _, _, _ -> false },
-  onSearchOverlayOpened: () -> Unit = {},
+  onNonWatchPage: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  val latestOnVideoSelected = remember { mutableStateOf(onVideoSelected) }.apply {
-    value = onVideoSelected
-  }
-  val latestOnShortsSelected = remember { mutableStateOf(onShortsSelected) }.apply {
-    value = onShortsSelected
-  }
-  val latestOnNonWatchPage = remember { mutableStateOf(onNonWatchPage) }.apply {
-    value = onNonWatchPage
-  }
-  val latestOnPlayerResponse = remember { mutableStateOf(onPlayerResponseExtracted) }.apply {
-    value = onPlayerResponseExtracted
-  }
-  val latestOnSniffedPlaybackUrl = remember { mutableStateOf(onSniffedPlaybackUrl) }.apply {
-    value = onSniffedPlaybackUrl
-  }
-  val latestOnSearchOverlayOpened = remember { mutableStateOf(onSearchOverlayOpened) }.apply {
-    value = onSearchOverlayOpened
-  }
+  val scope: CoroutineScope = rememberCoroutineScope()
+  val effectiveVisualShield = visualShieldEnabled && !isCurrentChannelWhitelisted
+
+  val latestOnVideoSelected = remember { mutableStateOf(onVideoSelected) }.apply { value = onVideoSelected }
+  val latestOnShortsSelected = remember { mutableStateOf(onShortsSelected) }.apply { value = onShortsSelected }
+  val latestOnNonWatchPage = remember { mutableStateOf(onNonWatchPage) }.apply { value = onNonWatchPage }
+  val latestEffectiveShield = remember { mutableStateOf(effectiveVisualShield) }.apply { value = effectiveVisualShield }
+  val latestStrictness = remember { mutableStateOf(visualStrictness) }.apply { value = visualStrictness }
   val activeUaRef = remember {
     mutableStateOf(WebViewUserAgentMode.sanitizeWebViewMarkers(userAgentMode.userAgentString))
   }.apply {
@@ -349,9 +335,13 @@ fun YouTubeHybridWebView(
   var rendererCrashCount by remember { mutableIntStateOf(0) }
   var useSoftwareLayer by remember { mutableStateOf(false) }
 
+  // Sync live Visual Shield setting / strictness / channel whitelist changes to WebView DOM
+  LaunchedEffect(effectiveVisualShield, visualStrictness) {
+    controller.setVisualShieldState(enabled = effectiveVisualShield, resetCache = true)
+  }
+
   Box(modifier = modifier.fillMaxSize().background(ObsidianBackground)) {
     if (rendererCrashCount > 2) {
-      // Circuit-breaker fallback UI if Chromium renderer crashes repeatedly on headless/virtual GPUs
       Column(
         modifier = Modifier
           .fillMaxSize()
@@ -408,12 +398,10 @@ fun YouTubeHybridWebView(
             WebView(context).apply {
               setBackgroundColor(Color.parseColor("#0F0F0F"))
 
-              // Fall back to software compositing automatically if GPU/rendernode renderer crashed once
               if (useSoftwareLayer) {
                 setLayerType(View.LAYER_TYPE_SOFTWARE, null)
               }
 
-              // Keep WebView renderer prioritized while active to prevent Android LMK code -1 kills
               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
               }
@@ -451,7 +439,6 @@ fun YouTubeHybridWebView(
                 domStorageEnabled = true
                 @Suppress("DEPRECATION")
                 databaseEnabled = true
-                // Prevent YouTube inline preview autoplay inside WebView (stops GPU video decoder crashes)
                 mediaPlaybackRequiresUserGesture = true
                 allowFileAccess = false
                 allowContentAccess = false
@@ -470,13 +457,34 @@ fun YouTubeHybridWebView(
               addJavascriptInterface(
                 YouTubeAndroidBridge(
                   getCurrentUrl = { controller.currentUrl },
-                  onVideoSelectedCallback = { vid -> latestOnVideoSelected.value(vid) },
-                  onShortsSelectedCallback = { vid -> latestOnShortsSelected.value(vid) },
-                  onNonWatchPageCallback = { href -> latestOnNonWatchPage.value(href) },
-                  onPlayerResponseCallback = { vid, json ->
-                    latestOnPlayerResponse.value(vid, json, activeUaRef.value)
+                  onVideoSelectedCallback = { vid ->
+                    controller.saveSessionSnapshot()
+                    latestOnVideoSelected.value(vid)
                   },
-                  onSearchOverlayOpenedCallback = { latestOnSearchOverlayOpened.value() },
+                  onShortsSelectedCallback = { vid ->
+                    controller.saveSessionSnapshot()
+                    latestOnShortsSelected.value(vid)
+                  },
+                  onNonWatchPageCallback = { href -> latestOnNonWatchPage.value(href) },
+                  onChannelPageVisitedCallback = { name, handle ->
+                    controller.activeChannelName = name
+                    controller.activeChannelHandle = handle
+                  },
+                  onVisibleImagesBatchCallback = { urls ->
+                    if (!latestEffectiveShield.value) return@YouTubeAndroidBridge
+                    val strictness = latestStrictness.value
+                    scope.launch(Dispatchers.Default) {
+                      val results = LinkedHashMap<String, String>(urls.size)
+                      for (u in urls) {
+                        if (!latestEffectiveShield.value) break
+                        val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(u, strictness)
+                        results[u] = if (shouldBlur) "blocked" else "safe"
+                      }
+                      if (results.isNotEmpty() && latestEffectiveShield.value) {
+                        controller.applyVisualResults(results)
+                      }
+                    }
+                  },
                 ),
                 "AndroidBridge",
               )
@@ -498,19 +506,6 @@ fun YouTubeHybridWebView(
                   ) {
                     return WebViewAdBlocker.emptyBlockedResponse()
                   }
-                  if (!reqUrl.isNullOrBlank() && reqUrl.contains("googlevideo.com/videoplayback", ignoreCase = true)) {
-                    val activeVid = com.example.data.NewPipeRepository.extractYouTubeVideoId(controller.currentUrl)
-                    if (activeVid != null) {
-                      val shouldBlockFurtherBytes = latestOnSniffedPlaybackUrl.value(
-                        activeVid,
-                        reqUrl,
-                        activeUaRef.value,
-                      )
-                      if (shouldBlockFurtherBytes) {
-                        return WebViewAdBlocker.emptyBlockedResponse()
-                      }
-                    }
-                  }
                   return super.shouldInterceptRequest(view, request)
                 }
 
@@ -519,9 +514,25 @@ fun YouTubeHybridWebView(
                   request: WebResourceRequest?,
                 ): Boolean {
                   val targetUrl = request?.url?.toString() ?: return false
+
+                  // 1. Intercept ONLY YouTube video/Shorts playback URLs -> native ExoPlayer
+                  val playbackRoute = WebViewAdBlocker.parseYouTubePlaybackRoute(targetUrl)
+                  if (playbackRoute != null) {
+                    controller.pauseAllMediaAndWebView()
+                    if (playbackRoute.isShorts) {
+                      latestOnShortsSelected.value(playbackRoute.videoId)
+                    } else {
+                      latestOnVideoSelected.value(playbackRoute.videoId)
+                    }
+                    return true
+                  }
+
+                  // 2. Allow ALL non-playback YouTube routes (channels /@*, /channel/*, /c/*, /user/*,
+                  //    playlists /playlist*, search /results*, feeds /feed/*, home /, Google Sign-In) natively!
                   if (WebViewAdBlocker.isAllowedInWebView(targetUrl)) {
                     return false
                   }
+
                   val scheme = request.url.scheme?.lowercase()
                   if (scheme == "https" || scheme == "http") {
                     runCatching {
@@ -537,6 +548,10 @@ fun YouTubeHybridWebView(
                     controller.currentUrl = url
                     controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                     controller.canGoBack = view?.canGoBack() == true
+                    if (WebViewAdBlocker.extractChannelHandleOrPath(url) == null) {
+                      controller.activeChannelName = ""
+                      controller.activeChannelHandle = ""
+                    }
                   }
                 }
 
@@ -547,14 +562,12 @@ fun YouTubeHybridWebView(
                     controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.isYouTubeHost(url)) {
-                      val fallbackVid = controller.webPlaybackFallbackVideoId
-                      val loadedVid = com.example.data.NewPipeRepository.extractYouTubeVideoId(url)
-                      val prefixJs = if (fallbackVid != null && fallbackVid == loadedVid) {
-                        "window.__safaaFallbackVideoId = '$fallbackVid';"
-                      } else {
-                        ""
-                      }
-                      view?.evaluateJavascript(prefixJs + WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                      val shieldFlag = latestEffectiveShield.value
+                      view?.evaluateJavascript(
+                        "window.__safaaInitialVisualShield = $shieldFlag;" +
+                          WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS,
+                        null,
+                      )
                     }
                   }
                 }
@@ -566,14 +579,12 @@ fun YouTubeHybridWebView(
                     controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.isYouTubeHost(url)) {
-                      val fallbackVid = controller.webPlaybackFallbackVideoId
-                      val loadedVid = com.example.data.NewPipeRepository.extractYouTubeVideoId(url)
-                      val prefixJs = if (fallbackVid != null && fallbackVid == loadedVid) {
-                        "window.__safaaFallbackVideoId = '$fallbackVid';"
-                      } else {
-                        ""
-                      }
-                      view?.evaluateJavascript(prefixJs + WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS, null)
+                      val shieldFlag = latestEffectiveShield.value
+                      view?.evaluateJavascript(
+                        "window.__safaaInitialVisualShield = $shieldFlag;" +
+                          WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS,
+                        null,
+                      )
                     }
                   }
                 }
@@ -599,9 +610,24 @@ fun YouTubeHybridWebView(
               }
 
               controller.webView = this
-              val initialUrl = controller.currentUrl.takeIf { it.isNotBlank() }
-                ?: HybridWebViewController.YOUTUBE_MOBILE_HOME
-              loadUrl(initialUrl)
+
+              // Restore exact browsing session + scrollY across rotation / player transitions without reloading home!
+              val savedBundle = controller.getSavedBundle()
+              val restored = if (savedBundle != null && !savedBundle.isEmpty) {
+                runCatching { restoreState(savedBundle) != null }.getOrDefault(false)
+              } else {
+                false
+              }
+              if (restored) {
+                val targetScroll = controller.getSavedScrollY()
+                if (targetScroll > 0) {
+                  postDelayed({ runCatching { scrollTo(0, targetScroll) } }, 250L)
+                }
+              } else {
+                val initialUrl = controller.currentUrl.takeIf { it.isNotBlank() }
+                  ?: HybridWebViewController.YOUTUBE_MOBILE_HOME
+                loadUrl(initialUrl)
+              }
             }
           },
           update = { wv ->
@@ -614,6 +640,7 @@ fun YouTubeHybridWebView(
             }
           },
           onRelease = { wv ->
+            controller.saveSessionSnapshot()
             if (controller.webView === wv) {
               controller.webView = null
             }

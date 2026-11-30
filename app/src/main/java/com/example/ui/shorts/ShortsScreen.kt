@@ -1,6 +1,7 @@
 package com.example.ui.shorts
 
 import android.content.Intent
+import android.os.Build
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MusicNote
@@ -36,6 +38,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,15 +80,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.AppSettings
 import com.example.data.CloudVocalState
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
+import com.example.ui.components.ManualVisualOverride
+import com.example.ui.components.VideoVisualShieldEffect
+import com.example.ui.components.VideoVisualShieldVeil
+import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
@@ -108,6 +116,7 @@ fun ShortsScreen(
   val activeItemState by viewModel.activeItemState.collectAsStateWithLifecycle()
   val playbackSnapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
+  val settings by viewModel.settings.collectAsStateWithLifecycle()
 
   var showQualitySheet by remember { mutableStateOf(false) }
 
@@ -196,6 +205,7 @@ fun ShortsScreen(
             item = item,
             isActivePage = isCurrentPage,
             viewModel = viewModel,
+            settings = settings,
             activeItemState = if (isCurrentPage) activeItemState else ShortsItemLoadState.Loading,
             playbackSnapshot = playbackSnapshot,
             cloudVocalState = cloudVocalState,
@@ -218,7 +228,7 @@ fun ShortsScreen(
       }
     }
 
-    // Floating top bar (Shorts badge + optional Back button when opened from external link / video)
+    // Floating top bar
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -294,6 +304,7 @@ private fun ShortsPageItem(
   item: VideoSearchResult,
   isActivePage: Boolean,
   viewModel: ShortsViewModel,
+  settings: AppSettings,
   activeItemState: ShortsItemLoadState,
   playbackSnapshot: com.example.player.PlaybackUiSnapshot,
   cloudVocalState: CloudVocalState,
@@ -301,6 +312,11 @@ private fun ShortsPageItem(
   onShare: () -> Unit,
 ) {
   var showCenterPlayIcon by remember { mutableStateOf(false) }
+  var playerViewRef by remember(item.videoId) { mutableStateOf<PlayerView?>(null) }
+  var manualVisualOverride by remember(item.videoId) { mutableStateOf(ManualVisualOverride.AUTO) }
+  var isVisualShieldActive by remember(item.videoId) { mutableStateOf(false) }
+
+  val isChannelWhitelisted = settings.isChannelWhitelisted(item.uploaderName)
 
   LaunchedEffect(showCenterPlayIcon) {
     if (showCenterPlayIcon) {
@@ -313,6 +329,20 @@ private fun ShortsPageItem(
   val isVideoReadyOnThisItem = isActivePage &&
     activeItemState is ShortsItemLoadState.Ready &&
     playbackSnapshot.currentBundle?.videoId == item.videoId
+
+  // Attach Real-Time 300ms TextureView Visual Shield on the active Short
+  if (isActivePage) {
+    VideoVisualShieldEffect(
+      playerViewRef = playerViewRef,
+      isPlaying = playbackSnapshot.isPlaying && isVideoReadyOnThisItem,
+      enabled = settings.visualShieldEnabled,
+      strictness = settings.visualStrictness,
+      isChannelWhitelisted = isChannelWhitelisted,
+      manualOverride = manualVisualOverride,
+      engine = viewModel.visualShieldEngine,
+      onShieldActiveChanged = { isVisualShieldActive = it },
+    )
+  }
 
   Box(
     modifier = Modifier
@@ -328,10 +358,14 @@ private fun ShortsPageItem(
         }
       },
   ) {
-    // 1. Background thumbnail placeholder (prevents black flash while swiping / preparing)
-    AsyncImage(
-      model = item.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg" },
+    // 1. Blur-First Background thumbnail placeholder (prevents flash while swiping/preparing)
+    VisualShieldThumbnail(
+      imageUrl = item.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg" },
       contentDescription = item.title,
+      engine = viewModel.visualShieldEngine,
+      enabled = settings.visualShieldEnabled,
+      strictness = settings.visualStrictness,
+      channelWhitelisted = isChannelWhitelisted,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
     )
@@ -347,20 +381,33 @@ private fun ShortsPageItem(
             keepScreenOn = true
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             player = viewModel.playbackController.player
-          }
+          }.also { playerViewRef = it }
         },
         update = { pv ->
+          if (playerViewRef !== pv) playerViewRef = pv
           pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
           if (pv.player !== viewModel.playbackController.player) {
             pv.player = viewModel.playbackController.player
           }
         },
         onRelease = { pv ->
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { pv.setRenderEffect(null) }
+          }
           pv.player = null
+          if (playerViewRef === pv) playerViewRef = null
         },
         modifier = Modifier
           .fillMaxSize()
           .testTag("shorts_texture_player_view"),
+      )
+
+      // Real-Time Visual Shield Veil over Shorts video (audio continues uninterrupted)
+      VideoVisualShieldVeil(
+        visible = isVisualShieldActive && isVideoReadyOnThisItem,
+        isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
+        onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
+        modifier = Modifier.fillMaxSize(),
       )
     }
 
@@ -368,16 +415,16 @@ private fun ShortsPageItem(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(260.dp)
+        .height(270.dp)
         .align(Alignment.BottomCenter)
         .background(
           Brush.verticalGradient(
-            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f)),
+            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f)),
           )
         ),
     )
 
-    // 4. Center Cloud AI / Extraction / Error overlay
+    // 4. Center Cloud AI / Extraction / Fallback / Error overlay
     if (isActivePage) {
       ShortsStatusOverlay(
         activeItemState = activeItemState,
@@ -387,6 +434,7 @@ private fun ShortsPageItem(
         onPlayOriginalNow = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
         onRetryShort = { viewModel.retryCurrentShort() },
         onRetryCloudAi = { viewModel.retryCloudVocalSeparation() },
+        onConfirmFallbackUpload = { viewModel.confirmLargeFallbackUpload() },
         modifier = Modifier.align(Alignment.Center),
       )
     }
@@ -420,7 +468,7 @@ private fun ShortsPageItem(
         .align(Alignment.BottomEnd)
         .padding(end = 12.dp, bottom = 26.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       // Glowing Safaa AI / Original quick toggle
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -453,6 +501,35 @@ private fun ShortsPageItem(
           color = if (isAiMode) AcousticEmerald else Color.White,
           fontSize = 11.sp,
           fontWeight = FontWeight.Bold,
+        )
+      }
+
+      // Quick-Touch Visual Shield Eye button (manual blur / reveal)
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+          onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+          shape = CircleShape,
+          color = if (isVisualShieldActive) AcousticEmerald else Color.Black.copy(alpha = 0.52f),
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+          modifier = Modifier
+            .size(48.dp)
+            .testTag("shorts_visual_eye_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+              contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
+              tint = if (isVisualShieldActive) AcousticEmeraldDark else Color.White,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = if (isVisualShieldActive) "مموه" else "تمويه",
+          color = if (isVisualShieldActive) AcousticEmerald else Color.White,
+          fontSize = 11.sp,
+          fontWeight = FontWeight.Medium,
         )
       }
 
@@ -515,7 +592,7 @@ private fun ShortsPageItem(
       }
     }
 
-    // 7. Bottom channel name + title + audio badge
+    // 7. Bottom channel name + Direct Whitelist Channel Pill + title + audio badge
     Column(
       modifier = Modifier
         .align(Alignment.BottomStart)
@@ -546,7 +623,35 @@ private fun ShortsPageItem(
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
+          Spacer(modifier = Modifier.width(8.dp))
+          Surface(
+            onClick = { viewModel.toggleWhitelistChannel(item.uploaderName) },
+            shape = RoundedCornerShape(999.dp),
+            color = if (isChannelWhitelisted) AcousticEmerald.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f),
+            border = if (isChannelWhitelisted) BorderStroke(1.dp, AcousticEmerald) else null,
+            modifier = Modifier.testTag("shorts_whitelist_channel_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = null,
+                tint = if (isChannelWhitelisted) AcousticEmerald else Color.White,
+                modifier = Modifier.size(13.dp),
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = if (isChannelWhitelisted) "موثوقة ✓" else "توثيق",
+                color = if (isChannelWhitelisted) AcousticEmerald else Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
         }
         Spacer(modifier = Modifier.height(6.dp))
       }
@@ -606,6 +711,7 @@ private fun ShortsStatusOverlay(
   onPlayOriginalNow: () -> Unit,
   onRetryShort: () -> Unit,
   onRetryCloudAi: () -> Unit,
+  onConfirmFallbackUpload: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   when {
@@ -639,6 +745,49 @@ private fun ShortsStatusOverlay(
             ),
           ) {
             Text(stringResource(R.string.shorts_retry), fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
+
+    isAiMode && cloudVocalState is CloudVocalState.FallbackUploadRequired -> {
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color.Black.copy(alpha = 0.84f),
+        border = BorderStroke(1.dp, SponsorAmber.copy(alpha = 0.55f)),
+        modifier = modifier
+          .padding(horizontal = 24.dp)
+          .fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+            text = cloudVocalState.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+            textAlign = TextAlign.Center,
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = onConfirmFallbackUpload,
+              colors = ButtonDefaults.buttonColors(
+                containerColor = AcousticEmerald,
+                contentColor = AcousticEmeraldDark,
+              ),
+            ) {
+              Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("رفع (~${cloudVocalState.estimatedSizeMb} MB)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+              onClick = onPlayOriginalNow,
+              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            ) {
+              Text("الصوت الأصلي", color = Color.White, fontSize = 12.sp)
+            }
           }
         }
       }

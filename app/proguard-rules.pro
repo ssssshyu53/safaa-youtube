@@ -41,3 +41,9 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keep class androidx.webkit.** { *; }
+
+# 5. On-Device Visual Shield (ML Kit Face Detection + ONNX Runtime)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

@@ -105,28 +105,116 @@ class CloudVocalRepositoryTest {
     assertTrue(CloudVocalRepository.isLongVideoDuration(16L * 60L * 1000L))
 
     assertEquals(
-      "$baseUrl/process?videoId=dQw4w9WgXcQ",
-      CloudVocalRepository.buildProcessEndpointUrl(baseUrl, "dQw4w9WgXcQ", isLongVideo = false),
+      "$baseUrl/process?videoId=dQw4w9WgXcQ&durationSec=180",
+      CloudVocalRepository.buildProcessEndpointUrl(baseUrl, "dQw4w9WgXcQ", durationSec = 180L, isLongVideo = false),
     )
     assertEquals(
-      "$baseUrl/process?videoId=dQw4w9WgXcQ&long=1",
-      CloudVocalRepository.buildProcessEndpointUrl(baseUrl, "dQw4w9WgXcQ", isLongVideo = true),
+      "$baseUrl/process?videoId=dQw4w9WgXcQ&durationSec=1200&long=1",
+      CloudVocalRepository.buildProcessEndpointUrl(baseUrl, "dQw4w9WgXcQ", durationSec = 1200L, isLongVideo = true),
+    )
+  }
+
+  @Test
+  fun v4BackendSync_parsesProgressStageAndComputesAdaptivePollIntervals() {
+    val stageJson = """{"status":"processing","progress_stage":"separating"}"""
+    val parsed = CloudVocalRepository.parseWorkerResponse(stageJson, baseUrl)
+    assertNotNull(parsed)
+    assertTrue(parsed!!.isProcessing)
+    assertEquals("separating", parsed.progressStage)
+    assertTrue(CloudVocalRepository.formatProgressStageArabic("downloading", isQueuedMode = false).contains("تحميل"))
+    assertTrue(CloudVocalRepository.formatProgressStageArabic("separating", isQueuedMode = false).contains("عزل"))
+    assertTrue(CloudVocalRepository.formatProgressStageArabic("uploading", isQueuedMode = false).contains("تجهيز"))
+    assertTrue(CloudVocalRepository.formatProgressStageArabic("queued", isQueuedMode = true).contains("طابور"))
+
+    // Smart adaptive polling: 4s for first 60s, then 8s thereafter
+    assertEquals(4_000L, CloudVocalRepository.computeSmartPollIntervalMs(0L))
+    assertEquals(4_000L, CloudVocalRepository.computeSmartPollIntervalMs(59_999L))
+    assertEquals(8_000L, CloudVocalRepository.computeSmartPollIntervalMs(60_000L))
+    assertEquals(8_000L, CloudVocalRepository.computeSmartPollIntervalMs(300_000L))
+  }
+
+  @Test
+  fun safaaVisualShield_decisionThresholdsCooldownSoftmaxAndChannelWhitelist() {
+    // 1. Thresholds: NORMAL >= 0.60, STRICT >= 0.40, null fallback
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = 0.99f,
+        hasFace = false,
+        strictness = com.example.data.VisualStrictness.STRICT,
+      )
+    )
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = 0.55f,
+        hasFace = true,
+        strictness = com.example.data.VisualStrictness.NORMAL,
+      )
+    )
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = 0.60f,
+        hasFace = true,
+        strictness = com.example.data.VisualStrictness.NORMAL,
+      )
+    )
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = 0.42f,
+        hasFace = true,
+        strictness = com.example.data.VisualStrictness.STRICT,
+      )
+    )
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = null,
+        hasFace = true,
+        strictness = com.example.data.VisualStrictness.STRICT,
+      )
+    )
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
+        femaleProbability = null,
+        hasFace = true,
+        strictness = com.example.data.VisualStrictness.NORMAL,
+      )
     )
 
-    val seen = mutableSetOf<String>()
-    val firstBatch = CloudVocalRepository.filterFreshPrefetchIds(
-      candidateIds = listOf("dQw4w9WgXcQ", "9bZkp7q19f0", "invalid", "dQw4w9WgXcQ"),
-      seenIds = seen,
+    // 2. 1.5s Cooldown / Hysteresis
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
+        detectedNow = true,
+        lastDetectedAtMs = 0L,
+        nowMs = 1_000L,
+      )
     )
-    assertEquals(listOf("dQw4w9WgXcQ", "9bZkp7q19f0"), firstBatch)
-    assertEquals("""{"videoIds":["dQw4w9WgXcQ","9bZkp7q19f0"]}""", CloudVocalRepository.buildPrefetchJsonBody(firstBatch))
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
+        detectedNow = false,
+        lastDetectedAtMs = 1_000L,
+        nowMs = 2_400L,
+      )
+    )
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
+        detectedNow = false,
+        lastDetectedAtMs = 1_000L,
+        nowMs = 2_600L,
+      )
+    )
 
-    // Second call with same IDs returns empty (deduplicated)
-    val secondBatch = CloudVocalRepository.filterFreshPrefetchIds(
-      candidateIds = listOf("dQw4w9WgXcQ", "9bZkp7q19f0"),
-      seenIds = seen,
+    // 3. Softmax female probability helper
+    val pFemaleHigh = com.example.vision.VisualModelManager.softmaxFemaleProbability(maleLogit = -1.0f, femaleLogit = 3.0f)
+    assertTrue("Expected high female probability (> 0.95)", pFemaleHigh > 0.95f)
+    val pFemaleLow = com.example.vision.VisualModelManager.softmaxFemaleProbability(maleLogit = 3.0f, femaleLogit = -1.0f)
+    assertTrue("Expected low female probability (< 0.05)", pFemaleLow < 0.05f)
+
+    // 4. Channel Whitelist case-insensitive matching
+    val settings = com.example.data.AppSettings(
+      whitelistedChannels = setOf("الشيخ عثمان الخميس", "@QuranRecitations"),
     )
-    assertTrue(secondBatch.isEmpty())
+    assertTrue(settings.isChannelWhitelisted("الشيخ عثمان الخميس"))
+    assertTrue(settings.isChannelWhitelisted("quranrecitations"))
+    assertFalse(settings.isChannelWhitelisted("Random Music Channel"))
   }
 
   @Test

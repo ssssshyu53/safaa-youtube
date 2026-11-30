@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.web.WebViewUserAgentMode
 import kotlinx.coroutines.flow.Flow
@@ -16,10 +17,28 @@ private val Context.safaaDataStore: DataStore<Preferences> by preferencesDataSto
   name = "safaa_preferences"
 )
 
+enum class VisualStrictness(
+  val id: String,
+  val arabicLabel: String,
+  val threshold: Float,
+) {
+  NORMAL(id = "normal", arabicLabel = "عادي (≥ 60%)", threshold = 0.60f),
+  STRICT(id = "strict", arabicLabel = "صارم (≥ 40% واحتياطي)", threshold = 0.40f);
+
+  companion object {
+    fun fromId(id: String?): VisualStrictness =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: NORMAL
+  }
+}
+
 data class AppSettings(
   val aiVocalsByDefault: Boolean = true,
   val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
   val prefetchShortsEnabled: Boolean = true,
+  val visualShieldEnabled: Boolean = true,
+  val visualStrictness: VisualStrictness = VisualStrictness.NORMAL,
+  val whitelistedChannels: Set<String> = emptySet(),
+  val whitelistAutoOriginalAudio: Boolean = true,
   val skipSponsor: Boolean = true,
   val skipSelfPromo: Boolean = true,
   val skipInteraction: Boolean = true,
@@ -34,6 +53,17 @@ data class AppSettings(
     if (skipSponsor) add(SponsorCategory.SPONSOR)
     if (skipSelfPromo) add(SponsorCategory.SELF_PROMO)
     if (skipInteraction) add(SponsorCategory.INTERACTION)
+  }
+
+  fun isChannelWhitelisted(channelNameOrHandle: String?): Boolean {
+    val normalized = normalizeChannelKey(channelNameOrHandle)
+    if (normalized.isBlank()) return false
+    return whitelistedChannels.any { normalizeChannelKey(it) == normalized }
+  }
+
+  companion object {
+    fun normalizeChannelKey(raw: String?): String =
+      raw.orEmpty().trim().removePrefix("@").lowercase()
   }
 }
 
@@ -52,6 +82,10 @@ class SettingsRepository(private val context: Context) {
       aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
       defaultVideoQualityHeight = prefs[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] ?: 0,
       prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
+      visualShieldEnabled = prefs[KEY_VISUAL_SHIELD_ENABLED] ?: true,
+      visualStrictness = VisualStrictness.fromId(prefs[KEY_VISUAL_STRICTNESS]),
+      whitelistedChannels = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet(),
+      whitelistAutoOriginalAudio = prefs[KEY_WHITELIST_AUTO_ORIGINAL_AUDIO] ?: true,
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
       skipSelfPromo = prefs[KEY_SKIP_SELF_PROMO] ?: true,
       skipInteraction = prefs[KEY_SKIP_INTERACTION] ?: true,
@@ -75,6 +109,59 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setPrefetchShortsEnabled(enabled: Boolean) {
     context.safaaDataStore.edit { it[KEY_PREFETCH_SHORTS_ENABLED] = enabled }
+  }
+
+  suspend fun setVisualShieldEnabled(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_ENABLED] = enabled }
+  }
+
+  suspend fun setVisualStrictness(strictness: VisualStrictness) {
+    context.safaaDataStore.edit { it[KEY_VISUAL_STRICTNESS] = strictness.id }
+  }
+
+  suspend fun setWhitelistAutoOriginalAudio(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_WHITELIST_AUTO_ORIGINAL_AUDIO] = enabled }
+  }
+
+  suspend fun addWhitelistedChannel(channelName: String) {
+    val clean = channelName.trim()
+    if (clean.isBlank()) return
+    val targetKey = AppSettings.normalizeChannelKey(clean)
+    context.safaaDataStore.edit { prefs ->
+      val existing = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet()
+      val updated = existing.filterNot { AppSettings.normalizeChannelKey(it) == targetKey }.toSet() + clean
+      prefs[KEY_WHITELISTED_CHANNELS] = updated
+    }
+  }
+
+  suspend fun removeWhitelistedChannel(channelName: String) {
+    val targetKey = AppSettings.normalizeChannelKey(channelName)
+    if (targetKey.isBlank()) return
+    context.safaaDataStore.edit { prefs ->
+      val existing = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet()
+      prefs[KEY_WHITELISTED_CHANNELS] = existing
+        .filterNot { AppSettings.normalizeChannelKey(it) == targetKey }
+        .toSet()
+    }
+  }
+
+  suspend fun toggleWhitelistedChannel(channelName: String): Boolean {
+    val clean = channelName.trim()
+    if (clean.isBlank()) return false
+    val targetKey = AppSettings.normalizeChannelKey(clean)
+    var addedNow = false
+    context.safaaDataStore.edit { prefs ->
+      val existing = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet()
+      val alreadyExists = existing.any { AppSettings.normalizeChannelKey(it) == targetKey }
+      prefs[KEY_WHITELISTED_CHANNELS] = if (alreadyExists) {
+        addedNow = false
+        existing.filterNot { AppSettings.normalizeChannelKey(it) == targetKey }.toSet()
+      } else {
+        addedNow = true
+        existing + clean
+      }
+    }
+    return addedNow
   }
 
   suspend fun setSponsorCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
@@ -138,6 +225,10 @@ class SettingsRepository(private val context: Context) {
     private val KEY_AI_VOCALS_BY_DEFAULT = booleanPreferencesKey("ai_vocals_by_default")
     private val KEY_DEFAULT_VIDEO_QUALITY_HEIGHT = intPreferencesKey("default_video_quality_height")
     private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
+    private val KEY_VISUAL_SHIELD_ENABLED = booleanPreferencesKey("visual_shield_enabled")
+    private val KEY_VISUAL_STRICTNESS = stringPreferencesKey("visual_strictness")
+    private val KEY_WHITELISTED_CHANNELS = stringSetPreferencesKey("whitelisted_channels")
+    private val KEY_WHITELIST_AUTO_ORIGINAL_AUDIO = booleanPreferencesKey("whitelist_auto_original_audio")
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")
     private val KEY_SKIP_SELF_PROMO = booleanPreferencesKey("skip_self_promo")
     private val KEY_SKIP_INTERACTION = booleanPreferencesKey("skip_interaction")

@@ -5,8 +5,8 @@ import java.io.ByteArrayInputStream
 import java.net.URI
 
 /**
- * Network-level Ad Blocker, Domain Security Allowlist, and SPA Bridge Injector for
- * YouTubeHybridWebView.
+ * Network-level Ad Blocker, Domain Security Allowlist, YouTube URL Classifier,
+ * Blur-First Visual Shield JS injector, and SPA Bridge for YouTubeHybridWebView (V4).
  */
 object WebViewAdBlocker {
 
@@ -71,6 +71,16 @@ object WebViewAdBlocker {
   )
 
   private val VALID_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+  private val WATCH_V_PARAM_REGEX = Regex("[?&]v=([A-Za-z0-9_-]{11})")
+  private val SHORTS_PATH_REGEX = Regex("^/shorts/([A-Za-z0-9_-]{11})(?:[/?#]|$)")
+  private val LIVE_PATH_REGEX = Regex("^/live/([A-Za-z0-9_-]{11})(?:[/?#]|$)")
+  private val SHORT_HOST_PATH_REGEX = Regex("^/([A-Za-z0-9_-]{11})(?:[/?#]|$)")
+  private val CHANNEL_PATH_REGEX = Regex("^/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)", RegexOption.IGNORE_CASE)
+
+  data class PlaybackRoute(
+    val videoId: String,
+    val isShorts: Boolean,
+  )
 
   /** Returns true if the requested URL matches a known ad or ad-tracking endpoint (respecting safe allowlist). */
   fun shouldBlockRequest(url: String?): Boolean {
@@ -78,7 +88,6 @@ object WebViewAdBlocker {
     val lower = url.lowercase()
     val host = extractHostLower(lower)
 
-    // Safe Allowlist: never block Google Sign-In, static assets, thumbnails, or core YouTube browse/search APIs
     if (host != null && NEVER_BLOCK_HOSTS.any { host == it || host.endsWith(".$it") }) {
       return false
     }
@@ -124,6 +133,60 @@ object WebViewAdBlocker {
     }
   }
 
+  /**
+   * Parses ONLY playback URLs (`/watch?v=ID`, `/shorts/ID`, `/live/ID`, `youtu.be/ID`).
+   * All non-playback YouTube routes (channels, playlists, search, feeds, home) return `null`
+   * so they navigate natively inside WebView without interruption.
+   */
+  fun parseYouTubePlaybackRoute(url: String?): PlaybackRoute? {
+    if (url.isNullOrBlank()) return null
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    val path = uri.rawPath.orEmpty()
+
+    if (host == "youtu.be") {
+      val id = SHORT_HOST_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+      return if (isValidVideoId(id)) PlaybackRoute(id!!, isShorts = false) else null
+    }
+
+    if (host != "youtube.com" && !host.endsWith(".youtube.com")) return null
+
+    if (path == "/watch") {
+      val rawQuery = "?" + uri.rawQuery.orEmpty()
+      val id = WATCH_V_PARAM_REGEX.find(rawQuery)?.groupValues?.getOrNull(1)
+      return if (isValidVideoId(id)) PlaybackRoute(id!!, isShorts = false) else null
+    }
+
+    SHORTS_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)?.let { id ->
+      if (isValidVideoId(id)) return PlaybackRoute(id, isShorts = true)
+    }
+
+    LIVE_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)?.let { id ->
+      if (isValidVideoId(id)) return PlaybackRoute(id, isShorts = false)
+    }
+
+    return null
+  }
+
+  /** Returns true ONLY for video/Shorts playback URLs that should launch the native ExoPlayer. */
+  fun isYouTubePlaybackUrl(url: String?): Boolean = parseYouTubePlaybackRoute(url) != null
+
+  /**
+   * Returns true for YouTube browsing URLs (channels, playlists, search, feeds, home)
+   * that MUST be allowed to navigate naturally inside the WebView.
+   */
+  fun isYouTubeBrowseUrl(url: String?): Boolean {
+    if (!isYouTubeHost(url)) return false
+    return parseYouTubePlaybackRoute(url) == null
+  }
+
+  /** Extracts `@handle` or channel path if the URL is a YouTube channel page, else null. */
+  fun extractChannelHandleOrPath(url: String?): String? {
+    if (!isYouTubeHost(url)) return null
+    val path = runCatching { URI(url).rawPath }.getOrNull() ?: return null
+    return CHANNEL_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+  }
+
   /** Returns true when the user is on a Google Sign-In or Account page to display the safety banner. */
   fun isGoogleAccountAuthUrl(url: String?): Boolean {
     val host = extractHostLower(url) ?: return false
@@ -150,8 +213,13 @@ object WebViewAdBlocker {
   }
 
   /**
-   * Combined cosmetic ad-blocker (CSS + MutationObserver), zero-gap watch spacer collapse,
-   * live player-response stream capture, and YouTube SPA navigation bridge.
+   * V4 Combined Script:
+   * 1. Cosmetic Ad Blocker + Zero-Gap Watch Spacer Collapse.
+   * 2. Precise Playback-Only Click & SPA Route Interceptor (lets channels, playlists, search,
+   *    and feeds navigate 100% natively).
+   * 3. Blur-First Visual Shield (`safaa-visual-shield-on`) + 150ms `IntersectionObserver` batching
+   *    to `AndroidBridge.onVisibleImagesBatch(json)` + `window.__safaaApplyVisualResults(map)`.
+   * 4. Throttled 250ms MutationObserver & crash-safe media killer.
    */
   val AD_BLOCK_AND_SPA_BRIDGE_JS: String = """
     (function() {
@@ -159,11 +227,14 @@ object WebViewAdBlocker {
         if (typeof window.__safaaEvaluateRoute === 'function') {
           window.__safaaEvaluateRoute();
         }
+        if (typeof window.__safaaObserveImages === 'function') {
+          window.__safaaObserveImages();
+        }
         return;
       }
       window.__safaaHybridInjected = true;
 
-      // 1. Inject Cosmetic Ad Hiding & Zero-Gap Watch Spacer Collapse CSS
+      // 1. Cosmetic Ad Hiding + Blur-First Visual Shield CSS
       var styleId = 'safaa-adblock-style';
       if (!document.getElementById(styleId)) {
         var style = document.createElement('style');
@@ -184,52 +255,114 @@ object WebViewAdBlocker {
           '.ad-interrupting,',
           '.ad-container,',
           '.video-ads { display: none !important; height: 0 !important; visibility: hidden !important; }',
-          'body.safaa-watch-active #player-container-id,',
-          'body.safaa-watch-active .player-container,',
-          'body.safaa-watch-active .player-size,',
-          'body.safaa-watch-active .sticky-player,',
-          'body.safaa-watch-active #player,',
-          'body.safaa-watch-active ytm-player,',
-          'body.safaa-watch-active #player-control-container,',
-          'body.safaa-watch-active #player-cinematics-container,',
-          'body.safaa-watch-active .player-cinematics-container,',
-          'body.safaa-watch-active .player-controls-background-container,',
-          'body.safaa-watch-active .reel-video-in-sequence-new video,',
-          'body.safaa-watch-active .html5-video-player { display: none !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; visibility: hidden !important; }',
-          'body.safaa-watch-active ytm-mobile-topbar-renderer { position: sticky !important; top: 0 !important; z-index: 40 !important; }',
-          'body.safaa-watch-active ytm-watch,',
-          'body.safaa-watch-active .watch-below-the-player,',
-          'body.safaa-watch-active .page-container,',
-          'body.safaa-watch-active ytm-single-column-watch-next-results-renderer,',
-          'body.safaa-watch-active .single-column-watch-next-results-renderer,',
-          'body.safaa-watch-active .related-chips-slot-wrapper { padding-top: 0 !important; margin-top: 0 !important; top: 0 !important; }'
+          'body.safaa-visual-shield-on img[src*="i.ytimg.com"]:not([data-safaa-visual="safe"]),',
+          'body.safaa-visual-shield-on img[src*="yt3.ggpht.com"]:not([data-safaa-visual="safe"]),',
+          'body.safaa-visual-shield-on img[src*="yt3.googleusercontent.com"]:not([data-safaa-visual="safe"]) {',
+          '  filter: blur(22px) brightness(0.75) !important;',
+          '  transition: filter 0.2s ease !important;',
+          '}',
+          'body.safaa-visual-shield-on img[data-safaa-visual="safe"] {',
+          '  filter: none !important;',
+          '  transition: filter 0.2s ease !important;',
+          '}',
+          'body.safaa-visual-shield-on img[data-safaa-visual="blocked"] {',
+          '  filter: blur(26px) brightness(0.55) !important;',
+          '}',
+          '.safaa-eye-badge {',
+          '  position: absolute !important; top: 6px !important; right: 6px !important;',
+          '  width: 22px !important; height: 22px !important; border-radius: 50% !important;',
+          '  background: rgba(15,15,15,0.82) !important; color: #2EE59D !important;',
+          '  display: flex !important; align-items: center !important; justify-content: center !important;',
+          '  font-size: 12px !important; z-index: 9 !important; pointer-events: none !important;',
+          '}'
         ].join('\n');
         (document.head || document.documentElement).appendChild(style);
       }
 
       var lastNotifiedHref = '';
       var lastVideoId = '';
-      var stoppedVideoId = '';
-      var sentResponseForVideoId = '';
+      var lastChannelKey = '';
       var sentVisitorData = '';
-      var lastSearchActive = false;
-      var webFallbackAllowed = false;
-      var webVocalIsolationEnabled = false;
+      var visualShieldEnabled = !!window.__safaaInitialVisualShield;
+      var visualDecisionMap = Object.create(null);
+      var pendingImageBatch = Object.create(null);
+      var pendingBatchTimer = null;
+      var intersectionObserver = null;
 
-      function extractRouteInfo(href) {
+      if (document.body) {
+        document.body.classList.toggle('safaa-visual-shield-on', visualShieldEnabled);
+      }
+
+      function extractPlaybackRoute(href) {
         try {
           var u = new URL(href, window.location.origin);
+          if (u.hostname === 'youtu.be') {
+            var shortMatch = u.pathname.match(/^\/([A-Za-z0-9_-]{11})(?:[\/?#]|$)/);
+            if (shortMatch && shortMatch[1]) return { videoId: shortMatch[1], isShorts: false };
+            return null;
+          }
+          if (u.hostname !== 'youtube.com' && !u.hostname.endsWith('.youtube.com')) return null;
           if (u.pathname === '/watch') {
             var v = u.searchParams.get('v');
             if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return { videoId: v, isShorts: false };
+            return null;
           }
-          var shortsMatch = u.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/);
+          var shortsMatch = u.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})(?:[\/?#]|$)/);
           if (shortsMatch && shortsMatch[1]) return { videoId: shortsMatch[1], isShorts: true };
-          var liveMatch = u.pathname.match(/^\/live\/([A-Za-z0-9_-]{11})/);
+          var liveMatch = u.pathname.match(/^\/live\/([A-Za-z0-9_-]{11})(?:[\/?#]|$)/);
           if (liveMatch && liveMatch[1]) return { videoId: liveMatch[1], isShorts: false };
         } catch (e) {}
         return null;
       }
+
+      function killAllWebMedia() {
+        try {
+          var els = document.querySelectorAll('video, audio');
+          for (var i = 0; i < els.length; i++) {
+            var el = els[i];
+            try {
+              el.pause();
+              el.muted = true;
+              el.volume = 0;
+              if (el.hasAttribute('src') || el.src) {
+                el.removeAttribute('src');
+                el.src = '';
+                el.load();
+              }
+            } catch (inner) {}
+          }
+        } catch (e) {}
+      }
+
+      window.__safaaStopWebVideo = function() {
+        killAllWebMedia();
+      };
+
+      // 2. Precise Playback-Only Click Interceptor (NEVER blocks channels, playlists, search, or feeds!)
+      document.addEventListener('click', function(ev) {
+        try {
+          var target = ev.target;
+          var anchor = target && target.closest ? target.closest('a[href]') : null;
+          if (!anchor) return;
+          var href = anchor.getAttribute('href') || '';
+          if (!href) return;
+          var route = extractPlaybackRoute(href);
+          if (!route || !route.videoId) {
+            // Allow channel (/@*, /channel/*, /c/*, /user/*), playlist, search, and feed links naturally!
+            return;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+          killAllWebMedia();
+          if (window.AndroidBridge) {
+            if (route.isShorts && typeof window.AndroidBridge.onShortsSelected === 'function') {
+              window.AndroidBridge.onShortsSelected(route.videoId);
+            } else if (typeof window.AndroidBridge.onVideoSelected === 'function') {
+              window.AndroidBridge.onVideoSelected(route.videoId);
+            }
+          }
+        } catch (e) {}
+      }, true);
 
       function reportVisitorDataIfAvailable() {
         try {
@@ -246,366 +379,173 @@ object WebViewAdBlocker {
         } catch (e) {}
       }
 
-      function compactPlayerResponse(respObj) {
+      function detectAndReportChannelPage() {
         try {
-          if (!respObj || !respObj.videoDetails) return null;
-          var vd = respObj.videoDetails;
-          var vid = vd.videoId;
-          if (!vid || !/^[A-Za-z0-9_-]{11}$/.test(vid)) return null;
-          var sd = respObj.streamingData || {};
-          function mapFmt(f) {
-            if (!f || !f.url) return null;
-            return {
-              url: f.url,
-              mimeType: f.mimeType || '',
-              height: f.height || 0,
-              fps: f.fps || 30,
-              bitrate: f.bitrate || 0,
-              averageBitrate: f.averageBitrate || 0,
-              approxDurationMs: f.approxDurationMs || '0'
-            };
-          }
-          var adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats.map(mapFmt).filter(Boolean) : [];
-          var formats = Array.isArray(sd.formats) ? sd.formats.map(mapFmt).filter(Boolean) : [];
-          var hls = typeof sd.hlsManifestUrl === 'string' ? sd.hlsManifestUrl : null;
-          return {
-            videoId: vid,
-            payload: JSON.stringify({
-              playabilityStatus: respObj.playabilityStatus ? { status: respObj.playabilityStatus.status } : { status: 'OK' },
-              videoDetails: {
-                videoId: vid,
-                title: vd.title || '',
-                author: vd.author || '',
-                lengthSeconds: vd.lengthSeconds || '0',
-                thumbnail: vd.thumbnail || null
-              },
-              streamingData: {
-                adaptiveFormats: adaptive,
-                formats: formats,
-                hlsManifestUrl: hls
+          var path = window.location.pathname || '';
+          var m = path.match(/^\/(@[^\/?#]+|channel\/[^\/?#]+|c\/[^\/?#]+|user\/[^\/?#]+)/i);
+          if (!m) {
+            if (lastChannelKey !== '') {
+              lastChannelKey = '';
+              if (window.AndroidBridge && typeof window.AndroidBridge.onChannelPageVisited === 'function') {
+                window.AndroidBridge.onChannelPageVisited('', '');
               }
-            })
-          };
-        } catch (e) {
-          return null;
-        }
-      }
-
-      function forwardPlayerResponseIfValid(respObj) {
-        try {
-          var compact = compactPlayerResponse(respObj);
-          if (!compact) return;
-          if (window.AndroidBridge && typeof window.AndroidBridge.onPlayerResponseExtracted === 'function') {
-            if (sentResponseForVideoId !== compact.videoId || compact.payload.indexOf('googlevideo.com') !== -1) {
-              sentResponseForVideoId = compact.videoId;
-              window.AndroidBridge.onPlayerResponseExtracted(compact.videoId, compact.payload);
-            }
-          }
-        } catch (e) {}
-      }
-
-      function tryReadLiveMoviePlayerResponse() {
-        try {
-          if (window.ytInitialPlayerResponse) {
-            forwardPlayerResponseIfValid(window.ytInitialPlayerResponse);
-          }
-          var mp = document.getElementById('movie_player');
-          if (mp && typeof mp.getPlayerResponse === 'function') {
-            forwardPlayerResponseIfValid(mp.getPlayerResponse());
-          }
-        } catch (e) {}
-      }
-
-      // Hook fetch() to capture authenticated /youtubei/v1/player responses passively
-      if (!window.__safaaFetchHooked && typeof window.fetch === 'function') {
-        window.__safaaFetchHooked = true;
-        var origFetch = window.fetch;
-        window.fetch = function(input, init) {
-          var urlStr = '';
-          try {
-            urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-          } catch (e) {}
-          var promise = origFetch.apply(this, arguments);
-          if (urlStr && urlStr.indexOf('/youtubei/v1/player') !== -1) {
-            promise.then(function(resp) {
-              try {
-                resp.clone().json().then(function(data) {
-                  forwardPlayerResponseIfValid(data);
-                }).catch(function() {});
-              } catch (e) {}
-            }).catch(function() {});
-          }
-          return promise;
-        };
-      }
-
-      // Hook XHR to capture /youtubei/v1/player responses passively
-      if (!window.__safaaXhrHooked && window.XMLHttpRequest) {
-        window.__safaaXhrHooked = true;
-        var origOpen = XMLHttpRequest.prototype.open;
-        var origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = function(method, url) {
-          this.__safaaUrl = typeof url === 'string' ? url : '';
-          return origOpen.apply(this, arguments);
-        };
-        XMLHttpRequest.prototype.send = function() {
-          if (this.__safaaUrl && this.__safaaUrl.indexOf('/youtubei/v1/player') !== -1) {
-            this.addEventListener('load', function() {
-              try {
-                if (this.responseText) {
-                  forwardPlayerResponseIfValid(JSON.parse(this.responseText));
-                }
-              } catch (e) {}
-            });
-          }
-          return origSend.apply(this, arguments);
-        };
-      }
-
-      function restoreWatchPlayerLayout() {
-        try {
-          if (document.body) document.body.classList.remove('safaa-watch-active');
-          var playerNodes = document.querySelectorAll(
-            '#player-container-id, .player-container, .player-size, .sticky-player, #player-cinematics-container, .player-cinematics-container'
-          );
-          for (var i = 0; i < playerNodes.length; i++) {
-            playerNodes[i].style.removeProperty('display');
-            playerNodes[i].style.removeProperty('height');
-            playerNodes[i].style.removeProperty('min-height');
-            playerNodes[i].style.removeProperty('padding');
-            playerNodes[i].style.removeProperty('margin');
-          }
-          var wrappers = document.querySelectorAll(
-            'ytm-watch, .watch-below-the-player, .page-container, ytm-single-column-watch-next-results-renderer, .single-column-watch-next-results-renderer'
-          );
-          for (var w = 0; w < wrappers.length; w++) {
-            wrappers[w].style.removeProperty('padding-top');
-            wrappers[w].style.removeProperty('margin-top');
-            wrappers[w].style.removeProperty('top');
-          }
-        } catch (e) {}
-      }
-
-      function collapseWatchPlayerSpacer() {
-        try {
-          if (webFallbackAllowed || !document.body || !document.body.classList.contains('safaa-watch-active')) return;
-          var playerNodes = document.querySelectorAll(
-            '#player-container-id, .player-container, .player-size, .sticky-player, #player-cinematics-container, .player-cinematics-container'
-          );
-          for (var i = 0; i < playerNodes.length; i++) {
-            playerNodes[i].style.setProperty('display', 'none', 'important');
-            playerNodes[i].style.setProperty('height', '0px', 'important');
-            playerNodes[i].style.setProperty('min-height', '0px', 'important');
-            playerNodes[i].style.setProperty('padding', '0px', 'important');
-            playerNodes[i].style.setProperty('margin', '0px', 'important');
-          }
-          var wrappers = document.querySelectorAll(
-            'ytm-watch, .watch-below-the-player, .page-container, ytm-single-column-watch-next-results-renderer, .single-column-watch-next-results-renderer'
-          );
-          for (var w = 0; w < wrappers.length; w++) {
-            wrappers[w].style.setProperty('padding-top', '0px', 'important');
-            wrappers[w].style.setProperty('margin-top', '0px', 'important');
-            wrappers[w].style.setProperty('top', '0px', 'important');
-          }
-          var watchEl = document.querySelector('ytm-watch, .page-container');
-          if (watchEl && watchEl.children) {
-            for (var c = 0; c < watchEl.children.length; c++) {
-              var child = watchEl.children[c];
-              var tag = (child.tagName || '').toLowerCase();
-              if (tag === 'ytm-mobile-topbar-renderer' || tag === 'header') continue;
-              var cs = window.getComputedStyle(child);
-              var pt = parseFloat(cs.paddingTop || '0');
-              if (pt > 64) {
-                child.style.setProperty('padding-top', '0px', 'important');
-              }
-              var mt = parseFloat(cs.marginTop || '0');
-              if (mt > 64) {
-                child.style.setProperty('margin-top', '0px', 'important');
-              }
-            }
-          }
-        } catch (e) {}
-      }
-
-      function silenceOrKillWebVideos(forceKill) {
-        try {
-          var adShowing = !!document.querySelector('.ad-showing, .ad-interrupting, ytm-ad-slot-renderer video');
-          if (webFallbackAllowed && !forceKill) {
-            // In ad-free WebView fallback mode, only skip/mute ads — allow real content video to play!
-            if (adShowing) {
-              var adVids = document.querySelectorAll('video');
-              for (var a = 0; a < adVids.length; a++) {
-                try {
-                  adVids[a].muted = true;
-                  if (isFinite(adVids[a].duration) && adVids[a].duration > 0) {
-                    adVids[a].currentTime = adVids[a].duration;
-                  }
-                } catch (ae) {}
-              }
-              var skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
-              if (skipBtn) skipBtn.click();
             }
             return;
           }
+          var handle = m[1] || '';
+          var titleEl = document.querySelector(
+            'ytm-channel-name .yt-core-attributed-string, .page-header-view-model-wiz__page-header-title span, h1.dynamic-text-view-model-wiz__h1, .c4-tabbed-header-title'
+          );
+          var channelName = (titleEl && titleEl.innerText ? titleEl.innerText.trim() : '') || handle.replace(/^@/, '');
+          var key = handle + '|' + channelName;
+          if (key !== lastChannelKey) {
+            lastChannelKey = key;
+            if (window.AndroidBridge && typeof window.AndroidBridge.onChannelPageVisited === 'function') {
+              window.AndroidBridge.onChannelPageVisited(channelName, handle);
+            }
+          }
+        } catch (e) {}
+      }
 
-          var shouldStrip = forceKill ||
-            adShowing ||
-            (stoppedVideoId && stoppedVideoId === lastVideoId);
+      // 3. Blur-First Visual Shield Image Batching (150ms debounce via IntersectionObserver)
+      function isScanEligibleImage(img) {
+        if (!img || !img.src) return false;
+        var s = img.src;
+        return s.indexOf('i.ytimg.com') !== -1 ||
+          s.indexOf('yt3.ggpht.com') !== -1 ||
+          s.indexOf('yt3.googleusercontent.com') !== -1;
+      }
 
-          var videos = document.querySelectorAll('video, audio');
-          for (var i = 0; i < videos.length; i++) {
-            var el = videos[i];
-            try {
-              el.muted = true;
-              el.volume = 0;
-              if (shouldStrip) {
-                if (!el.paused) el.pause();
-                if (el.hasAttribute('src')) {
-                  el.removeAttribute('src');
-                  el.load();
-                }
+      function markBlockedOverlay(img, blocked) {
+        try {
+          var parent = img.parentElement;
+          if (!parent) return;
+          var existing = parent.querySelector(':scope > .safaa-eye-badge');
+          if (blocked) {
+            if (!existing) {
+              var cs = window.getComputedStyle(parent);
+              if (cs.position === 'static') {
+                parent.style.position = 'relative';
               }
-            } catch (inner) {}
+              var badge = document.createElement('span');
+              badge.className = 'safaa-eye-badge';
+              badge.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+              parent.appendChild(badge);
+            }
+          } else if (existing) {
+            existing.remove();
           }
-          collapseWatchPlayerSpacer();
         } catch (e) {}
       }
 
-      function attachAndUpdateWebVocalGraph(video) {
+      function applyDecisionToImage(img, decision) {
+        if (!img) return;
+        img.setAttribute('data-safaa-visual', decision);
+        markBlockedOverlay(img, decision === 'blocked');
+      }
+
+      function flushVisibleImagesBatch() {
+        pendingBatchTimer = null;
+        if (!visualShieldEnabled) return;
+        var urls = Object.keys(pendingImageBatch);
+        pendingImageBatch = Object.create(null);
+        if (urls.length === 0) return;
+        if (window.AndroidBridge && typeof window.AndroidBridge.onVisibleImagesBatch === 'function') {
+          try {
+            window.AndroidBridge.onVisibleImagesBatch(JSON.stringify(urls.slice(0, 24)));
+          } catch (e) {}
+        }
+      }
+
+      function queueImageForScan(img) {
+        if (!visualShieldEnabled || !isScanEligibleImage(img)) return;
+        var src = img.src;
+        var cached = visualDecisionMap[src];
+        if (cached) {
+          applyDecisionToImage(img, cached);
+          return;
+        }
+        img.setAttribute('data-safaa-visual', 'pending');
+        pendingImageBatch[src] = true;
+        if (!pendingBatchTimer) {
+          pendingBatchTimer = setTimeout(flushVisibleImagesBatch, 150);
+        }
+      }
+
+      function ensureIntersectionObserver() {
+        if (intersectionObserver || typeof IntersectionObserver !== 'function') return;
+        intersectionObserver = new IntersectionObserver(function(entries) {
+          if (!visualShieldEnabled) return;
+          for (var i = 0; i < entries.length; i++) {
+            if (entries[i].isIntersecting) {
+              queueImageForScan(entries[i].target);
+            }
+          }
+        }, { rootMargin: '180px 0px' });
+      }
+
+      function observeAllImages() {
         try {
-          if (!video) return;
-          var src = video.currentSrc || video.src || '';
-          var canTapAudio = !src || src.indexOf('blob:') === 0 || src.indexOf(window.location.origin) === 0 || !!video.crossOrigin;
-          if (!canTapAudio) return;
-
-          var graph = video.__safaaAudioGraph;
-          if (!graph) {
-            if (!webVocalIsolationEnabled) return;
-            var AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (!AudioCtx) return;
-            var ctx = window.__safaaAudioCtx || new AudioCtx();
-            window.__safaaAudioCtx = ctx;
-
-            var source = ctx.createMediaElementSource(video);
-            var originalGain = ctx.createGain();
-            var vocalGain = ctx.createGain();
-
-            // Mid-Side Center Extractor: sum 0.5*L + 0.5*R to suppress stereo instruments/reverb
-            var splitter = ctx.createChannelSplitter(2);
-            var midGain = ctx.createGain();
-            midGain.gain.value = 0.5;
-            splitter.connect(midGain, 0);
-            splitter.connect(midGain, 1);
-
-            // Cascaded 24dB/oct High-Pass @ 145Hz to strip sub-bass & kick drums
-            var hp1 = ctx.createBiquadFilter();
-            hp1.type = 'highpass';
-            hp1.frequency.value = 145;
-            hp1.Q.value = 0.707;
-
-            var hp2 = ctx.createBiquadFilter();
-            hp2.type = 'highpass';
-            hp2.frequency.value = 145;
-            hp2.Q.value = 0.707;
-
-            // Low-mid accompaniment mud cut @ 320Hz
-            var mudCut = ctx.createBiquadFilter();
-            mudCut.type = 'peaking';
-            mudCut.frequency.value = 320;
-            mudCut.Q.value = 1.2;
-            mudCut.gain.value = -4.0;
-
-            // Human vocal intelligibility formant boost @ 1900Hz
-            var presence = ctx.createBiquadFilter();
-            presence.type = 'peaking';
-            presence.frequency.value = 1900;
-            presence.Q.value = 0.9;
-            presence.gain.value = 5.0;
-
-            // Cascaded 24dB/oct Low-Pass @ 5200Hz to suppress hi-hats, cymbals, synth shimmer
-            var lp1 = ctx.createBiquadFilter();
-            lp1.type = 'lowpass';
-            lp1.frequency.value = 5200;
-            lp1.Q.value = 0.707;
-
-            var lp2 = ctx.createBiquadFilter();
-            lp2.type = 'lowpass';
-            lp2.frequency.value = 5200;
-            lp2.Q.value = 0.707;
-
-            var compressor = ctx.createDynamicsCompressor();
-            compressor.threshold.value = -24;
-            compressor.knee.value = 18;
-            compressor.ratio.value = 4;
-            compressor.attack.value = 0.005;
-            compressor.release.value = 0.15;
-
-            source.connect(originalGain);
-            originalGain.connect(ctx.destination);
-
-            source.connect(splitter);
-            midGain.connect(hp1);
-            hp1.connect(hp2);
-            hp2.connect(mudCut);
-            mudCut.connect(presence);
-            presence.connect(lp1);
-            lp1.connect(lp2);
-            lp2.connect(compressor);
-            compressor.connect(vocalGain);
-            vocalGain.connect(ctx.destination);
-
-            graph = { ctx: ctx, originalGain: originalGain, vocalGain: vocalGain };
-            video.__safaaAudioGraph = graph;
-          }
-
-          var now = graph.ctx.currentTime || 0;
-          if (webVocalIsolationEnabled) {
-            graph.originalGain.gain.setTargetAtTime(0.0, now, 0.03);
-            graph.vocalGain.gain.setTargetAtTime(1.3, now, 0.03);
-          } else {
-            graph.originalGain.gain.setTargetAtTime(1.0, now, 0.03);
-            graph.vocalGain.gain.setTargetAtTime(0.0, now, 0.03);
-          }
-          if (graph.ctx.state === 'suspended') {
-            graph.ctx.resume().catch(function() {});
+          if (!visualShieldEnabled) return;
+          ensureIntersectionObserver();
+          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]');
+          for (var i = 0; i < imgs.length; i++) {
+            var img = imgs[i];
+            var src = img.src;
+            if (visualDecisionMap[src]) {
+              applyDecisionToImage(img, visualDecisionMap[src]);
+              continue;
+            }
+            if (img.getAttribute('data-safaa-observed') === src) continue;
+            img.setAttribute('data-safaa-observed', src);
+            if (intersectionObserver) {
+              intersectionObserver.observe(img);
+            } else {
+              queueImageForScan(img);
+            }
           }
         } catch (e) {}
       }
 
-      function applyWebVocalIsolationToVideos() {
-        try {
-          var videos = document.querySelectorAll('video');
-          for (var i = 0; i < videos.length; i++) {
-            attachAndUpdateWebVocalGraph(videos[i]);
+      window.__safaaObserveImages = observeAllImages;
+
+      window.__safaaSetVisualShield = function(enabled, resetCache) {
+        visualShieldEnabled = !!enabled;
+        if (resetCache) {
+          visualDecisionMap = Object.create(null);
+          var allImgs = document.querySelectorAll('img[data-safaa-visual], img[data-safaa-observed]');
+          for (var i = 0; i < allImgs.length; i++) {
+            allImgs[i].removeAttribute('data-safaa-visual');
+            allImgs[i].removeAttribute('data-safaa-observed');
+            markBlockedOverlay(allImgs[i], false);
           }
-        } catch (e) {}
-      }
-
-      window.__safaaSetWebVocalIsolation = function(enabled) {
-        webVocalIsolationEnabled = !!enabled;
-        applyWebVocalIsolationToVideos();
-      };
-
-      window.__safaaStopWebVideo = function(vid) {
-        if (!vid || vid === lastVideoId) {
-          webFallbackAllowed = false;
-          stoppedVideoId = lastVideoId || vid || '';
-          silenceOrKillWebVideos(true);
+        }
+        if (document.body) {
+          document.body.classList.toggle('safaa-visual-shield-on', visualShieldEnabled);
+        }
+        if (visualShieldEnabled) {
+          observeAllImages();
+        } else {
+          var badges = document.querySelectorAll('.safaa-eye-badge');
+          for (var b = 0; b < badges.length; b++) {
+            badges[b].remove();
+          }
         }
       };
 
-      window.__safaaAllowWebPlayback = function() {
-        webFallbackAllowed = true;
-        stoppedVideoId = '';
-        restoreWatchPlayerLayout();
+      window.__safaaApplyVisualResults = function(resultsObj) {
         try {
-          var videos = document.querySelectorAll('video');
-          for (var i = 0; i < videos.length; i++) {
-            videos[i].muted = false;
-            videos[i].volume = 1;
-            attachAndUpdateWebVocalGraph(videos[i]);
-            var p = videos[i].play();
-            if (p && typeof p.catch === 'function') p.catch(function() {});
+          if (!resultsObj || typeof resultsObj !== 'object') return;
+          var keys = Object.keys(resultsObj);
+          for (var k = 0; k < keys.length; k++) {
+            visualDecisionMap[keys[k]] = resultsObj[keys[k]];
+          }
+          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]');
+          for (var i = 0; i < imgs.length; i++) {
+            var d = visualDecisionMap[imgs[i].src];
+            if (d) {
+              applyDecisionToImage(imgs[i], d);
+            }
           }
         } catch (e) {}
       };
@@ -631,12 +571,6 @@ object WebViewAdBlocker {
               nodes[i].style.display = 'none';
             }
           });
-          var reelHeaders = document.querySelectorAll('reel-player-header-renderer');
-          for (var r = 0; r < reelHeaders.length; r++) {
-            if (reelHeaders[r].querySelector('ytm-ad-badge-renderer, .ad-badge')) {
-              reelHeaders[r].style.display = 'none';
-            }
-          }
           var dialogs = document.querySelectorAll('tp-yt-paper-dialog');
           for (var d = 0; d < dialogs.length; d++) {
             var txt = (dialogs[d].innerText || '').toLowerCase();
@@ -649,75 +583,46 @@ object WebViewAdBlocker {
         } catch (e) {}
       }
 
-      function checkSearchOverlayState() {
-        try {
-          var searchingHeader = document.querySelector('header[data-mode="searching"], .mobile-topbar-header[data-mode="searching"], ytm-searchbox input:focus');
-          var isSearching = !!searchingHeader;
-          if (isSearching && !lastSearchActive) {
-            lastSearchActive = true;
-            if (window.AndroidBridge && typeof window.AndroidBridge.onSearchOverlayOpened === 'function') {
-              window.AndroidBridge.onSearchOverlayOpened();
-            }
-          } else if (!isSearching) {
-            lastSearchActive = false;
-          }
-        } catch (e) {}
-      }
-
       function evaluateRoute() {
         reportVisitorDataIfAvailable();
         var href = window.location.href;
-        var route = extractRouteInfo(href);
+        var route = extractPlaybackRoute(href);
 
         if (route && route.videoId) {
-          var videoId = route.videoId;
-          if (window.__safaaFallbackVideoId && window.__safaaFallbackVideoId === videoId) {
-            webFallbackAllowed = true;
-            restoreWatchPlayerLayout();
-          }
-          if (!webFallbackAllowed && !route.isShorts) {
-            document.body && document.body.classList.add('safaa-watch-active');
-          } else if (route.isShorts) {
-            document.body && document.body.classList.remove('safaa-watch-active');
-          }
-          if (videoId !== lastVideoId || href !== lastNotifiedHref) {
-            lastVideoId = videoId;
+          killAllWebMedia();
+          if (route.videoId !== lastVideoId || href !== lastNotifiedHref) {
+            lastVideoId = route.videoId;
             lastNotifiedHref = href;
-            stoppedVideoId = '';
-            webFallbackAllowed = !!(window.__safaaFallbackVideoId && window.__safaaFallbackVideoId === videoId);
-            if (!webFallbackAllowed && !route.isShorts) {
-              document.body && document.body.classList.add('safaa-watch-active');
-            } else {
-              restoreWatchPlayerLayout();
-            }
-            tryReadLiveMoviePlayerResponse();
-            if (!webFallbackAllowed && window.AndroidBridge) {
+            if (window.AndroidBridge) {
               if (route.isShorts && typeof window.AndroidBridge.onShortsSelected === 'function') {
-                window.AndroidBridge.onShortsSelected(videoId);
+                window.AndroidBridge.onShortsSelected(route.videoId);
               } else if (typeof window.AndroidBridge.onVideoSelected === 'function') {
-                window.AndroidBridge.onVideoSelected(videoId);
+                window.AndroidBridge.onVideoSelected(route.videoId);
               }
             }
+            // Step back inside YouTube SPA so closing the native Player returns to exact channel/search page & scroll
+            if (history.length > 1) {
+              setTimeout(function() {
+                try { history.back(); } catch (e) {}
+              }, 80);
+            }
           }
-          silenceOrKillWebVideos(false);
         } else {
-          webFallbackAllowed = false;
-          window.__safaaFallbackVideoId = '';
-          restoreWatchPlayerLayout();
           if (href !== lastNotifiedHref) {
             lastVideoId = '';
-            stoppedVideoId = '';
             lastNotifiedHref = href;
             if (window.AndroidBridge && typeof window.AndroidBridge.onNonWatchPage === 'function') {
               window.AndroidBridge.onNonWatchPage(href);
             }
           }
+          detectAndReportChannelPage();
+          observeAllImages();
         }
       }
 
       window.__safaaEvaluateRoute = evaluateRoute;
 
-      // 2. Hook SPA History Navigation APIs
+      // 4. Hook SPA History Navigation APIs (allows channels, playlists, search, feeds cleanly!)
       var origPushState = history.pushState;
       history.pushState = function() {
         var ret = origPushState.apply(this, arguments);
@@ -736,57 +641,38 @@ object WebViewAdBlocker {
       window.addEventListener('yt-navigate-finish', function() { setTimeout(evaluateRoute, 30); });
       window.addEventListener('yt-page-data-updated', function() { setTimeout(evaluateRoute, 30); });
 
-      // Enforce mute while native ExoPlayer owns playback, or maintain Web Audio vocal isolation in fallback mode
       document.addEventListener('play', function() {
-        if (!webFallbackAllowed && lastVideoId) {
-          silenceOrKillWebVideos(false);
-        } else if (webFallbackAllowed && webVocalIsolationEnabled) {
-          applyWebVocalIsolationToVideos();
-        }
-      }, true);
-      document.addEventListener('volumechange', function(e) {
-        if (!webFallbackAllowed && lastVideoId && e.target) {
-          try { e.target.muted = true; e.target.volume = 0; } catch (err) {}
-        }
+        killAllWebMedia();
       }, true);
 
-      // 3. Throttled MutationObserver (250ms debounce) to prevent renderer memory/CPU spikes on YouTube SPA
+      // 5. Throttled MutationObserver (250ms debounce) for ads, channel header & Blur-First images
       var mutationTimer = null;
       var observer = new MutationObserver(function() {
         if (mutationTimer) return;
         mutationTimer = setTimeout(function() {
           mutationTimer = null;
           hidePromotionalDialogs();
-          checkSearchOverlayState();
-          if (lastVideoId) {
-            silenceOrKillWebVideos(false);
-          }
+          detectAndReportChannelPage();
+          observeAllImages();
         }, 250);
       });
       if (document.documentElement) {
         observer.observe(document.documentElement, { childList: true, subtree: true });
       }
 
-      // 4. Lightweight fallback watcher (1000ms)
+      // 6. Lightweight fallback watcher (1000ms)
       setInterval(function() {
         reportVisitorDataIfAvailable();
         if (window.location.href !== lastNotifiedHref) {
           evaluateRoute();
         }
-        checkSearchOverlayState();
-        if (lastVideoId) {
-          if (sentResponseForVideoId !== lastVideoId) {
-            tryReadLiveMoviePlayerResponse();
-          }
-          if (webFallbackAllowed && webVocalIsolationEnabled) {
-            applyWebVocalIsolationToVideos();
-          }
-          silenceOrKillWebVideos(false);
-        }
+        detectAndReportChannelPage();
+        observeAllImages();
       }, 1000);
 
       hidePromotionalDialogs();
       evaluateRoute();
+      observeAllImages();
     })();
   """.trimIndent()
 }

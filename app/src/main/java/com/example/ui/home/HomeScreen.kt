@@ -67,10 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.data.VideoSearchResult
+import com.example.data.VisualStrictness
+import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -81,10 +83,13 @@ import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vision.SafaaVisualShieldEngine
 
 @Composable
 fun HomeScreen(
   viewModel: HomeViewModel,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  settings: AppSettings,
   onOpenVideo: (videoUrl: String) -> Unit,
   onOpenShorts: (videoId: String) -> Unit,
   onShowToast: (String) -> Unit = {},
@@ -357,6 +362,10 @@ fun HomeScreen(
             items(s.results, key = { it.videoId }) { item ->
               YouTubeFeedVideoCard(
                 video = item,
+                visualShieldEngine = visualShieldEngine,
+                visualShieldEnabled = settings.visualShieldEnabled,
+                visualStrictness = settings.visualStrictness,
+                channelWhitelisted = settings.isChannelWhitelisted(item.uploaderName),
                 onClick = { dispatchResultClick(item) },
               )
             }
@@ -465,6 +474,10 @@ fun HomeScreen(
             items(feed.videos, key = { it.videoId }) { video ->
               YouTubeFeedVideoCard(
                 video = video,
+                visualShieldEngine = visualShieldEngine,
+                visualShieldEnabled = settings.visualShieldEnabled,
+                visualStrictness = settings.visualStrictness,
+                channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
                 onClick = { dispatchResultClick(video) },
               )
             }
@@ -478,6 +491,10 @@ fun HomeScreen(
 @Composable
 fun YouTubeFeedVideoCard(
   video: VideoSearchResult,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  visualShieldEnabled: Boolean,
+  visualStrictness: VisualStrictness,
+  channelWhitelisted: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -489,16 +506,20 @@ fun YouTubeFeedVideoCard(
       .padding(bottom = 18.dp)
       .testTag("video_card_${video.videoId}"),
   ) {
-    // 16:9 Thumbnail with Duration / Shorts Badge
+    // 16:9 Blur-First Thumbnail with Duration / Shorts Badge
     Box(
       modifier = Modifier
         .fillMaxWidth()
         .aspectRatio(16f / 9f)
         .background(ObsidianSurface),
     ) {
-      AsyncImage(
-        model = video.thumbnailUrl,
+      VisualShieldThumbnail(
+        imageUrl = video.thumbnailUrl,
         contentDescription = video.title,
+        engine = visualShieldEngine,
+        enabled = visualShieldEnabled,
+        strictness = visualStrictness,
+        channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
       )

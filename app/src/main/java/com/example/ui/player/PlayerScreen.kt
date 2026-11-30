@@ -3,6 +3,7 @@ package com.example.ui.player
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -46,6 +48,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,14 +97,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.CloudVocalState
 import com.example.data.NewPipeRepository
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
+import com.example.data.VisualStrictness
 import com.example.player.AudioMode
+import com.example.ui.components.ManualVisualOverride
 import com.example.ui.components.SponsorSeekBar
+import com.example.ui.components.VideoVisualShieldEffect
+import com.example.ui.components.VideoVisualShieldVeil
+import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.home.formatDurationSeconds
 import com.example.ui.home.formatViewsCount
 import com.example.ui.theme.AcousticEmerald
@@ -112,6 +121,7 @@ import com.example.ui.theme.SponsorAmber
 import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -128,11 +138,34 @@ fun PlayerScreen(
   val snapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
   val relatedVideos by viewModel.relatedVideos.collectAsStateWithLifecycle()
+  val settings by viewModel.settings.collectAsStateWithLifecycle()
 
   var isFullscreen by rememberSaveable { mutableStateOf(false) }
   var showControls by remember { mutableStateOf(true) }
   var showQualitySheet by remember { mutableStateOf(false) }
   var doubleTapSeekBadge by remember { mutableStateOf<String?>(null) }
+
+  // Real-time Safaa Visual Shield state (TextureView ref + manual Eye override)
+  val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
+  val currentVideoId = activeBundle?.videoId
+  var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+  var manualVisualOverride by remember(currentVideoId) { mutableStateOf(ManualVisualOverride.AUTO) }
+  var isVisualShieldActive by remember(currentVideoId) { mutableStateOf(false) }
+
+  val isChannelWhitelisted = settings.isChannelWhitelisted(activeBundle?.uploaderName)
+  val isAiMode = snapshot.audioMode == AudioMode.AI_VOCALS
+
+  // Attach real-time 300ms TextureView visual shield scanner + 1.5s cooldown + API 31+ RenderEffect blur
+  VideoVisualShieldEffect(
+    playerViewRef = playerViewRef,
+    isPlaying = snapshot.isPlaying,
+    enabled = settings.visualShieldEnabled,
+    strictness = settings.visualStrictness,
+    isChannelWhitelisted = isChannelWhitelisted,
+    manualOverride = manualVisualOverride,
+    engine = viewModel.visualShieldEngine,
+    onShieldActiveChanged = { isVisualShieldActive = it },
+  )
 
   LaunchedEffect(showControls, snapshot.isPlaying) {
     if (showControls && snapshot.isPlaying) {
@@ -176,9 +209,6 @@ fun PlayerScreen(
     isFullscreen = false
   }
 
-  val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
-  val isAiMode = snapshot.audioMode == AudioMode.AI_VOCALS
-
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -218,21 +248,34 @@ fun PlayerScreen(
               keepScreenOn = true
               resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
               player = viewModel.playbackController.player
-            }
+            }.also { playerViewRef = it }
           },
           update = { pv ->
+            if (playerViewRef !== pv) playerViewRef = pv
             if (pv.player !== viewModel.playbackController.player) {
               pv.player = viewModel.playbackController.player
             }
           },
           onRelease = { pv ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              runCatching { pv.setRenderEffect(null) }
+            }
             pv.player = null
+            if (playerViewRef === pv) playerViewRef = null
           },
           modifier = Modifier
             .fillMaxSize()
             .testTag("watch_texture_player_view"),
         )
       }
+
+      // Real-Time Visual Shield Veil (audio keeps playing seamlessly underneath!)
+      VideoVisualShieldVeil(
+        visible = isVisualShieldActive && loadState is StreamLoadState.Ready,
+        isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
+        onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
+        modifier = Modifier.fillMaxSize(),
+      )
 
       // Extraction Loading / Error overlays
       when (val s = loadState) {
@@ -292,12 +335,13 @@ fun PlayerScreen(
         is StreamLoadState.Ready -> Unit
       }
 
-      // Cloud AI Indeterminate Waiting Overlay inside Player (with instant Original Audio escape)
+      // Cloud AI Waiting / Fallback Upload Prompt Overlay inside Player
       val currentCloudState = cloudVocalState
       val isCloudWaiting = isAiMode && (
         currentCloudState is CloudVocalState.CheckingCache ||
           currentCloudState is CloudVocalState.ServerProcessing ||
           currentCloudState is CloudVocalState.QueuedLongVideo ||
+          currentCloudState is CloudVocalState.FallbackUploadRequired ||
           currentCloudState is CloudVocalState.FallbackUploading
         )
       if (isCloudWaiting && loadState is StreamLoadState.Ready) {
@@ -305,13 +349,14 @@ fun PlayerScreen(
           is CloudVocalState.CheckingCache -> currentCloudState.message
           is CloudVocalState.ServerProcessing -> currentCloudState.message
           is CloudVocalState.QueuedLongVideo -> currentCloudState.message
+          is CloudVocalState.FallbackUploadRequired -> currentCloudState.message
           is CloudVocalState.FallbackUploading -> "${currentCloudState.message} (${currentCloudState.progressPercent}%)"
           else -> ""
         }
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(Color.Black.copy(alpha = 0.78f))
             .padding(horizontal = 20.dp),
           contentAlignment = Alignment.Center,
         ) {
@@ -327,41 +372,73 @@ fun PlayerScreen(
               textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(10.dp))
-            if (currentCloudState is CloudVocalState.FallbackUploading) {
-              LinearProgressIndicator(
-                progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                  .fillMaxWidth(0.75f)
-                  .height(4.dp)
-                  .clip(RoundedCornerShape(999.dp)),
-                color = SponsorAmber,
-                trackColor = ObsidianSurfaceElevated,
-              )
+            if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Button(
+                  onClick = { viewModel.confirmLargeFallbackUpload() },
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = AcousticEmerald,
+                    contentColor = AcousticEmeraldDark,
+                  ),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("watch_confirm_fallback_upload_button"),
+                ) {
+                  Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = "رفع الصوت (~${currentCloudState.estimatedSizeMb} MB)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                OutlinedButton(
+                  onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                  Text("الصوت الأصلي", color = Color.White, fontSize = 12.sp)
+                }
+              }
             } else {
-              LinearProgressIndicator(
-                modifier = Modifier
-                  .fillMaxWidth(0.75f)
-                  .height(4.dp)
-                  .clip(RoundedCornerShape(999.dp)),
-                color = AcousticEmerald,
-                trackColor = ObsidianSurfaceElevated,
-              )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-              onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-              modifier = Modifier.testTag("watch_play_original_now_button"),
-            ) {
-              Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(
-                text = stringResource(R.string.play_original_now),
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-              )
+              if (currentCloudState is CloudVocalState.FallbackUploading) {
+                LinearProgressIndicator(
+                  progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
+                  modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                  color = SponsorAmber,
+                  trackColor = ObsidianSurfaceElevated,
+                )
+              } else {
+                LinearProgressIndicator(
+                  modifier = Modifier
+                    .fillMaxWidth(0.75f)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                  color = AcousticEmerald,
+                  trackColor = ObsidianSurfaceElevated,
+                )
+              }
+              Spacer(modifier = Modifier.height(10.dp))
+              OutlinedButton(
+                onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("watch_play_original_now_button"),
+              ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = stringResource(R.string.play_original_now),
+                  color = Color.White,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
             }
           }
         }
@@ -418,7 +495,7 @@ fun PlayerScreen(
               )
             ),
         ) {
-          // Top bar inside player: Minimize / Back + Quality
+          // Top bar inside player: Minimize / Back + Quick-Touch Visual Shield Eye + Quality
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -442,25 +519,49 @@ fun PlayerScreen(
               )
             }
 
-            if (activeBundle != null) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              // Quick-Touch Manual Blur/Reveal Eye Button
               Surface(
-                onClick = { showQualitySheet = true },
-                shape = RoundedCornerShape(999.dp),
-                color = Color.Black.copy(alpha = 0.55f),
-                modifier = Modifier.testTag("watch_overlay_quality_pill"),
+                onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+                shape = CircleShape,
+                color = if (isVisualShieldActive) AcousticEmerald.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                  .size(40.dp)
+                  .testTag("watch_visual_eye_button"),
               ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Icon(Icons.Filled.HighQuality, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Text(
-                    text = snapshot.selectedVideoQuality?.label ?: "HD",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
+                    tint = if (isVisualShieldActive) AcousticEmeraldDark else Color.White,
+                    modifier = Modifier.size(18.dp),
                   )
+                }
+              }
+
+              if (activeBundle != null) {
+                Surface(
+                  onClick = { showQualitySheet = true },
+                  shape = RoundedCornerShape(999.dp),
+                  color = Color.Black.copy(alpha = 0.55f),
+                  modifier = Modifier.testTag("watch_overlay_quality_pill"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(Icons.Filled.HighQuality, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = snapshot.selectedVideoQuality?.label ?: "HD",
+                      color = Color.White,
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
                 }
               }
             }
@@ -591,7 +692,7 @@ fun PlayerScreen(
           .testTag("watch_details_and_related_list"),
         contentPadding = PaddingValues(bottom = 24.dp),
       ) {
-        // Video Title & Channel Row
+        // Video Title & Channel Row + Whitelist Channel Button
         item(key = "watch_header") {
           Column(
             modifier = Modifier
@@ -636,6 +737,45 @@ fun PlayerScreen(
                   style = MaterialTheme.typography.bodySmall,
                   color = if (isAiMode) AcousticEmerald else TextSecondary,
                 )
+              }
+
+              // Direct Whitelist Channel button ("إضافة قناة موثوقة" / "قناة موثوقة ✓")
+              val channelName = activeBundle?.uploaderName.orEmpty()
+              if (channelName.isNotBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                  onClick = { viewModel.toggleWhitelistChannel(channelName) },
+                  shape = RoundedCornerShape(999.dp),
+                  color = if (isChannelWhitelisted) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
+                  border = BorderStroke(
+                    1.dp,
+                    if (isChannelWhitelisted) AcousticEmerald else ObsidianBorder,
+                  ),
+                  modifier = Modifier.testTag("watch_whitelist_channel_button"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.VerifiedUser,
+                      contentDescription = null,
+                      tint = if (isChannelWhitelisted) AcousticEmerald else TextSecondary,
+                      modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = if (isChannelWhitelisted) {
+                        stringResource(R.string.channel_whitelisted_badge)
+                      } else {
+                        stringResource(R.string.add_trusted_channel_action)
+                      },
+                      color = if (isChannelWhitelisted) AcousticEmerald else TextPrimary,
+                      fontSize = 11.sp,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                }
               }
             }
 
@@ -723,11 +863,40 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Secondary YouTube Action Pills: Quality + Share + Retry Cloud AI if needed
+            // Secondary YouTube Action Pills: Manual Blur Eye + Quality + Share
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+              Surface(
+                onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+                shape = RoundedCornerShape(999.dp),
+                color = if (isVisualShieldActive) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
+                border = if (isVisualShieldActive) BorderStroke(1.dp, AcousticEmerald) else null,
+                modifier = Modifier
+                  .height(42.dp)
+                  .testTag("watch_action_visual_toggle"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = null,
+                    tint = if (isVisualShieldActive) AcousticEmerald else TextPrimary,
+                    modifier = Modifier.size(17.dp),
+                  )
+                  Spacer(modifier = Modifier.width(5.dp))
+                  Text(
+                    text = if (isVisualShieldActive) "مموه" else "تمويه",
+                    color = if (isVisualShieldActive) AcousticEmerald else TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                  )
+                }
+              }
+
               Surface(
                 onClick = { showQualitySheet = true },
                 shape = RoundedCornerShape(999.dp),
@@ -737,11 +906,11 @@ fun PlayerScreen(
                   .testTag("watch_quality_button"),
               ) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 14.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Icon(Icons.Filled.HighQuality, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
+                  Spacer(modifier = Modifier.width(5.dp))
                   Text(
                     text = snapshot.selectedVideoQuality?.label ?: "الجودة",
                     color = TextPrimary,
@@ -770,11 +939,11 @@ fun PlayerScreen(
                   .testTag("watch_share_button"),
               ) {
                 Row(
-                  modifier = Modifier.padding(horizontal = 14.dp),
+                  modifier = Modifier.padding(horizontal = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Icon(Icons.Filled.Share, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(17.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
+                  Spacer(modifier = Modifier.width(5.dp))
                   Text(
                     text = stringResource(R.string.share_video_action),
                     color = TextPrimary,
@@ -785,7 +954,7 @@ fun PlayerScreen(
               }
             }
 
-            // Cloud Vocal Error Banner (with one-tap Retry or Switch to Original)
+            // Cloud Vocal Error Banner (with instant Retry & Original Audio buttons)
             if (isAiMode && cloudVocalState is CloudVocalState.Error) {
               val errState = cloudVocalState as CloudVocalState.Error
               Spacer(modifier = Modifier.height(10.dp))
@@ -827,7 +996,7 @@ fun PlayerScreen(
               val readyState = cloudVocalState as CloudVocalState.Ready
               Spacer(modifier = Modifier.height(8.dp))
               Text(
-                text = if (readyState.fromCache) "✨ تم التشغيل الفوري من الكاش السحابي (BS-RoFormer)" else "✨ تم العزل السحابي بنجاح (BS-RoFormer)",
+                text = if (readyState.fromCache) "✨ تم التشغيل الفوري من الكاش السحابي (صفاء V4)" else "✨ تم العزل السحابي بنجاح (صفاء V4)",
                 color = AcousticEmerald,
                 style = MaterialTheme.typography.labelSmall,
               )
@@ -846,7 +1015,7 @@ fun PlayerScreen(
           HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.7f))
         }
 
-        // Native Related Videos Section ("الفيديوهات المقترحة")
+        // Native Related Videos Section ("الفيديوهات المقترحة") with Blur-First Visual Shield
         if (relatedVideos.isNotEmpty()) {
           item(key = "related_header") {
             Text(
@@ -861,6 +1030,10 @@ fun PlayerScreen(
           items(relatedVideos, key = { it.videoId }) { related ->
             RelatedVideoRow(
               video = related,
+              visualShieldEngine = viewModel.visualShieldEngine,
+              visualShieldEnabled = settings.visualShieldEnabled,
+              visualStrictness = settings.visualStrictness,
+              channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
               onClick = {
                 if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
                   onOpenShorts(related.videoId)
@@ -891,6 +1064,10 @@ fun PlayerScreen(
 @Composable
 private fun RelatedVideoRow(
   video: VideoSearchResult,
+  visualShieldEngine: SafaaVisualShieldEngine,
+  visualShieldEnabled: Boolean,
+  visualStrictness: VisualStrictness,
+  channelWhitelisted: Boolean,
   onClick: () -> Unit,
 ) {
   Row(
@@ -908,9 +1085,13 @@ private fun RelatedVideoRow(
         .clip(RoundedCornerShape(10.dp))
         .background(ObsidianSurface),
     ) {
-      AsyncImage(
-        model = video.thumbnailUrl,
+      VisualShieldThumbnail(
+        imageUrl = video.thumbnailUrl,
         contentDescription = video.title,
+        engine = visualShieldEngine,
+        enabled = visualShieldEnabled,
+        strictness = visualStrictness,
+        channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
       )

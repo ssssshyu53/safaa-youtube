@@ -14,6 +14,7 @@ import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
+import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,13 +33,12 @@ sealed interface ShortsItemLoadState {
 }
 
 /**
- * Dedicated ViewModel for the Full-Screen 9:16 VerticalPager Shorts experience:
- * - Supports opening directly on a specific [initialVideoId] (from link/WebView/Home) followed by
- *   an infinitely paginated native YouTube Shorts feed.
- * - Cancels previous Short's extraction & Cloud AI coroutine job immediately upon vertical swipe.
- * - Debounces 1.2s after settling on `currentIndex` to trigger:
- *   1. `POST /prefetch` for `currentIndex + 1` and `currentIndex + 2` (deduplicated).
- *   2. Background `NewPipeRepository.prefetchStreamBundle(nextId)` for `< 1s` swipe-up start.
+ * V4 Dedicated ViewModel for the Full-Screen 9:16 VerticalPager Shorts experience:
+ * - Zero audio/video overlap & anti-freeze: explicitly calls `playbackController.resetForNewMedia()`
+ *   (`stop()` + `clearMediaItems()`) and cancels prior extraction/polling Jobs on every swipe.
+ * - Debounces **1.0s** after settling on `currentIndex` to trigger a silent `POST /prefetch`
+ *   for `[nextId1, nextId2]` plus background H.264 stream pre-extraction for `< 1s` swipe-up start.
+ * - Honors Whitelisted Channels (skips cloud AI when `whitelistAutoOriginalAudio` is enabled).
  */
 class ShortsViewModel(
   private val initialVideoId: String?,
@@ -46,6 +46,7 @@ class ShortsViewModel(
   private val cloudVocalRepository: CloudVocalRepository,
   private val settingsRepository: SettingsRepository,
   val playbackController: PlaybackController,
+  val visualShieldEngine: SafaaVisualShieldEngine,
 ) : ViewModel() {
 
   private val _feed = MutableStateFlow<List<VideoSearchResult>>(emptyList())
@@ -78,6 +79,12 @@ class ShortsViewModel(
   init {
     bootstrapFeed()
     startProgressTicker()
+    viewModelScope.launch {
+      val s = settingsRepository.settingsFlow.first()
+      if (s.visualShieldEnabled) {
+        visualShieldEngine.warmUpModelIfNeeded()
+      }
+    }
   }
 
   private fun startProgressTicker() {
@@ -129,7 +136,6 @@ class ShortsViewModel(
         } else if (merged.isEmpty()) {
           _feedError.value = "لم يتم العثور على مقاطع ريلز حالياً. يرجى إعادة المحاولة."
         } else if (cleanSeedId != null) {
-          // Seed was already active at index 0; now that index 1 & 2 arrived, schedule prefetch
           scheduleDebouncedPrefetch(0)
         }
       }.onFailure { err ->
@@ -142,11 +148,6 @@ class ShortsViewModel(
     }
   }
 
-  /**
-   * Called whenever the `VerticalPager` settles on [index].
-   * Immediately cancels any prior Short's extraction/Cloud AI work, starts playback for the new
-   * Short, triggers pagination if near the end, and schedules the 1.2s debounced prefetch.
-   */
   fun onPageSettled(index: Int, forceReload: Boolean = false) {
     val list = _feed.value
     if (index !in list.indices) return
@@ -160,22 +161,16 @@ class ShortsViewModel(
       return
     }
 
-    // Cancel prior Short's extraction & Cloud AI immediately
+    // Cancel prior Short's extraction/polling & immediately stop+clear ExoPlayer to prevent overlap/freeze
     activeLoadJob?.cancel()
     prefetchDebounceJob?.cancel()
-    playbackController.cancelPendingCloudJob()
-    playbackController.pause()
+    playbackController.resetForNewMedia()
 
     currentLoadedVideoId = item.videoId
     _activeItemState.value = ShortsItemLoadState.Loading
 
     activeLoadJob = viewModelScope.launch {
       val currentSettings = settingsRepository.settingsFlow.first()
-      val defaultAudioMode = if (currentSettings.aiVocalsByDefault) {
-        AudioMode.AI_VOCALS
-      } else {
-        AudioMode.ORIGINAL
-      }
 
       runCatching {
         newPipeRepository.extractStreamBundleResilient(
@@ -183,9 +178,15 @@ class ShortsViewModel(
           forceFresh = forceReload,
         )
       }.onSuccess { bundle ->
-        // Enrich seeded item title/uploader/thumbnail once extracted
         updateFeedItemMetadata(bundle)
         _activeItemState.value = ShortsItemLoadState.Ready(bundle)
+
+        val isWhitelisted = currentSettings.isChannelWhitelisted(bundle.uploaderName)
+        val defaultAudioMode = when {
+          isWhitelisted && currentSettings.whitelistAutoOriginalAudio -> AudioMode.ORIGINAL
+          currentSettings.aiVocalsByDefault -> AudioMode.AI_VOCALS
+          else -> AudioMode.ORIGINAL
+        }
         val chosenQuality = NewPipeRepository.selectVideoForPreferredHeight(
           options = bundle.videoOptions,
           preferredHeight = currentSettings.defaultVideoQualityHeight,
@@ -207,7 +208,6 @@ class ShortsViewModel(
       }
     }
 
-    // Paginate ahead when within 3 items of the end
     if (index >= list.size - 3) {
       loadMoreShorts()
     }
@@ -225,7 +225,7 @@ class ShortsViewModel(
 
       val currentSettings = settingsRepository.settingsFlow.first()
 
-      // 1. Server-side CPU Basic Prefetch for next 2 Shorts (fire-and-forget, deduplicated)
+      // 1. Silent server-side Prefetch for next 2 Shorts (1.0s debounce, deduplicated, zero UI errors)
       if (currentSettings.prefetchShortsEnabled) {
         launch {
           cloudVocalRepository.prefetchVideos(
@@ -283,6 +283,16 @@ class ShortsViewModel(
     }
   }
 
+  fun toggleWhitelistChannel(channelName: String) {
+    if (channelName.isBlank()) return
+    viewModelScope.launch {
+      val nowWhitelisted = settingsRepository.toggleWhitelistedChannel(channelName)
+      if (nowWhitelisted && settings.value.whitelistAutoOriginalAudio) {
+        playbackController.setAudioMode(AudioMode.ORIGINAL)
+      }
+    }
+  }
+
   fun retryCurrentShort() {
     onPageSettled(_activeIndex.value, forceReload = true)
   }
@@ -293,6 +303,10 @@ class ShortsViewModel(
 
   fun retryCloudVocalSeparation() {
     playbackController.retryCloudVocalSeparation()
+  }
+
+  fun confirmLargeFallbackUpload() {
+    playbackController.confirmLargeFallbackUpload()
   }
 
   fun selectVideoQuality(option: VideoQualityOption) {
@@ -306,9 +320,8 @@ class ShortsViewModel(
   fun onLeaveShorts() {
     activeLoadJob?.cancel()
     prefetchDebounceJob?.cancel()
-    playbackController.cancelPendingCloudJob()
+    playbackController.resetForNewMedia()
     playbackController.setLooping(false)
-    playbackController.pause()
   }
 
   override fun onCleared() {
@@ -320,7 +333,7 @@ class ShortsViewModel(
   }
 
   companion object {
-    const val SHORTS_PREFETCH_DEBOUNCE_MS = 1_200L
+    const val SHORTS_PREFETCH_DEBOUNCE_MS = 1_000L
   }
 
   class Factory(
@@ -329,6 +342,7 @@ class ShortsViewModel(
     private val cloudVocalRepository: CloudVocalRepository,
     private val settingsRepository: SettingsRepository,
     private val playbackController: PlaybackController,
+    private val visualShieldEngine: SafaaVisualShieldEngine,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -338,6 +352,7 @@ class ShortsViewModel(
         cloudVocalRepository = cloudVocalRepository,
         settingsRepository = settingsRepository,
         playbackController = playbackController,
+        visualShieldEngine = visualShieldEngine,
       ) as T
     }
   }

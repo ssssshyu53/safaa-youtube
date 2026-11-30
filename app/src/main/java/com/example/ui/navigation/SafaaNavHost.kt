@@ -69,6 +69,7 @@ fun SafaaNavHost(
           settingsRepository = container.settingsRepository,
           cloudVocalRepository = container.cloudVocalRepository,
           playbackController = container.playbackController,
+          visualShieldEngine = container.visualShieldEngine,
         )
       )
       HybridMainScreen(
@@ -98,6 +99,7 @@ fun SafaaNavHost(
           sponsorBlockManager = container.sponsorBlockManager,
           settingsRepository = container.settingsRepository,
           playbackController = container.playbackController,
+          visualShieldEngine = container.visualShieldEngine,
         )
       )
       PlayerScreen(
@@ -121,6 +123,7 @@ fun SafaaNavHost(
           cloudVocalRepository = container.cloudVocalRepository,
           settingsRepository = container.settingsRepository,
           playbackController = container.playbackController,
+          visualShieldEngine = container.visualShieldEngine,
         )
       )
       ShortsScreen(

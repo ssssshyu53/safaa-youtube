@@ -14,6 +14,7 @@ import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
+import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,7 @@ class PlayerViewModel(
   private val sponsorBlockManager: SponsorBlockManager,
   private val settingsRepository: SettingsRepository,
   val playbackController: PlaybackController,
+  val visualShieldEngine: SafaaVisualShieldEngine,
 ) : ViewModel() {
 
   private var currentVideoUrl: String = initialVideoUrl
@@ -58,6 +60,12 @@ class PlayerViewModel(
   init {
     loadVideoIfNeeded(currentVideoUrl)
     startProgressTicker()
+    viewModelScope.launch {
+      val s = settingsRepository.settingsFlow.first()
+      if (s.visualShieldEnabled) {
+        visualShieldEngine.warmUpModelIfNeeded()
+      }
+    }
   }
 
   private fun startProgressTicker() {
@@ -93,16 +101,11 @@ class PlayerViewModel(
 
   private fun loadVideo(url: String, forceReload: Boolean) {
     loadJob?.cancel()
-    playbackController.cancelPendingCloudJob()
+    playbackController.resetForNewMedia()
 
     loadJob = viewModelScope.launch {
       _loadState.value = StreamLoadState.Loading
       val currentSettings = settingsRepository.settingsFlow.first()
-      val defaultAudioMode = if (currentSettings.aiVocalsByDefault) {
-        AudioMode.AI_VOCALS
-      } else {
-        AudioMode.ORIGINAL
-      }
 
       runCatching {
         newPipeRepository.extractStreamBundleResilient(
@@ -111,6 +114,12 @@ class PlayerViewModel(
         )
       }.onSuccess { bundle ->
         _loadState.value = StreamLoadState.Ready(bundle)
+        val isWhitelisted = currentSettings.isChannelWhitelisted(bundle.uploaderName)
+        val defaultAudioMode = when {
+          isWhitelisted && currentSettings.whitelistAutoOriginalAudio -> AudioMode.ORIGINAL
+          currentSettings.aiVocalsByDefault -> AudioMode.AI_VOCALS
+          else -> AudioMode.ORIGINAL
+        }
         val preferredQuality = NewPipeRepository.selectVideoForPreferredHeight(
           options = bundle.videoOptions,
           preferredHeight = currentSettings.defaultVideoQualityHeight,
@@ -145,7 +154,6 @@ class PlayerViewModel(
       _relatedVideos.value = bundle.relatedVideos.filter { it.videoId != bundle.videoId }
       return
     }
-    // Fallback related discovery via NewPipe search if InnerTube fallback returned empty relatedItems
     viewModelScope.launch {
       val query = bundle.uploaderName.ifBlank { bundle.title.take(36) }
       if (query.isBlank()) return@launch
@@ -159,12 +167,26 @@ class PlayerViewModel(
     }
   }
 
+  fun toggleWhitelistChannel(channelName: String) {
+    if (channelName.isBlank()) return
+    viewModelScope.launch {
+      val nowWhitelisted = settingsRepository.toggleWhitelistedChannel(channelName)
+      if (nowWhitelisted && settings.value.whitelistAutoOriginalAudio) {
+        playbackController.setAudioMode(AudioMode.ORIGINAL)
+      }
+    }
+  }
+
   fun setAudioMode(mode: AudioMode) {
     playbackController.setAudioMode(mode)
   }
 
   fun retryCloudVocalSeparation() {
     playbackController.retryCloudVocalSeparation()
+  }
+
+  fun confirmLargeFallbackUpload() {
+    playbackController.confirmLargeFallbackUpload()
   }
 
   fun selectVideoQuality(option: VideoQualityOption) {
@@ -188,6 +210,7 @@ class PlayerViewModel(
     private val sponsorBlockManager: SponsorBlockManager,
     private val settingsRepository: SettingsRepository,
     private val playbackController: PlaybackController,
+    private val visualShieldEngine: SafaaVisualShieldEngine,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -197,6 +220,7 @@ class PlayerViewModel(
         sponsorBlockManager = sponsorBlockManager,
         settingsRepository = settingsRepository,
         playbackController = playbackController,
+        visualShieldEngine = visualShieldEngine,
       ) as T
     }
   }

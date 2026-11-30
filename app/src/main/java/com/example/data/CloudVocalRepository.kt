@@ -34,8 +34,8 @@ import okio.BufferedSink
 import okio.source
 
 /**
- * UI-ready states representing the Triple-Cloud BS-RoFormer HLS Vocal Isolation lifecycle:
- * Server-to-Server (Zero Upload) -> Async Kaggle Queue (202) -> Light Client Upload Fallback (422).
+ * UI-ready states representing the Safaa V4 Cloud Vocal Isolation lifecycle:
+ * Disband 10-Key Pool + ZeroGPU + Kaggle Async Queue (`202` + `progress_stage`) + HTTP `422` Fallback.
  */
 sealed interface CloudVocalState {
   data object Idle : CloudVocalState
@@ -45,19 +45,31 @@ sealed interface CloudVocalState {
     val message: String = "جاري التحقق من الكاش السحابي...",
   ) : CloudVocalState
 
-  /** Primary path: zero upload from device, Server-to-Server fetch + separation with indeterminate bar. */
+  /** Primary path: zero upload from device, Server-to-Server fetch + separation. */
   data class ServerProcessing(
     val videoId: String,
+    val progressStage: String? = null,
     val message: String = "جاري سحب وعزل الصوت على السيرفر...",
   ) : CloudVocalState
 
-  /** Async Kaggle GPU queue / long video path (HTTP 202 or `status: queued|processing`), polling every 6s. */
+  /** Async Kaggle / ZeroGPU queue (HTTP 202 or `status: queued|processing`), smart 4s -> 8s polling up to 12m. */
   data class QueuedLongVideo(
     val videoId: String,
-    val message: String = "الفيديو طويل — جاري عزله على السيرفر السريع...",
+    val progressStage: String? = null,
+    val message: String = "جاري العزل على السيرفر السريع...",
   ) : CloudVocalState
 
-  /** Fallback path activated ONLY on HTTP 422 or `needClientUpload: true`. */
+  /**
+   * Emitted on HTTP 422 when the raw audio track is large (> 12 MB) so the user can choose to
+   * upload from device or switch to Original Audio to preserve mobile data.
+   */
+  data class FallbackUploadRequired(
+    val videoId: String,
+    val estimatedSizeMb: Float,
+    val message: String,
+  ) : CloudVocalState
+
+  /** Active light client upload fallback (triggered on HTTP 422 / `needClientUpload: true`). */
   data class FallbackUploading(
     val videoId: String,
     val progressPercent: Int,
@@ -79,9 +91,9 @@ sealed interface CloudVocalState {
 }
 
 /**
- * Normalized representation of responses returned by Cloudflare Worker endpoints:
+ * Normalized representation of responses returned by Cloudflare Worker V4 endpoints:
  * - `GET /status/{videoId}`
- * - `POST /process?videoId={videoId}[&long=1]`
+ * - `POST /process?videoId={videoId}&durationSec={sec}[&long=1]`
  */
 data class CloudWorkerResponse(
   val status: String,
@@ -89,6 +101,7 @@ data class CloudWorkerResponse(
   val streamUrl: String?,
   val errorMessage: String?,
   val progressPercent: Int? = null,
+  val progressStage: String? = null,
   val needClientUpload: Boolean = false,
 ) {
   val isReady: Boolean
@@ -107,22 +120,19 @@ data class CloudWorkerResponse(
 }
 
 /**
- * Triple-Cloud Vocal Separation client communicating with Safaa's Cloudflare Worker
- * (Server-to-Server + ZeroGPU + CPU Basic Prefetch + Kaggle GPU Async Queue):
+ * Safaa V4 Cloud Vocal Separation client synchronized with the Disband 10-Key Pool + ZeroGPU +
+ * Prefetch + Kaggle Async Queue backend:
  *
- * 1. Check cache first (`GET /status/{videoId}` with `X-Safaa-Key`).
- *    - `cached == true && status == "ready"` -> instant HLS playback.
- *    - `status == "processing" | "queued"` -> jump straight to 6s polling (max 6 min).
- * 2. Primary Server-to-Server path (ZERO client upload):
- *    - `POST /process?videoId={videoId}` (with `&long=1` when duration > 15 min) and empty body.
- *    - Dedicated timeouts: `connect=30s`, `read=240s`, `call=260s`, `retryOnConnectionFailure=false`.
- * 3. Async Kaggle Queue / Timeout resilience:
- *    - HTTP `202` or `"status": "queued"|"processing"` or timeout after dispatch -> NEVER re-POST!
- *      Polls `GET /status/{videoId}` every 6s for up to 6 minutes until ready.
- * 4. Light Client Upload Fallback ONLY on HTTP `422` or `"needClientUpload": true`:
- *    - Downloads lightest 48–64kbps audio-only track (<= 44 MB), stream-uploads via
- *      `StreamingFileRequestBody`, and unconditionally deletes the temp file in `finally`.
- * 5. Fire-and-forget Shorts Prefetch (`POST /prefetch` with `{"videoIds": [...]}`) deduplicated per session.
+ * 1. Always checks `GET /status/{videoId}` first so prefetched Shorts/videos (`cached: true`)
+ *    play HLS in under 1 second.
+ * 2. Sends `POST /process?videoId={videoId}&durationSec={sec}` (with `&long=1` for videos > 15m)
+ *    with empty body (zero upload).
+ * 3. On `202 Accepted` / `queued` / `processing`: shows live server `progress_stage` and runs
+ *    smart adaptive polling: every **4s** for the first minute, then every **8s** up to **12 min**.
+ * 4. On `failed` or timeout: stops immediately and surfaces clear cause with Retry / Original options.
+ * 5. On `422` / `needClientUpload: true`: automatically uploads lightweight audio if <= 12 MB, or
+ *    prompts confirmation for larger files to save mobile data.
+ * 6. Fire-and-forget silent `POST /prefetch` for upcoming Shorts (deduplicated, never errors to UI).
  */
 class CloudVocalRepository(
   private val cacheDir: File,
@@ -138,9 +148,9 @@ class CloudVocalRepository(
     .build()
 
   private val statusAndPrefetchClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(20, TimeUnit.SECONDS)
-    .callTimeout(25, TimeUnit.SECONDS)
+    .connectTimeout(12, TimeUnit.SECONDS)
+    .readTimeout(18, TimeUnit.SECONDS)
+    .callTimeout(22, TimeUnit.SECONDS)
     .retryOnConnectionFailure(false)
     .build()
 
@@ -150,13 +160,14 @@ class CloudVocalRepository(
     get() = File(cacheDir, "cloud_uploads").apply { mkdirs() }
 
   /**
-   * Resolves a playable HLS vocal stream URL for [bundle], reporting granular progress via [onState].
-   * Cancels cleanly when the caller cancels the coroutine (e.g. leaving video or swiping Shorts).
+   * Resolves a playable HLS vocal stream URL for [bundle], reporting live `progress_stage` via [onState].
+   * Set [allowLargeFallbackUpload] = true when the user explicitly approved uploading a large 422 file.
    */
   suspend fun resolveCloudVocalStream(
     bundle: ExtractedStreamBundle,
     baseUrl: String,
     apiKey: String,
+    allowLargeFallbackUpload: Boolean = false,
     onState: (CloudVocalState) -> Unit,
   ): Result<CloudVocalState.Ready> = withContext(Dispatchers.IO) {
     val videoId = bundle.videoId.trim()
@@ -180,6 +191,22 @@ class CloudVocalRepository(
       return@withContext Result.failure(IllegalStateException(err))
     }
 
+    val durationSec = (bundle.durationMs / 1000L).coerceAtLeast(0L)
+    val isLongVideo = isLongVideoDuration(bundle.durationMs)
+
+    // If user explicitly approved large 422 fallback upload, jump straight into upload fallback
+    if (allowLargeFallbackUpload) {
+      return@withContext executeFallbackClientUpload(
+        bundle = bundle,
+        normalizedBaseUrl = normalizedBaseUrl,
+        videoId = videoId,
+        cleanKey = cleanKey,
+        durationSec = durationSec,
+        isLongVideo = isLongVideo,
+        onState = onState,
+      )
+    }
+
     // ------------------------------------------------------------------
     // Step 1: Check Cloud Cache First (GET /status/{videoId})
     // ------------------------------------------------------------------
@@ -187,29 +214,21 @@ class CloudVocalRepository(
     val initialStatusResult = fetchStatus(normalizedBaseUrl, videoId, cleanKey)
     val initialStatus = initialStatusResult.getOrNull()
     if (initialStatus != null) {
-      if (initialStatus.cached && initialStatus.isReady) {
-        val ready = CloudVocalState.Ready(
-          videoId = videoId,
-          streamUrl = initialStatus.streamUrl!!,
-          fromCache = true,
-        )
-        onState(ready)
-        return@withContext Result.success(ready)
-      }
       if (initialStatus.isReady) {
         val ready = CloudVocalState.Ready(
           videoId = videoId,
           streamUrl = initialStatus.streamUrl!!,
-          fromCache = false,
+          fromCache = initialStatus.cached,
         )
         onState(ready)
         return@withContext Result.success(ready)
       }
       if (initialStatus.isProcessing) {
-        val queued = initialStatus.isQueued || isLongVideoDuration(bundle.durationMs)
+        val queued = initialStatus.isQueued || isLongVideo
+        val stageText = formatProgressStageArabic(initialStatus.progressStage, queued)
         onState(
-          if (queued) CloudVocalState.QueuedLongVideo(videoId)
-          else CloudVocalState.ServerProcessing(videoId)
+          if (queued) CloudVocalState.QueuedLongVideo(videoId, initialStatus.progressStage, stageText)
+          else CloudVocalState.ServerProcessing(videoId, initialStatus.progressStage, stageText)
         )
         return@withContext pollUntilReady(
           baseUrl = normalizedBaseUrl,
@@ -226,15 +245,22 @@ class CloudVocalRepository(
     }
 
     // ------------------------------------------------------------------
-    // Step 2: Primary Server-to-Server Separation (ZERO client upload!)
-    // POST {baseUrl}/process?videoId={videoId}[&long=1] with empty body
+    // Step 2: Primary Server-to-Server (Disband + ZeroGPU + Kaggle)
+    // POST {baseUrl}/process?videoId={videoId}&durationSec={sec}[&long=1]
     // ------------------------------------------------------------------
-    val isLongVideo = isLongVideoDuration(bundle.durationMs)
-    val processUrl = buildProcessEndpointUrl(normalizedBaseUrl, videoId, isLongVideo)
+    val processUrl = buildProcessEndpointUrl(
+      baseUrl = normalizedBaseUrl,
+      videoId = videoId,
+      durationSec = durationSec,
+      isLongVideo = isLongVideo,
+    )
 
     onState(
-      if (isLongVideo) CloudVocalState.QueuedLongVideo(videoId)
-      else CloudVocalState.ServerProcessing(videoId)
+      if (isLongVideo) {
+        CloudVocalState.QueuedLongVideo(videoId, "queued", formatProgressStageArabic("queued", true))
+      } else {
+        CloudVocalState.ServerProcessing(videoId, "downloading", formatProgressStageArabic("downloading", false))
+      }
     )
 
     val emptyPostRequest = Request.Builder()
@@ -255,10 +281,15 @@ class CloudVocalRepository(
     val s2sError = s2sResult.exceptionOrNull()
     if (s2sError != null) {
       if (s2sError is CancellationException) throw s2sError
-      // If request timed out while Worker/ZeroGPU/Kaggle is still working -> switch to /status polling (NEVER re-POST!)
       if (s2sError is SocketTimeoutException || s2sError is IOException) {
-        Log.i(TAG, "Server-to-Server POST /process timed out or closed early; switching to 6s /status polling")
-        onState(CloudVocalState.QueuedLongVideo(videoId))
+        Log.i(TAG, "Server-to-Server POST /process timed out; entering smart /status polling")
+        onState(
+          CloudVocalState.QueuedLongVideo(
+            videoId = videoId,
+            progressStage = "processing",
+            message = formatProgressStageArabic("processing", true),
+          )
+        )
         return@withContext pollUntilReady(
           baseUrl = normalizedBaseUrl,
           videoId = videoId,
@@ -283,21 +314,33 @@ class CloudVocalRepository(
     val parsed = parseWorkerResponse(rawBody, normalizedBaseUrl)
 
     // ------------------------------------------------------------------
-    // Step 4 Trigger: ONLY on HTTP 422 or explicit needClientUpload == true
+    // Step 4 Trigger: HTTP 422 or explicit needClientUpload == true
     // ------------------------------------------------------------------
     if (httpCode == 422 || parsed?.needClientUpload == true) {
+      val estimatedBytes = bundle.uploadAudioSizeBytes
+      if (estimatedBytes > LARGE_FALLBACK_CONFIRM_BYTES && estimatedBytes <= MAX_UPLOAD_BYTES) {
+        val mb = estimatedBytes / (1024f * 1024f)
+        val prompt = CloudVocalState.FallbackUploadRequired(
+          videoId = videoId,
+          estimatedSizeMb = mb,
+          message = "حظر يوتيوب السحب المباشر على السيرفر لهذا الفيديو. يمكنك رفع الصوت من جهازك (~%.1f ميجابايت) أو تشغيل الصوت الأصلي لتوفير الباقة.".format(mb),
+        )
+        onState(prompt)
+        return@withContext Result.failure(FallbackConfirmationRequiredException(prompt.message))
+      }
       return@withContext executeFallbackClientUpload(
         bundle = bundle,
         normalizedBaseUrl = normalizedBaseUrl,
         videoId = videoId,
         cleanKey = cleanKey,
+        durationSec = durationSec,
         isLongVideo = isLongVideo,
         onState = onState,
       )
     }
 
     // ------------------------------------------------------------------
-    // Step 3: Ready immediately OR Async Kaggle Queue (HTTP 202 / queued / processing / 502..504)
+    // Step 3: Ready immediately OR Smart Polling (HTTP 202 / queued / processing / 502..504)
     // ------------------------------------------------------------------
     return@withContext when {
       parsed != null && parsed.isReady -> {
@@ -312,9 +355,10 @@ class CloudVocalRepository(
 
       httpCode == 202 || (parsed != null && parsed.isProcessing) || httpCode in 502..504 -> {
         val queuedMode = httpCode == 202 || parsed?.isQueued == true || isLongVideo
+        val stageText = formatProgressStageArabic(parsed?.progressStage, queuedMode)
         onState(
-          if (queuedMode) CloudVocalState.QueuedLongVideo(videoId)
-          else CloudVocalState.ServerProcessing(videoId)
+          if (queuedMode) CloudVocalState.QueuedLongVideo(videoId, parsed?.progressStage, stageText)
+          else CloudVocalState.ServerProcessing(videoId, parsed?.progressStage, stageText)
         )
         pollUntilReady(
           baseUrl = normalizedBaseUrl,
@@ -327,23 +371,19 @@ class CloudVocalRepository(
 
       else -> {
         val errMsg = parsed?.errorMessage?.takeIf { it.isNotBlank() }
-          ?: "فشلت معالجة العزل السحابي (HTTP $httpCode). يرجى إعادة المحاولة."
+          ?: "فشلت معالجة العزل السحابي (HTTP $httpCode). يرجى إعادة المحاولة أو تشغيل الصوت الأصلي."
         onState(CloudVocalState.Error(videoId = videoId, message = errMsg))
         Result.failure(IOException(errMsg))
       }
     }
   }
 
-  /**
-   * Fallback light client upload — strictly invoked ONLY when the server responds with
-   * HTTP 422 or `{"needClientUpload": true}`. Downloads lightest 48–64kbps audio (<= 44 MB),
-   * streams it to `/process`, and unconditionally deletes the temporary file in `finally`.
-   */
   private suspend fun executeFallbackClientUpload(
     bundle: ExtractedStreamBundle,
     normalizedBaseUrl: String,
     videoId: String,
     cleanKey: String,
+    durationSec: Long,
     isLongVideo: Boolean,
     onState: (CloudVocalState) -> Unit,
   ): Result<CloudVocalState.Ready> {
@@ -383,7 +423,12 @@ class CloudVocalRepository(
       }
 
       val uploadContentType = resolveUploadContentType(downloadedMime ?: bundle.uploadAudioMimeType)
-      val processUrl = buildProcessEndpointUrl(normalizedBaseUrl, videoId, isLongVideo)
+      val processUrl = buildProcessEndpointUrl(
+        baseUrl = normalizedBaseUrl,
+        videoId = videoId,
+        durationSec = durationSec,
+        isLongVideo = isLongVideo,
+      )
 
       val streamingBody = StreamingFileRequestBody(
         file = tempFile,
@@ -399,8 +444,11 @@ class CloudVocalRepository(
           if (uploadedBytes >= totalBytes && totalBytes > 0L) {
             uploadFinished = true
             onState(
-              if (isLongVideo) CloudVocalState.QueuedLongVideo(videoId)
-              else CloudVocalState.ServerProcessing(videoId)
+              if (isLongVideo) {
+                CloudVocalState.QueuedLongVideo(videoId, "separating", formatProgressStageArabic("separating", true))
+              } else {
+                CloudVocalState.ServerProcessing(videoId, "separating", formatProgressStageArabic("separating", false))
+              }
             )
           }
         },
@@ -426,7 +474,13 @@ class CloudVocalRepository(
       if (err != null) {
         if (err is CancellationException) throw err
         if (uploadFinished && (err is SocketTimeoutException || err is IOException)) {
-          onState(CloudVocalState.QueuedLongVideo(videoId))
+          onState(
+            CloudVocalState.QueuedLongVideo(
+              videoId = videoId,
+              progressStage = "separating",
+              message = formatProgressStageArabic("separating", true),
+            )
+          )
           return pollUntilReady(
             baseUrl = normalizedBaseUrl,
             videoId = videoId,
@@ -460,9 +514,10 @@ class CloudVocalRepository(
 
         code == 202 || (parsed != null && parsed.isProcessing) || (code in 500..599 && uploadFinished) -> {
           val queuedMode = code == 202 || parsed?.isQueued == true || isLongVideo
+          val stageText = formatProgressStageArabic(parsed?.progressStage, queuedMode)
           onState(
-            if (queuedMode) CloudVocalState.QueuedLongVideo(videoId)
-            else CloudVocalState.ServerProcessing(videoId)
+            if (queuedMode) CloudVocalState.QueuedLongVideo(videoId, parsed?.progressStage, stageText)
+            else CloudVocalState.ServerProcessing(videoId, parsed?.progressStage, stageText)
           )
           pollUntilReady(
             baseUrl = normalizedBaseUrl,
@@ -503,37 +558,43 @@ class CloudVocalRepository(
   }
 
   /**
-   * Fire-and-forget Shorts prefetch (`POST {baseUrl}/prefetch`) sending up to 2 upcoming video IDs.
-   * Deduplicates against an in-memory set so the same video ID is never prefetched twice.
+   * Silent fire-and-forget Shorts prefetch (`POST {baseUrl}/prefetch`) sending up to 2 upcoming IDs.
+   * Never throws or surfaces errors to the user.
    */
   suspend fun prefetchVideos(
     videoIds: List<String>,
     baseUrl: String,
     apiKey: String,
   ): Boolean = withContext(Dispatchers.IO) {
-    val normalizedBaseUrl = normalizeValidHttpsBaseUrl(baseUrl) ?: return@withContext false
-    val cleanKey = apiKey.trim()
-    if (cleanKey.isBlank() || cleanKey.equals("YOUR_SAFAA_API_KEY_HERE", ignoreCase = true)) {
-      return@withContext false
-    }
-
-    val freshIds = filterFreshPrefetchIds(videoIds, prefetchedVideoIds)
-    if (freshIds.isEmpty()) return@withContext false
-
-    val payload = buildPrefetchJsonBody(freshIds)
-    val req = Request.Builder()
-      .url("$normalizedBaseUrl/prefetch")
-      .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-      .header(HEADER_API_KEY, cleanKey)
-      .build()
-
     runCatching {
+      val normalizedBaseUrl = normalizeValidHttpsBaseUrl(baseUrl) ?: return@runCatching false
+      val cleanKey = apiKey.trim()
+      if (cleanKey.isBlank() || cleanKey.equals("YOUR_SAFAA_API_KEY_HERE", ignoreCase = true)) {
+        return@runCatching false
+      }
+
+      val freshIds = filterFreshPrefetchIds(videoIds, prefetchedVideoIds)
+      if (freshIds.isEmpty()) return@runCatching false
+
+      val payload = buildPrefetchJsonBody(freshIds)
+      val req = Request.Builder()
+        .url("$normalizedBaseUrl/prefetch")
+        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .header(HEADER_API_KEY, cleanKey)
+        .build()
+
       statusAndPrefetchClient.newCall(req).execute().use { resp ->
         resp.isSuccessful || resp.code == 202
       }
     }.getOrDefault(false)
   }
 
+  /**
+   * Smart adaptive polling:
+   * - First 60s: every 4 seconds (fast pickup for Shorts & short videos).
+   * - After 60s up to 12 minutes: every 8 seconds (low battery/network for Kaggle long videos).
+   * - Stops immediately on `failed` or 12-minute timeout so UI never hangs!
+   */
   private suspend fun pollUntilReady(
     baseUrl: String,
     videoId: String,
@@ -541,7 +602,8 @@ class CloudVocalRepository(
     isLongQueueMode: Boolean,
     onState: (CloudVocalState) -> Unit,
   ): Result<CloudVocalState.Ready> {
-    val deadlineMs = System.currentTimeMillis() + MAX_POLL_DURATION_MS
+    val startMs = System.currentTimeMillis()
+    val deadlineMs = startMs + MAX_POLL_DURATION_MS
     var consecutiveNetworkErrors = 0
 
     while (System.currentTimeMillis() < deadlineMs) {
@@ -564,18 +626,17 @@ class CloudVocalRepository(
 
           status.isFailed -> {
             val err = status.errorMessage?.takeIf { it.isNotBlank() }
-              ?: "تعذّر إكمال عزل الصوت على الخادم السحابي. يمكنك إعادة المحاولة."
+              ?: "تعذّر إكمال عزل الصوت على الخادم السحابي. يمكنك إعادة المحاولة أو تشغيل الصوت الأصلي."
             onState(CloudVocalState.Error(videoId = videoId, message = err))
             return Result.failure(IOException(err))
           }
 
           else -> {
+            val queued = isLongQueueMode || status.isQueued
+            val stageLabel = formatProgressStageArabic(status.progressStage, queued)
             onState(
-              if (isLongQueueMode || status.isQueued) {
-                CloudVocalState.QueuedLongVideo(videoId)
-              } else {
-                CloudVocalState.ServerProcessing(videoId)
-              }
+              if (queued) CloudVocalState.QueuedLongVideo(videoId, status.progressStage, stageLabel)
+              else CloudVocalState.ServerProcessing(videoId, status.progressStage, stageLabel)
             )
           }
         }
@@ -587,16 +648,17 @@ class CloudVocalRepository(
         }
         consecutiveNetworkErrors++
         if (consecutiveNetworkErrors >= 8) {
-          val msg = "انقطع الاتصال بخادم العزل السحابي أثناء الانتظار. يرجى إعادة المحاولة."
+          val msg = "انقطع الاتصال بخادم العزل السحابي أثناء الانتظار. يرجى إعادة المحاولة أو تشغيل الصوت الأصلي."
           onState(CloudVocalState.Error(videoId = videoId, message = msg))
           return Result.failure(IOException(msg))
         }
       }
 
-      delay(POLL_INTERVAL_MS)
+      val elapsedMs = System.currentTimeMillis() - startMs
+      delay(computeSmartPollIntervalMs(elapsedMs))
     }
 
-    val timeoutMsg = "انتهت مهلة انتظار العزل السحابي (6 دقائق). يمكنك إعادة المحاولة أو التشغيل بالصوت الأصلي."
+    val timeoutMsg = "انتهت مهلة انتظار العزل السحابي (12 دقيقة). يمكنك إعادة المحاولة أو التشغيل بالصوت الأصلي."
     onState(CloudVocalState.Error(videoId = videoId, message = timeoutMsg))
     return Result.failure(SocketTimeoutException(timeoutMsg))
   }
@@ -705,7 +767,6 @@ class CloudVocalRepository(
     }
   }
 
-  /** Clears any leftover temporary fallback audio upload files in `cacheDir/cloud_uploads`. */
   fun clearUploadCache(): Long {
     val dir = uploadTempDir
     var freed = 0L
@@ -756,14 +817,18 @@ class CloudVocalRepository(
 
   class AudioTooLargeException(message: String) : IOException(message)
   class UnauthorizedApiException(message: String) : IOException(message)
+  class FallbackConfirmationRequiredException(message: String) : IOException(message)
 
   companion object {
     private const val TAG = "CloudVocalRepository"
     const val HEADER_API_KEY = "X-Safaa-Key"
-    const val MAX_UPLOAD_BYTES = 44L * 1024L * 1024L // 44 MB safety guard for 422 fallback upload
-    const val LONG_VIDEO_THRESHOLD_MS = 15L * 60L * 1000L // > 15 minutes appends &long=1
-    const val POLL_INTERVAL_MS = 6_000L // 6 seconds polling interval
-    const val MAX_POLL_DURATION_MS = 6L * 60L * 1000L // 6 minutes max polling
+    const val MAX_UPLOAD_BYTES = 44L * 1024L * 1024L
+    const val LARGE_FALLBACK_CONFIRM_BYTES = 12L * 1024L * 1024L
+    const val LONG_VIDEO_THRESHOLD_MS = 15L * 60L * 1000L
+    const val FAST_POLL_INTERVAL_MS = 4_000L // First 60s -> every 4s
+    const val SLOW_POLL_INTERVAL_MS = 8_000L // After 60s -> every 8s
+    const val FAST_POLL_WINDOW_MS = 60_000L
+    const val MAX_POLL_DURATION_MS = 12L * 60L * 1000L // Up to 12 minutes max
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
 
@@ -774,14 +839,40 @@ class CloudVocalRepository(
 
     fun isLongVideoDuration(durationMs: Long): Boolean = durationMs > LONG_VIDEO_THRESHOLD_MS
 
-    fun buildProcessEndpointUrl(baseUrl: String, videoId: String, isLongVideo: Boolean): String {
-      val cleanBase = baseUrl.trimEnd('/')
-      val encodedId = URLEncoder.encode(videoId, StandardCharsets.UTF_8.name())
-      val suffix = if (isLongVideo) "&long=1" else ""
-      return "$cleanBase/process?videoId=$encodedId$suffix"
+    fun computeSmartPollIntervalMs(elapsedMs: Long): Long =
+      if (elapsedMs < FAST_POLL_WINDOW_MS) FAST_POLL_INTERVAL_MS else SLOW_POLL_INTERVAL_MS
+
+    fun formatProgressStageArabic(stage: String?, isQueuedMode: Boolean): String {
+      val s = stage.orEmpty().trim().lowercase()
+      return when {
+        s.contains("download") || s.contains("fetch") || s.contains("pull") ->
+          "جاري التحميل على السيرفر..."
+        s.contains("separat") || s.contains("isolat") || s.contains("disband") || s.contains("infer") || s.contains("ai") ->
+          "جاري العزل بالذكاء الاصطناعي..."
+        s.contains("upload") || s.contains("hls") || s.contains("packag") || s.contains("segment") ->
+          "جاري تجهيز ورفع البث الصوتي..."
+        s.contains("queue") || s.contains("kaggle") || s.contains("pending") ->
+          "في طابور السيرفر السريع — جاري المعالجة..."
+        isQueuedMode ->
+          "الفيديو طويل — جاري العزل على السيرفر السريع..."
+        else ->
+          "جاري سحب وعزل الصوت على السيرفر..."
+      }
     }
 
-    /** Deduplicates and validates candidate video IDs for `POST /prefetch`, mutating [seenIds]. */
+    fun buildProcessEndpointUrl(
+      baseUrl: String,
+      videoId: String,
+      durationSec: Long = 0L,
+      isLongVideo: Boolean = false,
+    ): String {
+      val cleanBase = baseUrl.trimEnd('/')
+      val encodedId = URLEncoder.encode(videoId, StandardCharsets.UTF_8.name())
+      val durationPart = if (durationSec > 0L) "&durationSec=$durationSec" else ""
+      val longPart = if (isLongVideo) "&long=1" else ""
+      return "$cleanBase/process?videoId=$encodedId$durationPart$longPart"
+    }
+
     fun filterFreshPrefetchIds(
       candidateIds: List<String>,
       seenIds: MutableSet<String>,
@@ -803,7 +894,6 @@ class CloudVocalRepository(
       return JsonObject(mapOf("videoIds" to array)).toString()
     }
 
-    /** Validates and normalizes a Cloudflare Worker HTTPS base URL (rejects non-HTTPS / unsafe schemes). */
     fun normalizeValidHttpsBaseUrl(raw: String?): String? {
       val trimmed = raw?.trim()?.trimEnd('/') ?: return null
       if (trimmed.isBlank()) return null
@@ -814,7 +904,6 @@ class CloudVocalRepository(
       return trimmed
     }
 
-    /** Validates a returned HLS stream URL (supports absolute HTTPS or root-relative `/hls/...` resolved against baseUrl). */
     fun resolveValidHlsStreamUrl(rawStreamUrl: String?, baseUrl: String): String? {
       val trimmed = rawStreamUrl?.trim() ?: return null
       if (trimmed.isBlank()) return null
@@ -839,11 +928,6 @@ class CloudVocalRepository(
       }
     }
 
-    /**
-     * Parses Cloudflare Worker JSON responses from `/status/{videoId}` and `/process?videoId={videoId}`.
-     * Supports standard fields (`status`, `cached`, `streamUrl`, `needClientUpload`, `error`, `message`, `progress`)
-     * as well as common aliases (`stream_url`, `hlsUrl`, `url`, `need_client_upload`).
-     */
     fun parseWorkerResponse(rawJson: String, baseUrl: String): CloudWorkerResponse? {
       if (rawJson.isBlank()) return null
       val obj: JsonObject = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
@@ -863,6 +947,9 @@ class CloudVocalRepository(
       val errorMsg = obj["error"]?.jsonPrimitive?.contentOrNull
         ?: obj["message"]?.jsonPrimitive?.contentOrNull
       val progress = obj["progress"]?.jsonPrimitive?.intOrNull
+      val progressStage = obj["progress_stage"]?.jsonPrimitive?.contentOrNull
+        ?: obj["progressStage"]?.jsonPrimitive?.contentOrNull
+        ?: obj["stage"]?.jsonPrimitive?.contentOrNull
 
       val normalizedStatus = when {
         rawStatus.isNotBlank() -> rawStatus.lowercase()
@@ -877,11 +964,11 @@ class CloudVocalRepository(
         streamUrl = resolvedStreamUrl,
         errorMessage = errorMsg,
         progressPercent = progress,
+        progressStage = progressStage,
         needClientUpload = needClientUpload,
       )
     }
 
-    /** True when [streamUrl] shares the same HTTPS host as [workerBaseUrl] so `X-Safaa-Key` is only scoped to the Worker host. */
     fun isSameOriginHost(streamUrl: String, workerBaseUrl: String): Boolean {
       val streamHost = runCatching { URI(streamUrl).host?.lowercase() }.getOrNull() ?: return false
       val workerHost = runCatching { URI(workerBaseUrl).host?.lowercase() }.getOrNull() ?: return false

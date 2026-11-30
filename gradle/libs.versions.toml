@@ -47,6 +47,7 @@ onnxruntimeAndroid = "1.20.0"
 jtransforms = "3.1"
 desugarJdkLibsNio = "2.1.5"
 webkit = "1.14.0"
+mlkitFaceDetection = "16.1.7"
 
 
 [libraries]
@@ -112,6 +113,7 @@ onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime
 jtransforms = { group = "com.github.wendykierp", name = "JTransforms", version.ref = "jtransforms" }
 desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugarJdkLibsNio" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+mlkit-face-detection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 
 
 [plugins]
