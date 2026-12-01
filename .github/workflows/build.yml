@@ -62,7 +62,9 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Ensure Debug & Release Keystores Exist
+      - name: Ensure Stable Debug & Release Keystores Exist
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -75,6 +77,15 @@ jobs:
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ ! -f "my-upload-key.jks" ] && [ -n "$RELEASE_KEYSTORE_B64" ]; then
+            echo "$RELEASE_KEYSTORE_B64" | base64 -d > my-upload-key.jks
+          fi
+          if [ ! -f "my-upload-key.jks" ] && [ -f "debug.keystore" ]; then
+            keytool -importkeystore \
+              -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+              -destkeystore my-upload-key.jks -deststorepass "$STORE_PASSWORD" -destalias upload -destkeypass "$KEY_PASSWORD" \
+              -deststoretype PKCS12 -noprompt
           fi
           if [ ! -f "my-upload-key.jks" ]; then
             keytool -genkeypair -v \
@@ -91,14 +102,19 @@ jobs:
           gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       # ====================================================================
-      # Stage 2: Build Signed Lightweight Debug & Release APKs (< 15 MB)
+      # Stage 2: Build & Verify Signed Lightweight Debug & Release APKs
       # ====================================================================
-      - name: Build Debug & Release APKs
+      - name: Build & Verify Debug & Release APKs
         run: |
           gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+          BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
           mkdir -p release-apks
           find app/build/outputs/apk/release -name "*.apk" -exec cp {} release-apks/ \;
           find app/build/outputs/apk/debug -name "*.apk" -exec cp {} release-apks/ \;
+          for apk in release-apks/*.apk; do
+            echo "Verifying $apk..."
+            "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
+          done
           ls -lh release-apks/
 
       # ====================================================================
@@ -115,14 +131,14 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0-${{ github.run_number }}
-          name: "Safaa v2.0.0 Cloud HLS (Build #${{ github.run_number }})"
+          tag_name: v4.0.0-${{ github.run_number }}
+          name: "Safaa v4.0.0 Cloud HLS (Build #${{ github.run_number }})"
           body: |
-            ## Safaa v2.0.0 — Cloud BS-RoFormer HLS Edition
-            - Ultra-lightweight APK (< 15 MB) with zero bundled ONNX models.
-            - Cloud AI vocal separation (BS-RoFormer + ZeroGPU + HLS Telegram Cache).
-            - TextureView-backed ExoPlayer with H.264/AVC priority & software decoder fallback.
-            - Ad-free Hybrid YouTube browsing + SponsorBlock auto-skip.
+            ## Safaa v4.0.0 — Cloud BS-RoFormer HLS Edition
+            - Lightweight, 16KB-aligned signed APK with stable update certificate.
+            - Unthrottled parallel 1 MB Chunked Range audio downloads (`ANDROID_VR` / `IOS` Opus).
+            - Direct InnerTube Home/Search/Shorts feed with offline fallback cache.
+            - Honest on-device Visual Shield (Manual Eye button default + ML Kit Face Blur option).
           files: |
             release-apks/*.apk
           make_latest: true
