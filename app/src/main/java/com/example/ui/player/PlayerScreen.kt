@@ -103,6 +103,7 @@ import com.example.data.NewPipeRepository
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.player.AudioMode
 import com.example.ui.components.ManualVisualOverride
 import com.example.ui.components.SponsorSeekBar
@@ -122,6 +123,7 @@ import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.ShieldTriggerReason
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -151,19 +153,23 @@ fun PlayerScreen(
   var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
   var manualVisualOverride by remember(currentVideoId) { mutableStateOf(ManualVisualOverride.AUTO) }
   var isVisualShieldActive by remember(currentVideoId) { mutableStateOf(false) }
+  var shieldTriggerReason by remember(currentVideoId) { mutableStateOf(ShieldTriggerReason.NONE) }
 
   val isChannelWhitelisted = settings.isChannelWhitelisted(activeBundle?.uploaderName)
   val isAiMode = snapshot.audioMode == AudioMode.AI_VOCALS
 
-  // Attach real-time 300ms TextureView visual shield scanner + 1.5s cooldown + API 31+ RenderEffect blur
+  // Attach real-time 250ms TextureView Dual-Model HaramBlur scanner + hysteresis + API 31+ RenderEffect blur
   VideoVisualShieldEffect(
     playerViewRef = playerViewRef,
     isPlaying = snapshot.isPlaying,
     mode = settings.visualShieldMode,
+    strictness = settings.visualShieldStrictness,
     isChannelWhitelisted = isChannelWhitelisted,
     manualOverride = manualVisualOverride,
     engine = viewModel.visualShieldEngine,
+    videoKey = currentVideoId,
     onShieldActiveChanged = { isVisualShieldActive = it },
+    onTriggerReasonChanged = { shieldTriggerReason = it },
   )
 
   LaunchedEffect(showControls, snapshot.isPlaying) {
@@ -272,6 +278,7 @@ fun PlayerScreen(
       VideoVisualShieldVeil(
         visible = isVisualShieldActive && loadState is StreamLoadState.Ready,
         isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
+        triggerReason = shieldTriggerReason,
         onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
         modifier = Modifier.fillMaxSize(),
       )
@@ -1076,6 +1083,7 @@ fun PlayerScreen(
               video = related,
               visualShieldEngine = viewModel.visualShieldEngine,
               visualShieldMode = settings.visualShieldMode,
+              visualShieldStrictness = settings.visualShieldStrictness,
               channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
               onClick = {
                 if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
@@ -1109,6 +1117,7 @@ private fun RelatedVideoRow(
   video: VideoSearchResult,
   visualShieldEngine: SafaaVisualShieldEngine,
   visualShieldMode: VisualShieldMode,
+  visualShieldStrictness: VisualShieldStrictness,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
 ) {
@@ -1132,6 +1141,7 @@ private fun RelatedVideoRow(
         contentDescription = video.title,
         engine = visualShieldEngine,
         mode = visualShieldMode,
+        strictness = visualShieldStrictness,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),

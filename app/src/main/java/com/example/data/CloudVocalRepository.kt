@@ -12,6 +12,8 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -179,6 +182,35 @@ class CloudVocalRepository(
   private val uploadTempDir: File
     get() = File(cacheDir, "cloud_uploads").apply { mkdirs() }
 
+  private suspend fun okhttp3.Call.executeCancellable(): okhttp3.Response =
+    suspendCancellableCoroutine { cont ->
+      cont.invokeOnCancellation {
+        runCatching { cancel() }
+      }
+      enqueue(object : okhttp3.Callback {
+        override fun onFailure(call: okhttp3.Call, e: IOException) {
+          if (cont.isActive) {
+            cont.resumeWithException(e)
+          }
+        }
+
+        override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+          if (cont.isActive) {
+            cont.resume(response)
+          } else {
+            runCatching { response.close() }
+          }
+        }
+      })
+    }
+
+  private fun markPrefetchedId(videoId: String): Boolean {
+    if (prefetchedVideoIds.size >= 200) {
+      prefetchedVideoIds.clear()
+    }
+    return prefetchedVideoIds.add(videoId)
+  }
+
   /**
    * Resolves a playable HLS vocal stream URL for [bundle], reporting live `progress_stage` via [onState].
    * Set [allowLargeFallbackUpload] = true when the user explicitly approved uploading a large 422 file.
@@ -317,7 +349,7 @@ class CloudVocalRepository(
 
     val s2sResult = runCatching {
       currentCoroutineContext().ensureActive()
-      serverToServerClient.newCall(emptyPostRequest).execute().use { resp ->
+      serverToServerClient.newCall(emptyPostRequest).executeCancellable().use { resp ->
         val code = resp.code
         val bodyText = resp.body?.string().orEmpty()
         Triple(code, resp.isSuccessful, bodyText)
@@ -363,13 +395,17 @@ class CloudVocalRepository(
     // Step 4 Trigger: HTTP 422 or explicit needClientUpload == true
     // ------------------------------------------------------------------
     if (httpCode == 422 || parsed?.needClientUpload == true) {
-      val estimatedBytes = bundle.uploadAudioSizeBytes
+      val estimatedBytes = estimateAudioSizeBytes(bundle)
       if (estimatedBytes > LARGE_FALLBACK_CONFIRM_BYTES && estimatedBytes <= MAX_UPLOAD_BYTES) {
         val mb = estimatedBytes / (1024f * 1024f)
         val prompt = CloudVocalState.FallbackUploadRequired(
           videoId = videoId,
           estimatedSizeMb = mb,
-          message = "حظر يوتيوب السحب المباشر على السيرفر لهذا الفيديو. يمكنك رفع الصوت من جهازك (~%.1f ميجابايت) أو تشغيل الصوت الأصلي لتوفير الباقة.".format(mb),
+          message = String.format(
+            Locale.US,
+            "حظر يوتيوب السحب المباشر على السيرفر لهذا الفيديو. يمكنك رفع الصوت من جهازك (~%.1f ميجابايت) أو تشغيل الصوت الأصلي لتوفير الباقة.",
+            mb,
+          ),
         )
         onState(prompt)
         return@withContext Result.failure(FallbackConfirmationRequiredException(prompt.message))
@@ -593,7 +629,7 @@ class CloudVocalRepository(
 
       val uploadResult = runCatching {
         currentCoroutineContext().ensureActive()
-        serverToServerClient.newCall(uploadRequest).execute().use { resp ->
+        serverToServerClient.newCall(uploadRequest).executeCancellable().use { resp ->
           val code = resp.code
           val bodyText = resp.body?.string().orEmpty()
           Triple(code, resp.isSuccessful, bodyText)
@@ -709,7 +745,7 @@ class CloudVocalRepository(
       return@withContext false
     }
 
-    if (!prefetchedVideoIds.add(videoId)) return@withContext true
+    if (!markPrefetchedId(videoId)) return@withContext true
 
     val tempFile = File(uploadTempDir, "prefetch_${videoId}_${System.nanoTime()}.tmp")
     try {
@@ -771,15 +807,8 @@ class CloudVocalRepository(
         .build()
 
       val uploadCall = prefetchUploadClient.newCall(req)
-      val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-        if (cause is CancellationException) uploadCall.cancel()
-      }
-      try {
-        uploadCall.execute().use { resp ->
-          resp.isSuccessful || resp.code == 202
-        }
-      } finally {
-        cancelHandle?.dispose()
+      uploadCall.executeCancellable().use { resp ->
+        resp.isSuccessful || resp.code == 202
       }
     } catch (ce: CancellationException) {
       // Allow re-attempt later if user returns to this Short after fast-swiping away
@@ -903,7 +932,7 @@ class CloudVocalRepository(
     return Result.failure(SocketTimeoutException(timeoutMsg))
   }
 
-  private fun fetchStatus(
+  private suspend fun fetchStatus(
     baseUrl: String,
     videoId: String,
     apiKey: String,
@@ -916,7 +945,7 @@ class CloudVocalRepository(
       .build()
 
     return runCatching {
-      statusAndPrefetchClient.newCall(req).execute().use { resp ->
+      statusAndPrefetchClient.newCall(req).executeCancellable().use { resp ->
         if (resp.code == 401 || resp.code == 403) {
           throw UnauthorizedApiException("مفتاح العزل السحابي غير صالح (HTTP ${resp.code}).")
         }
@@ -955,11 +984,15 @@ class CloudVocalRepository(
     onSwitchCandidate: (String) -> Unit,
   ): ChunkedDownloadResult {
     val downloader = OkHttpDownloader.getInstance()
-    val webCookie = runCatching {
-      downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
-        ?.takeIf { it.isNotBlank() }
-        ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
-    }.getOrNull()
+    val webCookie = if (downloader.enableAccountCookies) {
+      runCatching {
+        downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
+          ?.takeIf { it.isNotBlank() }
+          ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
+      }.getOrNull()
+    } else {
+      null
+    }
 
     val candidates = mutableListOf<InnerTubeFallbackExtractor.UnthrottledAudioSource>()
     val seenUrls = HashSet<String>()
@@ -1083,31 +1116,23 @@ class CloudVocalRepository(
     cookieHeader: String?,
   ): RangeProbeResult {
     val probeReq = buildChunkRequest(source, rangeStart = 0L, rangeEnd = 0L, cookieHeader = cookieHeader)
-    val call = youtubeHttpClient.newCall(probeReq)
-    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-      if (cause is CancellationException) call.cancel()
-    }
-    try {
-      call.execute().use { resp ->
-        if (resp.code != 206 && resp.code != 200) {
-          throw IOException("رفض خادم يوتيوب طلب الصوت (HTTP ${resp.code}).")
-        }
-        val fromContentRange = parseTotalLengthFromContentRange(resp.header("Content-Range"))
-        val contentLengthHeader = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-        val total = when {
-          fromContentRange > 0L -> fromContentRange
-          resp.code == 200 && contentLengthHeader > 0L -> contentLengthHeader
-          source.contentLengthBytes > 0L -> source.contentLengthBytes
-          else -> -1L
-        }
-        return RangeProbeResult(
-          totalBytes = total,
-          contentType = resp.header("Content-Type"),
-          supportsRanges = resp.code == 206,
-        )
+    youtubeHttpClient.newCall(probeReq).executeCancellable().use { resp ->
+      if (resp.code != 206 && resp.code != 200) {
+        throw IOException("رفض خادم يوتيوب طلب الصوت (HTTP ${resp.code}).")
       }
-    } finally {
-      cancelHandle?.dispose()
+      val fromContentRange = parseTotalLengthFromContentRange(resp.header("Content-Range"))
+      val contentLengthHeader = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+      val total = when {
+        fromContentRange > 0L -> fromContentRange
+        resp.code == 200 && contentLengthHeader > 0L -> contentLengthHeader
+        source.contentLengthBytes > 0L -> source.contentLengthBytes
+        else -> -1L
+      }
+      return RangeProbeResult(
+        totalBytes = total,
+        contentType = resp.header("Content-Type"),
+        supportsRanges = resp.code == 206,
+      )
     }
   }
 
@@ -1250,11 +1275,8 @@ class CloudVocalRepository(
       val req = buildChunkRequest(source, range.first, range.last, cookieHeader)
       val call = youtubeHttpClient.newCall(req)
       activeCalls.add(call)
-      val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-        if (cause is CancellationException) call.cancel()
-      }
       try {
-        call.execute().use { resp ->
+        call.executeCancellable().use { resp ->
           val validCode = resp.code == 206 || (resp.code == 200 && range.first == 0L)
           if (!validCode) {
             throw IOException("فشل تنزيل جزء الصوت المجزأ (HTTP ${resp.code}).")
@@ -1290,7 +1312,6 @@ class CloudVocalRepository(
         if (attempt == 1) throw t
         delay(250L)
       } finally {
-        cancelHandle?.dispose()
         activeCalls.remove(call)
       }
     }

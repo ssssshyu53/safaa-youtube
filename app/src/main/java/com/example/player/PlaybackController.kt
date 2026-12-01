@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -126,7 +127,6 @@ class PlaybackController(
   private val resolvedHlsStreams = mutableMapOf<String, String>()
 
   private var desiredAudioMode: AudioMode = AudioMode.AI_VOCALS
-  private var tracksAppliedForCurrentMedia = false
 
   private var activeBundle: ExtractedStreamBundle? = null
   private var activeQualityOption: VideoQualityOption? = null
@@ -153,8 +153,7 @@ class PlaybackController(
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-      if (!tracksAppliedForCurrentMedia && tracks.groups.isNotEmpty()) {
-        tracksAppliedForCurrentMedia = true
+      if (tracks.groups.isNotEmpty()) {
         applyAudioTrackSelection(desiredAudioMode)
       }
     }
@@ -242,6 +241,9 @@ class PlaybackController(
     player.clearMediaItems()
   }
 
+  fun isReadyOrPreparing(): Boolean =
+    player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE
+
   fun loadStreamBundle(
     bundle: ExtractedStreamBundle,
     qualityOption: VideoQualityOption = bundle.selectedVideo,
@@ -249,10 +251,13 @@ class PlaybackController(
     preserveAudioMode: Boolean = false,
     defaultAudioMode: AudioMode = AudioMode.AI_VOCALS,
     isShortsMode: Boolean = false,
+    preserveIgnoredSponsors: Boolean = false,
   ) {
     startBackgroundService()
     resetForNewMedia()
-    ignoredSponsorUuids.clear()
+    if (!preserveIgnoredSponsors) {
+      ignoredSponsorUuids.clear()
+    }
     setLooping(isShortsMode)
 
     if (!preserveAudioMode) {
@@ -263,7 +268,7 @@ class PlaybackController(
     val downloader = OkHttpDownloader.getInstance()
     val effectiveUserAgent = bundle.customUserAgent?.takeIf { it.isNotBlank() }
       ?: OkHttpDownloader.USER_AGENT
-    val effectiveCookie = if (bundle.attachCookies) {
+    val effectiveCookie = if (bundle.attachCookies && downloader.enableAccountCookies) {
       runCatching {
         downloader.cookieProvider?.invoke(qualityOption.url)?.takeIf { it.isNotBlank() }
           ?: downloader.cookieProvider?.invoke("https://www.youtube.com/watch")
@@ -388,7 +393,7 @@ class PlaybackController(
     workerBaseUrl: String,
     apiKey: String,
   ): MediaSource {
-    val videoSource: MediaSource = if (InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)) {
+    val rawVideoSource: MediaSource = if (InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)) {
       val hlsVideoItem = MediaItem.Builder()
         .setUri(qualityOption.url)
         .setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -408,6 +413,9 @@ class PlaybackController(
         .createMediaSource(videoMediaItem)
     }
 
+    // Strip any muxed original audio track from progressive/HLS video so zero music can leak into AI_VOCALS
+    val videoOnlySource = FilteringMediaSource(rawVideoSource, C.TRACK_TYPE_VIDEO)
+
     val cloudHeaders = mutableMapOf<String, String>()
     if (apiKey.isNotBlank() && CloudVocalRepository.isSameOriginHost(hlsVocalStreamUrl, workerBaseUrl)) {
       cloudHeaders[CloudVocalRepository.HEADER_API_KEY] = apiKey
@@ -424,21 +432,19 @@ class PlaybackController(
         }
       }
 
-    val cachedCloudHlsFactory = wrapWithDiskCache(cloudHttpFactory)
-
     val hlsAudioItem = MediaItem.Builder()
       .setUri(hlsVocalStreamUrl)
       .setMimeType(MimeTypes.APPLICATION_M3U8)
       .setMediaId("${bundle.videoId}_cloud_hls_vocals")
       .build()
-    val hlsAudioSource = HlsMediaSource.Factory(cachedCloudHlsFactory)
+    val hlsAudioSource = HlsMediaSource.Factory(cloudHttpFactory)
       .setAllowChunklessPreparation(true)
       .createMediaSource(hlsAudioItem)
 
     return MergingMediaSource(
       /* adjustPeriodTimeOffsets = */ true,
       /* clipDurations = */ true,
-      videoSource,
+      videoOnlySource,
       hlsAudioSource,
     )
   }
@@ -451,7 +457,6 @@ class PlaybackController(
     val quality = activeQualityOption ?: return
     val factory = activeYoutubeDataSourceFactory ?: return
 
-    tracksAppliedForCurrentMedia = false
     val source = buildOriginalMediaSource(bundle, quality, factory, activeMetadata)
     player.setMediaSource(source, positionMs.coerceAtLeast(0L))
     player.prepare()
@@ -474,7 +479,6 @@ class PlaybackController(
     val quality = activeQualityOption ?: return
     val factory = activeYoutubeDataSourceFactory ?: return
 
-    tracksAppliedForCurrentMedia = false
     val mergedSource = buildCloudAiMergedMediaSource(
       bundle = bundle,
       qualityOption = quality,
@@ -582,6 +586,7 @@ class PlaybackController(
       startPositionMs = currentPos,
       preserveAudioMode = true,
       isShortsMode = _snapshot.value.isShortsMode,
+      preserveIgnoredSponsors = true,
     )
     applySponsorSegments(segments)
   }
@@ -670,12 +675,10 @@ class PlaybackController(
     for (segment in segments) {
       val message = player.createMessage { _, _ ->
         if (segment.uuid in ignoredSponsorUuids) return@createMessage
-        mainHandler.post {
-          if (player.currentPosition in (segment.startMs - 400)..(segment.endMs - 200)) {
-            player.seekTo(segment.endMs)
-            _snapshot.update {
-              it.copy(lastSkippedSegment = SkippedSegmentEvent(segment = segment))
-            }
+        if (player.currentPosition in (segment.startMs - 400)..(segment.endMs - 200)) {
+          player.seekTo(segment.endMs)
+          _snapshot.update {
+            it.copy(lastSkippedSegment = SkippedSegmentEvent(segment = segment))
           }
         }
       }
@@ -717,14 +720,29 @@ class PlaybackController(
   }
 
   fun pollPlaybackProgress() {
-    val dur = player.duration.takeIf { it > 0 } ?: _snapshot.value.durationMs
+    val current = _snapshot.value
+    val pos = player.currentPosition.coerceAtLeast(0L)
+    val buf = player.bufferedPosition.coerceAtLeast(0L)
+    val dur = player.duration.takeIf { it > 0 } ?: current.durationMs
+    val playing = player.isPlaying
+    val buffering = player.playbackState == Player.STATE_BUFFERING
+
+    if (pos == current.currentPositionMs &&
+      buf == current.bufferedPositionMs &&
+      dur == current.durationMs &&
+      playing == current.isPlaying &&
+      buffering == current.isBuffering
+    ) {
+      return
+    }
+
     _snapshot.update {
       it.copy(
-        currentPositionMs = player.currentPosition.coerceAtLeast(0L),
-        bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
+        currentPositionMs = pos,
+        bufferedPositionMs = buf,
         durationMs = dur,
-        isPlaying = player.isPlaying,
-        isBuffering = player.playbackState == Player.STATE_BUFFERING,
+        isPlaying = playing,
+        isBuffering = buffering,
       )
     }
   }

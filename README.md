@@ -10,7 +10,7 @@
 ![BS-RoFormer](https://img.shields.io/badge/Cloud%20AI-BS--RoFormer%20HLS-00BFA5?style=for-the-badge)
 ![RTL Arabic](https://img.shields.io/badge/UI-Arabic%20RTL%20%7C%20Obsidian%20Dark-10B981?style=for-the-badge)
 
-**صفاء** هو تطبيق أندرويد خفيف الوزن (< 15 ميجابايت) يجمع بين **تصفح يوتيوب الأصلي الكامل بحسابك (اشتراكاتك، اقتراحاتك، قوائمك، التعليقات)** وبين **مشغّل أصلي فائق السرعة بدون إعلانات** ومحرّك **عزل صوتي سحابي (BS-RoFormer + ZeroGPU + HLS Telegram Cache عبر Cloudflare Worker)** لبث الصوت البشري الصافي فوراً بدون إجهاد معالج الهاتف أو البطارية.
+**صفاء (v5.0.0)** هو تطبيق أندرويد متكامل يجمع بين **تصفح يوتيوب الأصلي الكامل بحسابك (اشتراكاتك، اقتراحاتك، قوائمك، التعليقات)** وبين **مشغّل أصلي فائق السرعة بدون إعلانات** ومحرّك **عزل صوتي سحابي (BS-RoFormer + ZeroGPU + HLS Cache عبر Cloudflare Worker)** ومحرّك **صفاء البصري المدمج محلياً (NudeNet v3 + InsightFace GenderAge + Google ML Kit)** لحجب النساء والمشاهد غير اللائقة تلقائياً 100% على الجهاز بدون رفع أي صورة.
 
 </div>
 

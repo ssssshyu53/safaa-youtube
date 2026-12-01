@@ -34,7 +34,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 object InnerTubeFallbackExtractor {
 
   private const val TAG = "InnerTubeFallback"
-  private const val MAX_JSON_CHARS = 512_000
+  private const val MAX_JSON_CHARS = 4_000_000
   const val HLS_MIME_TYPE = "application/x-mpegURL"
   private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
   private val VISITOR_DATA_REGEX = Regex("^[A-Za-z0-9_%+=/.-]{8,200}$")
@@ -42,7 +42,10 @@ object InnerTubeFallbackExtractor {
   private val TRANSIENT_PLAYBACK_PARAMS = setOf("range", "rn", "rbuf", "ump", "srfvp", "alr")
 
   @Volatile
-  private var cachedVisitorData: String? = null
+  private var webViewVisitorData: String? = null
+
+  @Volatile
+  private var fetchedVisitorData: String? = null
 
   private val json = Json {
     ignoreUnknownKeys = true
@@ -53,12 +56,13 @@ object InnerTubeFallbackExtractor {
   fun updateVisitorData(rawVisitorData: String?) {
     val trimmed = rawVisitorData?.trim() ?: return
     if (VISITOR_DATA_REGEX.matches(trimmed)) {
-      cachedVisitorData = trimmed
+      webViewVisitorData = trimmed
     }
   }
 
   private fun getOrFetchVisitorData(client: OkHttpClient): String? {
-    cachedVisitorData?.let { return it }
+    webViewVisitorData?.let { return it }
+    fetchedVisitorData?.let { return it }
     val body = """{"context":{"client":{"clientName":"WEB","clientVersion":"2.20250311.01.00","hl":"ar","gl":"SA"}}}"""
       .toRequestBody(JSON_MEDIA_TYPE)
     val req = Request.Builder()
@@ -77,7 +81,7 @@ object InnerTubeFallbackExtractor {
       }
     }.getOrNull()
     if (!fetched.isNullOrBlank() && VISITOR_DATA_REGEX.matches(fetched)) {
-      cachedVisitorData = fetched
+      fetchedVisitorData = fetched
       return fetched
     }
     return null
@@ -490,7 +494,7 @@ object InnerTubeFallbackExtractor {
       .get()
       .header("User-Agent", userAgent)
     if (!isHls) {
-      reqBuilder.header("Range", "bytes=0-65535")
+      reqBuilder.header("Range", "bytes=0-1023")
     }
     if (sendOriginHeaders) {
       val cleanOrigin = originUrl.trimEnd('/')
@@ -524,7 +528,7 @@ object InnerTubeFallbackExtractor {
   ): ExtractedStreamBundle? {
     if (!VIDEO_ID_REGEX.matches(videoId)) return null
     val hasAuth = hasSignedInSessionCookie(cookieHeader)
-    val visitorData = cachedVisitorData ?: getOrFetchVisitorData(client)
+    val visitorData = webViewVisitorData ?: getOrFetchVisitorData(client)
 
     for (profile in CLIENT_PROFILES) {
       if (profile.requiresAuthCookies && !hasAuth) continue
@@ -533,7 +537,7 @@ object InnerTubeFallbackExtractor {
         visitorData
       } else {
         // Only attach browser visitorData to native VR/iOS when explicitly captured from live WebView
-        cachedVisitorData
+        webViewVisitorData
       }
 
       val body = profile.buildContextJson(videoId, profileVisitorData).toRequestBody(JSON_MEDIA_TYPE)
@@ -987,9 +991,9 @@ object InnerTubeFallbackExtractor {
 
     for (profile in profiles) {
       val profileVisitorData = if (profile.name.startsWith("TV")) {
-        cachedVisitorData ?: getOrFetchVisitorData(client)
+        webViewVisitorData ?: getOrFetchVisitorData(client)
       } else {
-        cachedVisitorData
+        webViewVisitorData
       }
       val body = profile.buildContextJson(videoId, profileVisitorData).toRequestBody(JSON_MEDIA_TYPE)
       val reqBuilder = Request.Builder()
@@ -1137,7 +1141,7 @@ object InnerTubeFallbackExtractor {
     val cleanQuery = query.trim()
     if (cleanQuery.isBlank()) return emptyList()
     val escapedQuery = escapeJsonString(cleanQuery)
-    val visitorData = cachedVisitorData ?: getOrFetchVisitorData(client)
+    val visitorData = webViewVisitorData ?: getOrFetchVisitorData(client)
 
     val attempts = listOf(
       Triple(

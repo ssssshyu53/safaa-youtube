@@ -42,8 +42,10 @@
 -dontwarn okio.**
 -keep class androidx.webkit.** { *; }
 
-# 5. On-Device Visual Shield (ML Kit Face Detection + ONNX Runtime)
+# 5. On-Device Visual Shield (ML Kit Face Detection + ONNX Runtime + Media3)
+-keep class com.example.vision.** { *; }
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+-keep class androidx.media3.** { *; }

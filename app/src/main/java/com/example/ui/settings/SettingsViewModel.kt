@@ -9,9 +9,11 @@ import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.player.PlaybackController
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.web.WebViewUserAgentMode
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +41,9 @@ class SettingsViewModel(
   private val _feedback = MutableStateFlow(SettingsFeedbackState())
   val feedback: StateFlow<SettingsFeedbackState> = _feedback.asStateFlow()
 
+  val isDualAiVisualShieldReady: Boolean
+    get() = visualShieldEngine.isDualAiModelReady
+
   init {
     refreshCacheSize()
   }
@@ -56,6 +61,13 @@ class SettingsViewModel(
     viewModelScope.launch {
       visualShieldEngine.clearThumbnailCache()
       settingsRepository.setVisualShieldMode(mode)
+    }
+  }
+
+  fun setVisualShieldStrictness(strictness: VisualShieldStrictness) {
+    viewModelScope.launch {
+      visualShieldEngine.clearThumbnailCache()
+      settingsRepository.setVisualShieldStrictness(strictness)
     }
   }
 
@@ -163,7 +175,7 @@ class SettingsViewModel(
       _feedback.value = SettingsFeedbackState(
         totalCacheBytes = remaining,
         statusMessage = if (freed > 0L) {
-          "تم تحرير %.1f ميجابايت من الذاكرة المؤقتة".format(mb)
+          "تم تحرير %.1f ميجابايت من الذاكرة المؤقتة".format(Locale.US, mb)
         } else {
           "الذاكرة المؤقتة فارغة بالفعل"
         },

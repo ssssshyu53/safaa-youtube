@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -45,12 +46,15 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.ShieldTriggerReason
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -70,10 +74,10 @@ enum class ManualVisualOverride {
 }
 
 /**
- * Honest On-Device Compose thumbnail shield (used in Home feed, Related videos, and Mini-Player).
- * - In [VisualShieldMode.MANUAL_ONLY] (default): renders crisp thumbnails immediately with zero ML overhead.
- * - In [VisualShieldMode.ALL_FACES]: blurs ONLY when Google ML Kit detects a real human face,
- *   strictly respecting the Trusted Channels whitelist.
+ * HaramBlur-Style On-Device Compose Thumbnail Shield (Home, Related Videos, Mini-Player, Shorts):
+ * - Blur-First: starts blurred when auto-protection is enabled, scans via NudeNet v3 + InsightFace
+ *   + ML Kit on `Dispatchers.Default`, and smoothly unblurs ONLY when confirmed safe.
+ * - Strictly respects Trusted Channels whitelist and `MANUAL_ONLY` mode.
  */
 @Composable
 fun VisualShieldThumbnail(
@@ -81,40 +85,41 @@ fun VisualShieldThumbnail(
   contentDescription: String?,
   engine: SafaaVisualShieldEngine,
   mode: VisualShieldMode,
+  strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   channelWhitelisted: Boolean = false,
   modifier: Modifier = Modifier,
   contentScale: ContentScale = ContentScale.Crop,
 ) {
-  val activeProtection = mode == VisualShieldMode.ALL_FACES && !channelWhitelisted && imageUrl.isNotBlank()
-  var isBlurred by remember(imageUrl, activeProtection, mode) {
-    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode) else false
+  val activeProtection = mode != VisualShieldMode.MANUAL_ONLY && !channelWhitelisted && imageUrl.isNotBlank()
+  var isBlurred by remember(imageUrl, activeProtection, mode, strictness) {
+    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode, strictness) else false
     mutableStateOf(cached ?: activeProtection)
   }
-  var isConfirmedBlocked by remember(imageUrl, activeProtection, mode) {
-    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode) else false
+  var isConfirmedBlocked by remember(imageUrl, activeProtection, mode, strictness) {
+    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode, strictness) else false
     mutableStateOf(cached == true)
   }
 
-  LaunchedEffect(imageUrl, activeProtection, mode) {
+  LaunchedEffect(imageUrl, activeProtection, mode, strictness) {
     if (!activeProtection) {
       isBlurred = false
       isConfirmedBlocked = false
       return@LaunchedEffect
     }
-    val cached = engine.getCachedThumbnailDecision(imageUrl, mode)
+    val cached = engine.getCachedThumbnailDecision(imageUrl, mode, strictness)
     if (cached != null) {
       isBlurred = cached
       isConfirmedBlocked = cached
       return@LaunchedEffect
     }
-    val shouldBlur = engine.shouldBlurThumbnailUrl(imageUrl, mode)
+    val shouldBlur = engine.shouldBlurThumbnailUrl(imageUrl, mode, strictness)
     isBlurred = shouldBlur
     isConfirmedBlocked = shouldBlur
   }
 
   Box(modifier = modifier) {
     val imageModifier = if (isBlurred && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      Modifier.fillMaxSize().blur(22.dp)
+      Modifier.fillMaxSize().blur(24.dp)
     } else {
       Modifier.fillMaxSize()
     }
@@ -133,17 +138,17 @@ fun VisualShieldThumbnail(
           .fillMaxSize()
           .background(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              colorScheme.background.copy(alpha = 0.42f)
+              colorScheme.background.copy(alpha = 0.48f)
             } else {
-              colorScheme.background.copy(alpha = 0.92f)
+              colorScheme.background.copy(alpha = 0.94f)
             },
           ),
       )
       if (isConfirmedBlocked) {
         Surface(
-          color = colorScheme.surface.copy(alpha = 0.90f),
+          color = colorScheme.surface.copy(alpha = 0.92f),
           shape = CircleShape,
-          border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
+          border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.50f)),
           modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(6.dp)
@@ -164,25 +169,42 @@ fun VisualShieldThumbnail(
 }
 
 /**
- * Real-time On-Device Video Frame Shielding Effect:
- * - Samples `TextureView.getBitmap(224, 224)` every 300ms while playing.
- * - Runs ML Kit + ONNX strictly off the Main Thread (`Dispatchers.Default`).
- * - Applies hardware `RenderEffect.createBlurEffect` on Android 12+ (API 31+) directly onto
- *   `PlayerView` with 1.5s cooldown/hysteresis, and reports [onShieldActiveChanged] for the
- *   sleek frosted/opaque veil overlay while audio keeps playing uninterrupted.
+ * Real-time On-Device HaramBlur Video Frame Shielding Effect:
+ * - **Pre-Blur Protection**: starts blurred immediately on new videos until the first dual-model
+ *   frame scan completes, preventing even a single unblurred flash of inappropriate frames.
+ * - **Zero-GC Double-Buffered Capture**: reuses two pre-allocated `320x320` bitmaps with
+ *   `TextureView.getBitmap(bitmap)` every 250ms while playing.
+ * - Runs NudeNet v3 + InsightFace + ML Kit off Main Thread (`Dispatchers.Default`).
+ * - Applies hardware `RenderEffect.createBlurEffect` on API 31+ with 1.5s–2.0s hysteresis cooldown.
  */
 @Composable
 fun VideoVisualShieldEffect(
   playerViewRef: PlayerView?,
   isPlaying: Boolean,
   mode: VisualShieldMode,
+  strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   isChannelWhitelisted: Boolean,
   manualOverride: ManualVisualOverride,
   engine: SafaaVisualShieldEngine,
+  videoKey: String? = null,
   onShieldActiveChanged: (Boolean) -> Unit,
+  onTriggerReasonChanged: (ShieldTriggerReason) -> Unit = {},
 ) {
-  var lastDetectedAtMs by remember(playerViewRef) { mutableLongStateOf(0L) }
-  var isShieldActive by remember(playerViewRef) { mutableStateOf(false) }
+  val autoShieldActive = mode != VisualShieldMode.MANUAL_ONLY && !isChannelWhitelisted
+  var lastDetectedAtMs by remember(playerViewRef, videoKey) { mutableLongStateOf(0L) }
+  var isShieldActive by remember(playerViewRef, videoKey) {
+    mutableStateOf(
+      manualOverride == ManualVisualOverride.FORCE_BLUR ||
+        (autoShieldActive && manualOverride == ManualVisualOverride.AUTO)
+    )
+  }
+
+  val frameBuffers = remember {
+    arrayOf(
+      Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888),
+      Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888),
+    )
+  }
 
   fun applyHardwareBlur(view: PlayerView?, active: Boolean) {
     if (view == null) return
@@ -190,7 +212,7 @@ fun VideoVisualShieldEffect(
       runCatching {
         view.setRenderEffect(
           if (active) {
-            RenderEffect.createBlurEffect(52f, 52f, Shader.TileMode.CLAMP)
+            RenderEffect.createBlurEffect(56f, 56f, Shader.TileMode.CLAMP)
           } else {
             null
           },
@@ -199,10 +221,19 @@ fun VideoVisualShieldEffect(
     }
   }
 
+  DisposableEffect(Unit) {
+    onDispose {
+      frameBuffers.forEach { bmp ->
+        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+      }
+    }
+  }
+
   DisposableEffect(playerViewRef) {
     onDispose {
       applyHardwareBlur(playerViewRef, false)
       onShieldActiveChanged(false)
+      onTriggerReasonChanged(ShieldTriggerReason.NONE)
     }
   }
 
@@ -210,60 +241,81 @@ fun VideoVisualShieldEffect(
     playerViewRef,
     isPlaying,
     mode,
+    strictness,
     isChannelWhitelisted,
     manualOverride,
+    videoKey,
   ) {
-    // Handle explicit manual overrides & MANUAL_ONLY / whitelisted bypass immediately
     when {
       manualOverride == ManualVisualOverride.FORCE_BLUR -> {
         isShieldActive = true
         applyHardwareBlur(playerViewRef, true)
         onShieldActiveChanged(true)
+        onTriggerReasonChanged(ShieldTriggerReason.NONE)
         return@LaunchedEffect
       }
-      manualOverride == ManualVisualOverride.FORCE_SHOW ||
-        mode == VisualShieldMode.MANUAL_ONLY ||
-        isChannelWhitelisted -> {
+      manualOverride == ManualVisualOverride.FORCE_SHOW || !autoShieldActive -> {
         lastDetectedAtMs = 0L
         isShieldActive = false
         applyHardwareBlur(playerViewRef, false)
         onShieldActiveChanged(false)
+        onTriggerReasonChanged(ShieldTriggerReason.NONE)
         return@LaunchedEffect
       }
     }
 
-    // Auto real-time Google ML Kit Face Detection every 300ms while playing (ALL_FACES mode)
+    // Pre-blur until first real frame scan confirms frame safety
+    var hasCompletedFirstScan = false
+    if (!isShieldActive) {
+      isShieldActive = true
+      applyHardwareBlur(playerViewRef, true)
+      onShieldActiveChanged(true)
+    }
+
+    val cooldownMs = SafaaVisualShieldEngine.cooldownMsFor(strictness)
+    var bufferIdx = 0
+
     while (isActive) {
       if (isPlaying && playerViewRef != null) {
         val textureView = playerViewRef.videoSurfaceView as? TextureView
-        val frameBitmap = if (textureView != null && textureView.isAvailable) {
-          runCatching { textureView.getBitmap(224, 224) }.getOrNull()
+        val targetBmp = frameBuffers[bufferIdx]
+        val captured = if (textureView != null && textureView.isAvailable && !targetBmp.isRecycled) {
+          runCatching { textureView.getBitmap(targetBmp) }.getOrNull()
         } else {
           null
         }
 
-        if (frameBitmap != null) {
-          val scan = engine.analyzeVideoFrame(frameBitmap, mode)
+        if (captured != null) {
+          bufferIdx = 1 - bufferIdx
+          val scan = engine.analyzeVideoFrame(
+            frameBitmap = captured,
+            mode = mode,
+            strictness = strictness,
+            recycleAfterScan = false,
+          )
+          hasCompletedFirstScan = true
           val nowMs = SystemClock.elapsedRealtime()
           if (scan.shouldBlur) {
             lastDetectedAtMs = nowMs
+            onTriggerReasonChanged(scan.reason)
           }
           val nextActive = SafaaVisualShieldEngine.shouldKeepBlurActive(
             detectedNow = scan.shouldBlur,
             lastDetectedAtMs = lastDetectedAtMs,
             nowMs = nowMs,
+            cooldownMs = cooldownMs,
           )
+          if (!nextActive) {
+            onTriggerReasonChanged(ShieldTriggerReason.NONE)
+          }
           if (nextActive != isShieldActive) {
             isShieldActive = nextActive
             applyHardwareBlur(playerViewRef, nextActive)
             onShieldActiveChanged(nextActive)
           }
         }
-      } else {
-        // Keep existing blur if paused on a blocked frame, otherwise ensure cleared
-        if (!isShieldActive) {
-          applyHardwareBlur(playerViewRef, false)
-        }
+      } else if (hasCompletedFirstScan && !isShieldActive) {
+        applyHardwareBlur(playerViewRef, false)
       }
       delay(SafaaVisualShieldEngine.VIDEO_FRAME_SAMPLE_INTERVAL_MS)
     }
@@ -277,6 +329,7 @@ fun VideoVisualShieldEffect(
 fun VideoVisualShieldVeil(
   visible: Boolean,
   isManualBlur: Boolean,
+  triggerReason: ShieldTriggerReason = ShieldTriggerReason.NONE,
   onTemporaryReveal: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -288,9 +341,14 @@ fun VideoVisualShieldVeil(
   ) {
     val colorScheme = MaterialTheme.colorScheme
     val veilColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      colorScheme.background.copy(alpha = 0.62f)
+      colorScheme.background.copy(alpha = 0.68f)
     } else {
       colorScheme.background.copy(alpha = 0.96f)
+    }
+    val titleText = when {
+      isManualBlur -> "التمويه اليدوي مفعّل"
+      triggerReason != ShieldTriggerReason.NONE -> triggerReason.arabicMessage
+      else -> "صفاء البصري مفعّل"
     }
     Box(
       modifier = Modifier
@@ -319,10 +377,11 @@ fun VideoVisualShieldVeil(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = if (isManualBlur) "التمويه اليدوي مفعّل" else "صفاء البصري مفعّل",
+              text = titleText,
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
               color = colorScheme.onSurface,
+              textAlign = TextAlign.Center,
             )
           }
           Spacer(modifier = Modifier.height(4.dp))

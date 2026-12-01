@@ -22,20 +22,52 @@ enum class VisualShieldMode(
   val arabicTitle: String,
   val arabicDescription: String,
 ) {
-  MANUAL_ONLY(
-    id = "manual_only",
-    arabicTitle = "إيقاف التمويه التلقائي (تمويه يدوي فقط)",
-    arabicDescription = "بدون تمويه تلقائي للصور أو الفيديوهات. يمكنك تشغيل التمويه يدوياً في أي لحظة عبر زر العين (تمويه) داخل المشغل.",
+  WOMEN_ONLY(
+    id = "women_only",
+    arabicTitle = "حجب النساء والمشاهد غير اللائقة (ذكاء اصطناعي)",
+    arabicDescription = "يموّه صور ومقاطع النساء والمشاهد غير اللائقة تلقائياً 100% محلياً عبر NudeNet v3 + InsightFace + ML Kit، مع إبقاء وجوه الرجال والمشايخ واضحة.",
   ),
   ALL_FACES(
     id = "all_faces",
-    arabicTitle = "حجب جميع الوجوه (ML Kit الحقيقي فقط)",
-    arabicDescription = "يستخدم Google ML Kit الدقيق على جهازك لطمس أي وجه بشري فعلي تلقائياً بدون تخمين عشوائي، مع استثناء القنوات الموثوقة.",
+    arabicTitle = "حجب جميع الوجوه والمشاهد (متشدد)",
+    arabicDescription = "يطمس جميع الوجوه البشرية وأي مشهد نسائي أو غير لائق تلقائياً على جهازك، مع استثناء القنوات الموثوقة.",
+  ),
+  MANUAL_ONLY(
+    id = "manual_only",
+    arabicTitle = "تمويه يدوي فقط (زر العين)",
+    arabicDescription = "بدون تمويه تلقائي للصور أو الفيديوهات. يمكنك تشغيل التمويه يدوياً في أي لحظة عبر زر العين داخل المشغل.",
   );
 
   companion object {
     fun fromId(id: String?): VisualShieldMode =
-      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MANUAL_ONLY
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: WOMEN_ONLY
+  }
+}
+
+enum class VisualShieldStrictness(
+  val id: String,
+  val arabicLabel: String,
+  val arabicDescription: String,
+) {
+  BALANCED(
+    id = "balanced",
+    arabicLabel = "متوازن",
+    arabicDescription = "دقة عالية مع أقل نسبة خطأ على وجوه الرجال",
+  ),
+  STRICT(
+    id = "strict",
+    arabicLabel = "صارم (HaramBlur)",
+    arabicDescription = "حجب فوري للنساء من الوجه أو الجسم مع حماية قوية للصور والفيديو",
+  ),
+  ULTRA(
+    id = "ultra",
+    arabicLabel = "أقصى تشدد",
+    arabicDescription = "أقل عتبة حساسية لحجب أي اشتباه فوري بدون تساهل",
+  );
+
+  companion object {
+    fun fromId(id: String?): VisualShieldStrictness =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: STRICT
   }
 }
 
@@ -44,7 +76,8 @@ data class AppSettings(
   val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
   val prefetchShortsEnabled: Boolean = true,
   val dataSaverEnabled: Boolean = false,
-  val visualShieldMode: VisualShieldMode = VisualShieldMode.MANUAL_ONLY,
+  val visualShieldMode: VisualShieldMode = VisualShieldMode.WOMEN_ONLY,
+  val visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   val whitelistedChannels: Set<String> = emptySet(),
   val whitelistAutoOriginalAudio: Boolean = true,
   val skipSponsor: Boolean = true,
@@ -58,7 +91,7 @@ data class AppSettings(
   val recentSearches: List<String> = emptyList(),
 ) {
   val isAutoVisualShieldActive: Boolean
-    get() = visualShieldMode == VisualShieldMode.ALL_FACES
+    get() = visualShieldMode != VisualShieldMode.MANUAL_ONLY
 
   fun enabledSponsorCategories(): Set<SponsorCategory> = buildSet {
     if (skipSponsor) add(SponsorCategory.SPONSOR)
@@ -95,6 +128,7 @@ class SettingsRepository(private val context: Context) {
       prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
       dataSaverEnabled = prefs[KEY_DATA_SAVER_ENABLED] ?: false,
       visualShieldMode = VisualShieldMode.fromId(prefs[KEY_VISUAL_SHIELD_MODE]),
+      visualShieldStrictness = VisualShieldStrictness.fromId(prefs[KEY_VISUAL_SHIELD_STRICTNESS]),
       whitelistedChannels = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet(),
       whitelistAutoOriginalAudio = prefs[KEY_WHITELIST_AUTO_ORIGINAL_AUDIO] ?: true,
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
@@ -128,6 +162,10 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setVisualShieldMode(mode: VisualShieldMode) {
     context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_MODE] = mode.id }
+  }
+
+  suspend fun setVisualShieldStrictness(strictness: VisualShieldStrictness) {
+    context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_STRICTNESS] = strictness.id }
   }
 
   suspend fun setWhitelistAutoOriginalAudio(enabled: Boolean) {
@@ -238,6 +276,7 @@ class SettingsRepository(private val context: Context) {
     private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
     private val KEY_DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     private val KEY_VISUAL_SHIELD_MODE = stringPreferencesKey("visual_shield_mode")
+    private val KEY_VISUAL_SHIELD_STRICTNESS = stringPreferencesKey("visual_shield_strictness")
     private val KEY_WHITELISTED_CHANNELS = stringSetPreferencesKey("whitelisted_channels")
     private val KEY_WHITELIST_AUTO_ORIGINAL_AUDIO = booleanPreferencesKey("whitelist_auto_original_audio")
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")

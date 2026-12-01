@@ -17,6 +17,12 @@ import com.example.data.SponsorBlockManager
 import com.example.player.PlaybackController
 import com.example.vision.SafaaVisualShieldEngine
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * Process-scoped state holder for the embedded YouTube WebView so navigating to the native
@@ -38,20 +44,7 @@ class WebSessionPersistence {
 class SafaaContainer private constructor(appContext: Context) {
 
   private val applicationContext: Context = appContext.applicationContext
-
-  init {
-    OkHttpDownloader.getInstance().cookieProvider = { targetUrl ->
-      runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
-    }
-  }
-
-  /** Returns true when the active network is metered (cellular / mobile hotspot). */
-  fun isOnMeteredMobileNetwork(): Boolean {
-    return runCatching {
-      val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-      cm?.isActiveNetworkMetered ?: false
-    }.getOrDefault(false)
-  }
+  private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   val mediaCache: SimpleCache = SimpleCache(
     File(appContext.cacheDir, MEDIA_CACHE_DIR_NAME).apply { mkdirs() },
@@ -64,6 +57,29 @@ class SafaaContainer private constructor(appContext: Context) {
   val sponsorBlockManager: SponsorBlockManager = SponsorBlockManager()
 
   val settingsRepository: SettingsRepository = SettingsRepository(appContext)
+
+  /** Returns true when the active network is metered (cellular / mobile hotspot). */
+  fun isOnMeteredMobileNetwork(): Boolean {
+    return runCatching {
+      val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      cm?.isActiveNetworkMetered ?: false
+    }.getOrDefault(false)
+  }
+
+  init {
+    val downloader = OkHttpDownloader.getInstance()
+    downloader.cookieProvider = { targetUrl ->
+      runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
+    }
+    containerScope.launch {
+      settingsRepository.settingsFlow
+        .map { it.passCookiesToExtractor }
+        .distinctUntilChanged()
+        .collect { enabled ->
+          downloader.enableAccountCookies = enabled
+        }
+    }
+  }
 
   val cloudVocalRepository: CloudVocalRepository = CloudVocalRepository(
     cacheDir = appContext.cacheDir,

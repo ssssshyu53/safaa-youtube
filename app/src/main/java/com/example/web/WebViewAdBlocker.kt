@@ -255,9 +255,11 @@ object WebViewAdBlocker {
           '.ad-interrupting,',
           '.ad-container,',
           '.video-ads { display: none !important; height: 0 !important; visibility: hidden !important; }',
-          'body.safaa-visual-shield-on img[src*="i.ytimg.com"]:not([data-safaa-visual="safe"]),',
+          'body.safaa-visual-shield-on img[src*="ytimg.com"]:not([data-safaa-visual="safe"]),',
           'body.safaa-visual-shield-on img[src*="yt3.ggpht.com"]:not([data-safaa-visual="safe"]),',
-          'body.safaa-visual-shield-on img[src*="yt3.googleusercontent.com"]:not([data-safaa-visual="safe"]) {',
+          'body.safaa-visual-shield-on img[src*="yt3.googleusercontent.com"]:not([data-safaa-visual="safe"]),',
+          'body.safaa-visual-shield-on img[src*="lh3.googleusercontent.com"]:not([data-safaa-visual="safe"]),',
+          'body.safaa-visual-shield-on video {',
           '  filter: blur(22px) brightness(0.75) !important;',
           '  transition: filter 0.2s ease !important;',
           '}',
@@ -413,9 +415,10 @@ object WebViewAdBlocker {
       function isScanEligibleImage(img) {
         if (!img || !img.src) return false;
         var s = img.src;
-        return s.indexOf('i.ytimg.com') !== -1 ||
+        return s.indexOf('ytimg.com') !== -1 ||
           s.indexOf('yt3.ggpht.com') !== -1 ||
-          s.indexOf('yt3.googleusercontent.com') !== -1;
+          s.indexOf('yt3.googleusercontent.com') !== -1 ||
+          s.indexOf('lh3.googleusercontent.com') !== -1;
       }
 
       function markBlockedOverlay(img, blocked) {
@@ -490,7 +493,7 @@ object WebViewAdBlocker {
         try {
           if (!visualShieldEnabled) return;
           ensureIntersectionObserver();
-          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]');
+          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"], img[src*="lh3.googleusercontent.com"]');
           for (var i = 0; i < imgs.length; i++) {
             var img = imgs[i];
             var src = img.src;
@@ -542,7 +545,7 @@ object WebViewAdBlocker {
           for (var k = 0; k < keys.length; k++) {
             visualDecisionMap[keys[k]] = resultsObj[keys[k]];
           }
-          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"]');
+          var imgs = document.querySelectorAll('img[src*="ytimg.com"], img[src*="yt3.ggpht.com"], img[src*="yt3.googleusercontent.com"], img[src*="lh3.googleusercontent.com"]');
           for (var i = 0; i < imgs.length; i++) {
             var d = visualDecisionMap[imgs[i].src];
             if (d) {

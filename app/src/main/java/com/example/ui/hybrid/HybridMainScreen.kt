@@ -47,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
@@ -150,6 +154,30 @@ fun HybridMainScreen(
       webController.resumeWebView()
     } else if (hasMountedWebTab) {
       webController.pauseAllMediaAndWebView()
+    }
+  }
+
+  // Also resume WebView cleanly when returning from PlayerScreen/ShortsScreen back to WEB tab
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, selectedTab, hasMountedWebTab) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          if (selectedTab == SafaaBottomTab.WEB && hasMountedWebTab) {
+            webController.resumeWebView()
+          }
+        }
+        Lifecycle.Event.ON_PAUSE -> {
+          if (hasMountedWebTab) {
+            webController.pauseAllMediaAndWebView()
+          }
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
     }
   }
 
@@ -258,6 +286,7 @@ fun HybridMainScreen(
             controller = webController,
             userAgentMode = settings.userAgentMode,
             visualShieldMode = settings.visualShieldMode,
+            visualShieldStrictness = settings.visualShieldStrictness,
             visualShieldEngine = container.visualShieldEngine,
             activeChannelLabel = activeChannelLabel,
             isCurrentChannelWhitelisted = isChannelWhitelisted,
@@ -348,6 +377,7 @@ private fun WebBrowseTabContent(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
   visualShieldMode: com.example.data.VisualShieldMode,
+  visualShieldStrictness: com.example.data.VisualShieldStrictness,
   visualShieldEngine: SafaaVisualShieldEngine,
   activeChannelLabel: String,
   isCurrentChannelWhitelisted: Boolean,
@@ -468,6 +498,7 @@ private fun WebBrowseTabContent(
       controller = controller,
       userAgentMode = userAgentMode,
       visualShieldMode = visualShieldMode,
+      visualShieldStrictness = visualShieldStrictness,
       visualShieldEngine = visualShieldEngine,
       isCurrentChannelWhitelisted = isCurrentChannelWhitelisted,
       onVideoSelected = onVideoIntercepted,
@@ -511,6 +542,7 @@ private fun SafaaMiniPlayerBar(
           contentDescription = bundle.title,
           engine = visualShieldEngine,
           mode = settings.visualShieldMode,
+          strictness = settings.visualShieldStrictness,
           channelWhitelisted = settings.isChannelWhitelisted(bundle.uploaderName),
           contentScale = ContentScale.Crop,
           modifier = Modifier

@@ -389,4 +389,12 @@ class HybridWebViewSecurityAndAdBlockTest {
       bundle.videoOptions.any { it.codec.contains("av01", ignoreCase = true) },
     )
   }
+
+  @Test
+  fun adBlockJs_coversAllYouTubeImageHostsAndInlineHoverVideoBlur() {
+    val js = WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS
+    assertTrue(js.contains("body.safaa-visual-shield-on img[src*=\"ytimg.com\"]"))
+    assertTrue(js.contains("body.safaa-visual-shield-on img[src*=\"lh3.googleusercontent.com\"]"))
+    assertTrue(js.contains("body.safaa-visual-shield-on video"))
+  }
 }

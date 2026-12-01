@@ -97,12 +97,17 @@ jobs:
               -dname "CN=Safaa Release,O=SafaaAudio,C=US"
           fi
 
-      - name: Run Unit Tests (Cloud HLS API, H.264 Codec Selection, SponsorBlock, Security)
+      - name: Verify Bundled ONNX Visual Shield Models (NudeNet v3 + InsightFace)
+        run: |
+          echo "c15d8273adad2d0a92f014cc69ab2d6c311a06777a55545f2c4eb46f51911f0f  app/src/main/assets/nudenet_320n.onnx" | sha256sum -c -
+          echo "4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb  app/src/main/assets/genderage.onnx" | sha256sum -c -
+
+      - name: Run Unit Tests (Cloud HLS API, HaramBlur Dual ONNX, H.264 Codec Selection, SponsorBlock, Security)
         run: |
           gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       # ====================================================================
-      # Stage 2: Build & Verify Signed Lightweight Debug & Release APKs
+      # Stage 2: Build & Verify Signed Debug & Release APKs + 16KB Alignment
       # ====================================================================
       - name: Build & Verify Debug & Release APKs
         run: |
@@ -115,6 +120,26 @@ jobs:
             echo "Verifying $apk..."
             "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
           done
+          python3 - <<'PYEOF'
+          import glob, zipfile, struct, sys
+          release_apks = glob.glob("release-apks/*release*.apk")
+          assert release_apks, "No release APK found"
+          for apk_path in release_apks:
+              print(f"Checking 16KB ELF alignment inside {apk_path}...")
+              with zipfile.ZipFile(apk_path) as zf:
+                  for info in zf.infolist():
+                      if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so"):
+                          data = zf.read(info.filename)
+                          e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                          e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                          aligns = []
+                          for i in range(e_phnum):
+                              off = e_phoff + i * e_phentsize
+                              if struct.unpack_from("<I", data, off)[0] == 1:
+                                  aligns.append(struct.unpack_from("<Q", data, off + 48)[0])
+                          print(f"  {info.filename}: PT_LOAD={[hex(a) for a in aligns]}")
+                          assert aligns and all(a >= 0x4000 for a in aligns), f"Non-16KB aligned: {info.filename}"
+          PYEOF
           ls -lh release-apks/
 
       # ====================================================================
@@ -131,14 +156,13 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.0-${{ github.run_number }}
-          name: "Safaa v4.0.0 Cloud HLS (Build #${{ github.run_number }})"
+          tag_name: v5.0.0-${{ github.run_number }}
+          name: "Safaa v5.0.0 HaramBlur AI + Cloud HLS (Build #${{ github.run_number }})"
           body: |
-            ## Safaa v4.0.0 — Cloud BS-RoFormer HLS Edition
-            - Lightweight, 16KB-aligned signed APK with stable update certificate.
-            - Unthrottled parallel 1 MB Chunked Range audio downloads (`ANDROID_VR` / `IOS` Opus).
-            - Direct InnerTube Home/Search/Shorts feed with offline fallback cache.
-            - Honest on-device Visual Shield (Manual Eye button default + ML Kit Face Blur option).
+            ## Safaa v5.0.0 — HaramBlur Dual-Model Visual Shield + Cloud BS-RoFormer HLS
+            - Real 100% on-device Woman & Awrah Blocking Engine (`NudeNet v3 320n.onnx` + `InsightFace genderage.onnx` + `ML Kit`) enabled by default with Balanced / Strict / Ultra levels.
+            - 16KB-aligned (`0x4000`) ONNX Runtime 1.22.0 verified in CI.
+            - Fixed audio music-leak in `AI_VOCALS` mode (`FilteringMediaSource`), cookie privacy enforcement, Shorts/WebView lifecycle resume, and cancellable OkHttp calls.
           files: |
             release-apks/*.apk
           make_latest: true

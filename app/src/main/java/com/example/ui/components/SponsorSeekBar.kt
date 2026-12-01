@@ -207,9 +207,9 @@ fun formatDurationMs(ms: Long): String {
   val minutes = (totalSeconds % 3600L) / 60L
   val seconds = totalSeconds % 60L
   return if (hours > 0L) {
-    "%d:%02d:%02d".format(hours, minutes, seconds)
+    "%d:%02d:%02d".format(java.util.Locale.US, hours, minutes, seconds)
   } else {
-    "%02d:%02d".format(minutes, seconds)
+    "%02d:%02d".format(java.util.Locale.US, minutes, seconds)
   }
 }
 
@@ -218,8 +218,8 @@ fun formatDurationSeconds(seconds: Long): String = formatDurationMs(seconds * 10
 fun formatViewCountArabic(views: Long): String {
   return when {
     views <= 0L -> ""
-    views >= 1_000_000L -> "%.1f مليون مشاهدة".format(views / 1_000_000.0)
-    views >= 1_000L -> "%.1f ألف مشاهدة".format(views / 1_000.0)
+    views >= 1_000_000L -> "%.1f مليون مشاهدة".format(java.util.Locale.US, views / 1_000_000.0)
+    views >= 1_000L -> "%.1f ألف مشاهدة".format(java.util.Locale.US, views / 1_000.0)
     else -> "$views مشاهدة"
   }
 }

@@ -84,7 +84,9 @@ class PlayerViewModel(
     val existing = playbackController.snapshot.value.currentBundle
     val requestedId = NewPipeRepository.extractYouTubeVideoId(url)
     if (existing != null && requestedId != null && existing.videoId == requestedId &&
-      !playbackController.snapshot.value.isShortsMode
+      !playbackController.snapshot.value.isShortsMode &&
+      playbackController.isReadyOrPreparing() &&
+      playbackController.snapshot.value.playerErrorMessage == null
     ) {
       _loadState.value = StreamLoadState.Ready(existing)
       populateRelatedVideos(existing)

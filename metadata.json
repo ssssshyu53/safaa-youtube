@@ -1,6 +1,6 @@
 {
   "name": "صفاء",
-  "description": "مشغّل يوتيوب بدون إعلانات مع عزل موسيقى احترافي محلياً على الهاتف باستخدام نموذج MDX-Net (Kim_Vocal_2.onnx) ودعم SponsorBlock.",
+  "description": "مشغّل يوتيوب هجين بدون إعلانات مع عزل موسيقي سحابي (BS-RoFormer + HLS) ومحرك صفاء البصري المدمج محلياً لحجب النساء والمشاهد غير اللائقة (NudeNet v3 + InsightFace + ML Kit) ودعم SponsorBlock.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

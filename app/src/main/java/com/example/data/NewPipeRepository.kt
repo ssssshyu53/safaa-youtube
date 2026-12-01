@@ -3,6 +3,8 @@ package com.example.data
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -87,6 +89,7 @@ class NewPipeRepository(
 
   private val preExtractedBundles = ConcurrentHashMap<String, CachedBundleEntry>()
   private val homeCategoryCache = ConcurrentHashMap<String, List<VideoSearchResult>>()
+  private val diskCacheLock = Any()
   private val cacheJson = Json {
     ignoreUnknownKeys = true
     isLenient = true
@@ -118,12 +121,14 @@ class NewPipeRepository(
 
   private fun persistHomeCacheToDisk() {
     val file = homeCacheFile ?: return
-    runCatching {
-      val snapshot = homeCategoryCache.toMap()
-      val tmp = File(file.parentFile, "${file.name}.tmp")
-      tmp.writeText(cacheJson.encodeToString(snapshot))
-      if (file.exists()) file.delete()
-      tmp.renameTo(file)
+    synchronized(diskCacheLock) {
+      runCatching {
+        val snapshot = homeCategoryCache.toMap()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(cacheJson.encodeToString(snapshot))
+        if (file.exists()) file.delete()
+        tmp.renameTo(file)
+      }
     }
   }
 
@@ -334,7 +339,10 @@ class NewPipeRepository(
 
     val videoOnlyOptions = mapVideoStreams(streamInfo.videoOnlyStreams, isVideoOnly = true)
     val progressiveFallback = mapVideoStreams(streamInfo.videoStreams, isVideoOnly = false)
-    val allVideoOptions = if (preferProgressive) {
+    val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
+    val lightestUploadAudio = selectLightestUploadAudioStream(streamInfo.audioStreams, durationMs)
+
+    val allVideoOptions = if (preferProgressive || (bestAudio == null && progressiveFallback.isNotEmpty())) {
       if (progressiveFallback.isNotEmpty()) progressiveFallback else videoOnlyOptions
     } else {
       if (videoOnlyOptions.isNotEmpty()) videoOnlyOptions else progressiveFallback
@@ -346,12 +354,10 @@ class NewPipeRepository(
 
     val defaultVideo = selectPreferredH264Default(allVideoOptions)
 
-    val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
-    val lightestUploadAudio = selectLightestUploadAudioStream(streamInfo.audioStreams, durationMs)
-    val audioUrl = if (preferProgressive && !defaultVideo.isVideoOnly) {
+    val audioUrl = if (!defaultVideo.isVideoOnly) {
       defaultVideo.url
     } else {
-      bestAudio?.content ?: defaultVideo.url
+      bestAudio?.content ?: progressiveFallback.firstOrNull()?.url ?: defaultVideo.url
     }
 
     val inferredUserAgent = InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(defaultVideo.url)
@@ -403,37 +409,50 @@ class NewPipeRepository(
     }
 
     val downloader = OkHttpDownloader.getInstance()
-    val webCookie = runCatching {
-      downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
-        ?.takeIf { it.isNotBlank() }
-        ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
-    }.getOrNull()
+    val webCookie = if (downloader.enableAccountCookies) {
+      runCatching {
+        downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
+          ?.takeIf { it.isNotBlank() }
+          ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
+      }.getOrNull()
+    } else {
+      null
+    }
 
-    fun isBundleVerifiedPlayable(bundle: ExtractedStreamBundle): Boolean {
+    suspend fun isBundleVerifiedPlayable(bundle: ExtractedStreamBundle): Boolean = coroutineScope {
       val ua = bundle.customUserAgent?.takeIf { it.isNotBlank() } ?: OkHttpDownloader.USER_AGENT
       val cookie = if (bundle.attachCookies) webCookie else null
-      val vOk = InnerTubeFallbackExtractor.verifyStreamPlayable(
-        streamUrl = bundle.selectedVideo.url,
-        userAgent = ua,
-        cookieHeader = cookie,
-        sendOriginHeaders = bundle.sendOriginHeaders,
-        originUrl = bundle.originUrl,
-        client = downloader.client,
-      )
-      if (!vOk) return false
-      if (bundle.audioStreamUrl == bundle.selectedVideo.url ||
-        InnerTubeFallbackExtractor.isHlsUrl(bundle.selectedVideo.url, bundle.selectedVideo.mimeType)
-      ) {
-        return true
+      val needsAudioProbe = bundle.audioStreamUrl != bundle.selectedVideo.url &&
+        !InnerTubeFallbackExtractor.isHlsUrl(bundle.selectedVideo.url, bundle.selectedVideo.mimeType)
+
+      val videoCheck = async {
+        InnerTubeFallbackExtractor.verifyStreamPlayable(
+          streamUrl = bundle.selectedVideo.url,
+          userAgent = ua,
+          cookieHeader = cookie,
+          sendOriginHeaders = bundle.sendOriginHeaders,
+          originUrl = bundle.originUrl,
+          client = downloader.client,
+        )
       }
-      return InnerTubeFallbackExtractor.verifyStreamPlayable(
-        streamUrl = bundle.audioStreamUrl,
-        userAgent = ua,
-        cookieHeader = cookie,
-        sendOriginHeaders = bundle.sendOriginHeaders,
-        originUrl = bundle.originUrl,
-        client = downloader.client,
-      )
+      val audioCheck = if (needsAudioProbe) {
+        async {
+          InnerTubeFallbackExtractor.verifyStreamPlayable(
+            streamUrl = bundle.audioStreamUrl,
+            userAgent = ua,
+            cookieHeader = cookie,
+            sendOriginHeaders = bundle.sendOriginHeaders,
+            originUrl = bundle.originUrl,
+            client = downloader.client,
+          )
+        }
+      } else {
+        null
+      }
+
+      val vOk = videoCheck.await()
+      val aOk = audioCheck?.await() ?: true
+      vOk && aOk
     }
 
     // 1. Live WebView-captured bundle (verified playable)

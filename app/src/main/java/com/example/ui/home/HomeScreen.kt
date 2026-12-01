@@ -72,6 +72,7 @@ import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
@@ -364,6 +365,7 @@ fun HomeScreen(
                 video = item,
                 visualShieldEngine = visualShieldEngine,
                 visualShieldMode = settings.visualShieldMode,
+                visualShieldStrictness = settings.visualShieldStrictness,
                 channelWhitelisted = settings.isChannelWhitelisted(item.uploaderName),
                 onClick = { dispatchResultClick(item) },
               )
@@ -475,6 +477,7 @@ fun HomeScreen(
                 video = video,
                 visualShieldEngine = visualShieldEngine,
                 visualShieldMode = settings.visualShieldMode,
+                visualShieldStrictness = settings.visualShieldStrictness,
                 channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
                 onClick = { dispatchResultClick(video) },
               )
@@ -491,6 +494,7 @@ fun YouTubeFeedVideoCard(
   video: VideoSearchResult,
   visualShieldEngine: SafaaVisualShieldEngine,
   visualShieldMode: VisualShieldMode,
+  visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -515,6 +519,7 @@ fun YouTubeFeedVideoCard(
         contentDescription = video.title,
         engine = visualShieldEngine,
         mode = visualShieldMode,
+        strictness = visualShieldStrictness,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -664,11 +669,15 @@ fun formatDurationSeconds(totalSec: Long): String {
   val h = totalSec / 3600
   val m = (totalSec % 3600) / 60
   val s = totalSec % 60
-  return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+  return if (h > 0) {
+    "%d:%02d:%02d".format(java.util.Locale.US, h, m, s)
+  } else {
+    "%d:%02d".format(java.util.Locale.US, m, s)
+  }
 }
 
 fun formatViewsCount(views: Long): String = when {
-  views >= 1_000_000L -> "%.1fM مشاهدة".format(views / 1_000_000.0)
-  views >= 1_000L -> "%.1fK مشاهدة".format(views / 1_000.0)
+  views >= 1_000_000L -> "%.1fM مشاهدة".format(java.util.Locale.US, views / 1_000_000.0)
+  views >= 1_000L -> "%.1fK مشاهدة".format(java.util.Locale.US, views / 1_000.0)
   else -> "$views مشاهدة"
 }

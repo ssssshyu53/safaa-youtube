@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.safaavocal.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "4.0.0"
+    versionCode = 5
+    versionName = "5.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -160,10 +160,9 @@ dependencies {
   // Hybrid YouTube WebView (Dark mode, X-Requested-With suppression)
   implementation(libs.androidx.webkit)
 
-  // On-Device Visual Shield ("صفاء البصري"): ML Kit Face Detection (100% 16KB-aligned)
+  // On-Device Visual Shield ("صفاء البصري"): ML Kit Face Detection + 16KB-aligned ONNX Runtime (NudeNet v3 + InsightFace GenderAge)
   implementation(libs.mlkit.face.detection)
-  // Unused until a verified local assets/gender_model.onnx is bundled (removes 70+ MB & non-16KB .so)
-  // implementation(libs.onnxruntime.android)
+  implementation(libs.onnxruntime.android)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

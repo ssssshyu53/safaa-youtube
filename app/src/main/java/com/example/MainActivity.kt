@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
     if (intent == null) return
     val rawCandidate: String? = when (intent.action) {
       Intent.ACTION_VIEW -> intent.dataString
-      Intent.ACTION_SEND -> if (intent.type == "text/plain") {
+      Intent.ACTION_SEND -> if (intent.type?.startsWith("text/plain", ignoreCase = true) == true) {
         intent.getStringExtra(Intent.EXTRA_TEXT)
       } else {
         null

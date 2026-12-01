@@ -4,16 +4,23 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.data.OkHttpDownloader
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -21,29 +28,41 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+enum class ShieldTriggerReason(val arabicMessage: String) {
+  NONE(""),
+  EXPLICIT_AWRAH("تم حجب مشهد غير مناسب (صفاء البصري AI)"),
+  FEMALE_BODY("تم حجب صورة/مشهد نسائي (صفاء البصري AI)"),
+  FEMALE_FACE("تم حجب وجه امرأة (صفاء البصري AI)"),
+  ANY_FACE("تم حجب وجه بشري (الوضع المتشدد)"),
+}
+
 data class FrameScanResult(
   val shouldBlur: Boolean,
   val faceCount: Int,
+  val reason: ShieldTriggerReason = ShieldTriggerReason.NONE,
 )
 
 /**
- * 100% Honest On-Device Visual Shield Engine ("صفاء البصري"):
- * - ZERO fake/random gender heuristics and ZERO remote unverified model downloads.
- * - [VisualShieldMode.MANUAL_ONLY] (default): never auto-blurs thumbnails or video frames; users
- *   control manual blur anytime via the Eye button in Player & Shorts.
- * - [VisualShieldMode.ALL_FACES]: uses genuine Google ML Kit Face Detection (`Dispatchers.Default`)
- *   to blur ONLY when an actual human face is detected with reliable size, strictly respecting the
- *   channel whitelist.
- * - Cleanly holds [genderModelEngine] ready for a future bundled `assets/gender_model.onnx`.
+ * 100% On-Device HaramBlur-Grade Dual-Model Visual Shield Engine ("صفاء البصري"):
+ *
+ * Combines 3 complementary local detectors (zero images ever leave the phone):
+ * 1. **NudeNet v3 (`nudenet_320n.onnx`)**: YOLOv8n anatomical/clothing & gender face detector
+ *    (`FACE_FEMALE`, `FEMALE_BREAST_COVERED/EXPOSED`, `BUTTOCKS_*`, `BELLY_EXPOSED`, etc.).
+ * 2. **Google ML Kit Face Detection**: high-speed multi-angle face bounding box detector.
+ * 3. **InsightFace (`genderage.onnx`)**: accurate facial gender classifier (`fc1[0] = Female`,
+ *    `fc1[1] = Male`) with `1.5x` head/hijab context framing.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SafaaVisualShieldEngine(
-  context: Context,
+  private val context: Context,
   private val httpClient: OkHttpClient = OkHttpDownloader.getInstance().client,
   val genderModelEngine: GenderModelEngine = AssetOnnxGenderModelEngine(context),
+  val nudeNetDetector: NudeNetDetector = AssetOnnxNudeNetDetector(context),
 ) {
-  private val thumbnailDispatcher = Dispatchers.Default.limitedParallelism(2)
+  private val appContext = context.applicationContext
+  private val thumbnailDispatcher = Dispatchers.Default.limitedParallelism(3)
   private val thumbnailDecisionCache = LruCache<String, Boolean>(THUMBNAIL_CACHE_CAPACITY)
+  private val inFlightThumbnailScans = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
   private val faceDetector: FaceDetector by lazy {
     val options = FaceDetectorOptions.Builder()
@@ -55,10 +74,17 @@ class SafaaVisualShieldEngine(
     FaceDetection.getClient(options)
   }
 
+  val isDualAiModelReady: Boolean
+    get() = nudeNetDetector.isModelAvailable && genderModelEngine.isModelAvailable
+
   /** Fast cache lookup for thumbnails (`null` = not scanned yet). */
-  fun getCachedThumbnailDecision(url: String, mode: VisualShieldMode): Boolean? {
+  fun getCachedThumbnailDecision(
+    url: String,
+    mode: VisualShieldMode,
+    strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+  ): Boolean? {
     if (mode == VisualShieldMode.MANUAL_ONLY) return false
-    return thumbnailDecisionCache.get(cacheKey(url, mode))
+    return thumbnailDecisionCache.get(cacheKey(url, mode, strictness))
   }
 
   fun clearThumbnailCache() {
@@ -66,52 +92,75 @@ class SafaaVisualShieldEngine(
   }
 
   /**
-   * Scans a YouTube thumbnail or channel avatar URL on the 2-worker pool with `LruCache(500)`.
-   * - In [VisualShieldMode.MANUAL_ONLY]: immediately returns `false` without network or ML overhead.
-   * - In [VisualShieldMode.ALL_FACES]: returns `true` ONLY when Google ML Kit detects a genuine face.
+   * Scans a YouTube thumbnail or channel avatar URL on the 3-worker pool with `LruCache(600)` and
+   * in-flight request deduplication.
+   *
+   * Shares Coil's memory/disk image pipeline first to eliminate duplicate network downloads, falling
+   * back to direct OkHttp download only if Coil fails. Never recycles Coil-owned bitmaps!
    */
   suspend fun shouldBlurThumbnailUrl(
     url: String,
     mode: VisualShieldMode,
+    strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   ): Boolean {
     if (mode == VisualShieldMode.MANUAL_ONLY) return false
     val cleanUrl = url.trim()
     if (!isAllowedThumbnailHost(cleanUrl)) return false
 
-    val key = cacheKey(cleanUrl, mode)
+    val key = cacheKey(cleanUrl, mode, strictness)
     thumbnailDecisionCache.get(key)?.let { return it }
 
-    return withContext(thumbnailDispatcher) {
-      thumbnailDecisionCache.get(key)?.let { return@withContext it }
+    inFlightThumbnailScans[key]?.let { existing ->
+      return runCatching { existing.await() }.getOrDefault(false)
+    }
 
-      val bitmap = downloadDownsampledBitmap(cleanUrl) ?: return@withContext false
+    val deferred = CompletableDeferred<Boolean>()
+    val raced = inFlightThumbnailScans.putIfAbsent(key, deferred)
+    if (raced != null) {
+      return runCatching { raced.await() }.getOrDefault(false)
+    }
 
-      val decision = try {
-        analyzeBitmapInternal(bitmap, mode).shouldBlur
-      } finally {
-        if (!bitmap.isRecycled) bitmap.recycle()
+    return try {
+      val decision = withContext(thumbnailDispatcher) {
+        thumbnailDecisionCache.get(key)?.let { return@withContext it }
+
+        val loaded = loadBitmapPreferringCoil(cleanUrl) ?: return@withContext false
+        try {
+          analyzeBitmapInternal(loaded.bitmap, mode, strictness).shouldBlur
+        } finally {
+          if (loaded.ownsBitmap && !loaded.bitmap.isRecycled) {
+            loaded.bitmap.recycle()
+          }
+        }
       }
-
       thumbnailDecisionCache.put(key, decision)
+      deferred.complete(decision)
       decision
+    } catch (t: Throwable) {
+      deferred.complete(false)
+      false
+    } finally {
+      inFlightThumbnailScans.remove(key, deferred)
     }
   }
 
   /**
-   * Analyzes a live `224x224` video frame captured from `TextureView.getBitmap(224, 224)` strictly
-   * on `Dispatchers.Default` and recycles [frameBitmap] upon completion.
+   * Analyzes a live video frame captured from `TextureView` on `Dispatchers.Default`.
+   * Set [recycleAfterScan] = `false` when using double-buffered reusable bitmaps.
    */
   suspend fun analyzeVideoFrame(
     frameBitmap: Bitmap,
     mode: VisualShieldMode,
+    strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+    recycleAfterScan: Boolean = false,
   ): FrameScanResult = withContext(Dispatchers.Default) {
     try {
       if (mode == VisualShieldMode.MANUAL_ONLY) {
-        return@withContext FrameScanResult(shouldBlur = false, faceCount = 0)
+        return@withContext FrameScanResult(shouldBlur = false, faceCount = 0, reason = ShieldTriggerReason.NONE)
       }
-      analyzeBitmapInternal(frameBitmap, mode)
+      analyzeBitmapInternal(frameBitmap, mode, strictness)
     } finally {
-      if (!frameBitmap.isRecycled) {
+      if (recycleAfterScan && !frameBitmap.isRecycled) {
         frameBitmap.recycle()
       }
     }
@@ -120,12 +169,42 @@ class SafaaVisualShieldEngine(
   private suspend fun analyzeBitmapInternal(
     bitmap: Bitmap,
     mode: VisualShieldMode,
+    strictness: VisualShieldStrictness,
   ): FrameScanResult {
     if (mode == VisualShieldMode.MANUAL_ONLY) {
-      return FrameScanResult(shouldBlur = false, faceCount = 0)
+      return FrameScanResult(shouldBlur = false, faceCount = 0, reason = ShieldTriggerReason.NONE)
     }
-    val faces = detectFacesSuspend(bitmap)
-    val realFaces = faces.filter { face ->
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+      return FrameScanResult(shouldBlur = false, faceCount = 0, reason = ShieldTriggerReason.NONE)
+    }
+
+    val thresholds = thresholdsFor(strictness)
+
+    // 1. Primary fast pass: NudeNet v3 (320n.onnx) detects awrah, female bodies, & clear female faces
+    val nudeNetDetections = if (nudeNetDetector.isModelAvailable) {
+      nudeNetDetector.detect(bitmap, minScore = 0.20f)
+    } else {
+      emptyList()
+    }
+
+    // Fast short-circuit if NudeNet already detects explicit awrah, female body, or confident female face
+    val earlyDecision = evaluateEnsembleDecision(
+      mode = mode,
+      strictness = strictness,
+      nudeNetDetections = nudeNetDetections,
+      faceGenderProbs = emptyList(),
+      mlKitFaceCount = 0,
+    )
+    if (earlyDecision.shouldBlur) {
+      return FrameScanResult(
+        shouldBlur = true,
+        faceCount = nudeNetDetections.count { it.label.isFemaleFace || it.label.isMaleFace },
+        reason = earlyDecision.reason,
+      )
+    }
+
+    // 2. Secondary pass: ML Kit face detection (with tiny-noise filter)
+    val mlKitFaces = detectFacesSuspend(bitmap).filter { face ->
       isReliableFaceBounds(
         boxWidth = face.boundingBox.width(),
         boxHeight = face.boundingBox.height(),
@@ -133,8 +212,109 @@ class SafaaVisualShieldEngine(
         imageHeight = bitmap.height,
       )
     }
-    val shouldBlur = evaluateVisualModeDecision(mode = mode, hasRealFace = realFaces.isNotEmpty())
-    return FrameScanResult(shouldBlur = shouldBlur, faceCount = realFaces.size)
+
+    if (mode == VisualShieldMode.ALL_FACES) {
+      val allDecision = evaluateEnsembleDecision(
+        mode = mode,
+        strictness = strictness,
+        nudeNetDetections = nudeNetDetections,
+        faceGenderProbs = emptyList(),
+        mlKitFaceCount = mlKitFaces.size,
+      )
+      return FrameScanResult(
+        shouldBlur = allDecision.shouldBlur,
+        faceCount = mlKitFaces.size,
+        reason = allDecision.reason,
+      )
+    }
+
+    // 3. Precision pass (WOMEN_ONLY): run InsightFace genderage.onnx on up to 4 candidate face boxes
+    val candidateRects = buildCandidateFaceRects(
+      mlKitFaces = mlKitFaces,
+      nudeNetDetections = nudeNetDetections,
+      imgW = bitmap.width,
+      imgH = bitmap.height,
+      maxFaces = 4,
+    )
+
+    val faceGenderProbs = ArrayList<Float>(candidateRects.size)
+    if (genderModelEngine.isModelAvailable && candidateRects.isNotEmpty()) {
+      for (rect in candidateRects) {
+        val pred = genderModelEngine.predictFaceInFrame(bitmap, rect) ?: continue
+        faceGenderProbs.add(pred.femaleProbability)
+        // Stop early as soon as any face confirms female above strictness threshold
+        if (pred.femaleProbability >= thresholds.genderFemaleDirect) {
+          return FrameScanResult(
+            shouldBlur = true,
+            faceCount = candidateRects.size,
+            reason = ShieldTriggerReason.FEMALE_FACE,
+          )
+        }
+      }
+    }
+
+    val finalDecision = evaluateEnsembleDecision(
+      mode = mode,
+      strictness = strictness,
+      nudeNetDetections = nudeNetDetections,
+      faceGenderProbs = faceGenderProbs,
+      mlKitFaceCount = mlKitFaces.size,
+    )
+    return FrameScanResult(
+      shouldBlur = finalDecision.shouldBlur,
+      faceCount = candidateRects.size.coerceAtLeast(mlKitFaces.size),
+      reason = finalDecision.reason,
+    )
+  }
+
+  private fun buildCandidateFaceRects(
+    mlKitFaces: List<Face>,
+    nudeNetDetections: List<NudeNetDetection>,
+    imgW: Int,
+    imgH: Int,
+    maxFaces: Int,
+  ): List<Rect> {
+    val rects = ArrayList<Rect>(maxFaces)
+    mlKitFaces
+      .sortedByDescending { it.boundingBox.width() * it.boundingBox.height() }
+      .take(maxFaces)
+      .forEach { rects.add(it.boundingBox) }
+
+    // Add NudeNet face detections that ML Kit might miss (profile/partial/hijab-framed faces)
+    if (rects.size < maxFaces) {
+      nudeNetDetections
+        .filter { (it.label.isFemaleFace || it.label.isMaleFace) && it.score >= 0.20f }
+        .sortedByDescending { it.score }
+        .forEach { det ->
+          if (rects.size >= maxFaces) return@forEach
+          val r = Rect(
+            (det.left * imgW).toInt().coerceIn(0, imgW - 1),
+            (det.top * imgH).toInt().coerceIn(0, imgH - 1),
+            (det.right * imgW).toInt().coerceIn(1, imgW),
+            (det.bottom * imgH).toInt().coerceIn(1, imgH),
+          )
+          if (r.width() >= MIN_FACE_PIXEL_DIM && r.height() >= MIN_FACE_PIXEL_DIM) {
+            val overlapsExisting = rects.any { existing -> rectIou(existing, r) > 0.35f }
+            if (!overlapsExisting) rects.add(r)
+          }
+        }
+    }
+    return rects
+  }
+
+  private fun rectIou(a: Rect, b: Rect): Float {
+    val interL = maxOf(a.left, b.left)
+    val interT = maxOf(a.top, b.top)
+    val interR = minOf(a.right, b.right)
+    val interB = minOf(a.bottom, b.bottom)
+    val iw = (interR - interL).coerceAtLeast(0)
+    val ih = (interB - interT).coerceAtLeast(0)
+    val interArea = iw.toFloat() * ih.toFloat()
+    if (interArea <= 0f) return 0f
+    val areaA = a.width().toFloat() * a.height().toFloat()
+    val areaB = b.width().toFloat() * b.height().toFloat()
+    val union = areaA + areaB - interArea
+    return if (union > 0f) interArea / union else 0f
   }
 
   private suspend fun detectFacesSuspend(bitmap: Bitmap): List<Face> =
@@ -148,6 +328,34 @@ class SafaaVisualShieldEngine(
           if (cont.isActive) cont.resume(emptyList())
         }
     }
+
+  private data class LoadedBitmap(
+    val bitmap: Bitmap,
+    val ownsBitmap: Boolean,
+  )
+
+  private suspend fun loadBitmapPreferringCoil(url: String): LoadedBitmap? {
+    val coilBitmap = runCatching {
+      val req = ImageRequest.Builder(appContext)
+        .data(url)
+        .size(320)
+        .allowHardware(false)
+        .build()
+      val result = appContext.imageLoader.execute(req)
+      if (result is SuccessResult) {
+        (result.drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled }
+      } else {
+        null
+      }
+    }.getOrNull()
+
+    if (coilBitmap != null) {
+      return LoadedBitmap(bitmap = coilBitmap, ownsBitmap = false)
+    }
+
+    val directBitmap = downloadDownsampledBitmap(url) ?: return null
+    return LoadedBitmap(bitmap = directBitmap, ownsBitmap = true)
+  }
 
   private suspend fun downloadDownsampledBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
     runCatching {
@@ -178,14 +386,41 @@ class SafaaVisualShieldEngine(
     }.getOrNull()
   }
 
-  private fun cacheKey(url: String, mode: VisualShieldMode): String = "${mode.id}|$url"
+  private fun cacheKey(
+    url: String,
+    mode: VisualShieldMode,
+    strictness: VisualShieldStrictness,
+  ): String = "${mode.id}|${strictness.id}|$url"
+
+  fun close() {
+    runCatching { faceDetector.close() }
+    runCatching { nudeNetDetector.close() }
+    runCatching { genderModelEngine.close() }
+  }
+
+  data class StrictnessThresholds(
+    val explicit: Float,
+    val bellyExposed: Float,
+    val femaleBreastCovered: Float,
+    val buttocksCovered: Float,
+    val nudenetFemaleFaceDirect: Float,
+    val nudenetFemaleFaceBorderline: Float,
+    val genderFemaleDirect: Float,
+    val genderFemaleConsensus: Float,
+  )
+
+  data class EnsembleDecision(
+    val shouldBlur: Boolean,
+    val reason: ShieldTriggerReason,
+  )
 
   companion object {
-    const val THUMBNAIL_CACHE_CAPACITY = 500
-    const val VIDEO_FRAME_SAMPLE_INTERVAL_MS = 300L
-    const val BLUR_COOLDOWN_MS = 1_500L
-    private const val MIN_FACE_SIZE_RATIO = 0.10f
-    private const val MIN_FACE_PIXEL_DIM = 18
+    const val THUMBNAIL_CACHE_CAPACITY = 600
+    const val VIDEO_FRAME_SAMPLE_INTERVAL_MS = 250L
+    const val BLUR_COOLDOWN_MS = 2_000L
+    const val BALANCED_COOLDOWN_MS = 1_500L
+    private const val MIN_FACE_SIZE_RATIO = 0.08f
+    private const val MIN_FACE_PIXEL_DIM = 16
     private const val MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024 // 2 MB cap per thumbnail
 
     private val ALLOWED_THUMB_HOSTS = listOf(
@@ -200,6 +435,45 @@ class SafaaVisualShieldEngine(
       "lh3.googleusercontent.com",
     )
 
+    fun cooldownMsFor(strictness: VisualShieldStrictness): Long = when (strictness) {
+      VisualShieldStrictness.BALANCED -> BALANCED_COOLDOWN_MS
+      VisualShieldStrictness.STRICT,
+      VisualShieldStrictness.ULTRA -> BLUR_COOLDOWN_MS
+    }
+
+    fun thresholdsFor(strictness: VisualShieldStrictness): StrictnessThresholds = when (strictness) {
+      VisualShieldStrictness.BALANCED -> StrictnessThresholds(
+        explicit = 0.35f,
+        bellyExposed = 0.42f,
+        femaleBreastCovered = 0.42f,
+        buttocksCovered = 0.55f,
+        nudenetFemaleFaceDirect = 0.48f,
+        nudenetFemaleFaceBorderline = 0.28f,
+        genderFemaleDirect = 0.60f,
+        genderFemaleConsensus = 0.42f,
+      )
+      VisualShieldStrictness.STRICT -> StrictnessThresholds(
+        explicit = 0.28f,
+        bellyExposed = 0.35f,
+        femaleBreastCovered = 0.32f,
+        buttocksCovered = 0.42f,
+        nudenetFemaleFaceDirect = 0.38f,
+        nudenetFemaleFaceBorderline = 0.24f,
+        genderFemaleDirect = 0.50f,
+        genderFemaleConsensus = 0.36f,
+      )
+      VisualShieldStrictness.ULTRA -> StrictnessThresholds(
+        explicit = 0.22f,
+        bellyExposed = 0.28f,
+        femaleBreastCovered = 0.25f,
+        buttocksCovered = 0.34f,
+        nudenetFemaleFaceDirect = 0.30f,
+        nudenetFemaleFaceBorderline = 0.20f,
+        genderFemaleDirect = 0.40f,
+        genderFemaleConsensus = 0.30f,
+      )
+    }
+
     fun isAllowedThumbnailHost(url: String): Boolean {
       val uri = runCatching { URI(url) }.getOrNull() ?: return false
       if (!uri.scheme.equals("https", ignoreCase = true) && !uri.scheme.equals("http", ignoreCase = true)) {
@@ -209,9 +483,7 @@ class SafaaVisualShieldEngine(
       return ALLOWED_THUMB_HOSTS.any { allowed -> host == allowed || host.endsWith(".$allowed") }
     }
 
-    /**
-     * Filters out tiny false-positive noise detections so ML Kit only blurs genuine faces.
-     */
+    /** Filters out tiny background false-positive detections. */
     fun isReliableFaceBounds(
       boxWidth: Int,
       boxHeight: Int,
@@ -222,22 +494,102 @@ class SafaaVisualShieldEngine(
       if (imageWidth <= 0 || imageHeight <= 0) return false
       val minImageSide = minOf(imageWidth, imageHeight).toFloat()
       val faceSizeRatio = minOf(boxWidth, boxHeight) / minImageSide
-      return faceSizeRatio >= 0.08f
+      return faceSizeRatio >= 0.07f
     }
 
     /**
-     * Deterministic, honest Visual Shield decision rule:
-     * - [VisualShieldMode.MANUAL_ONLY]: NEVER auto-blurs (`false`).
-     * - [VisualShieldMode.ALL_FACES]: blurs ONLY when Google ML Kit detects an actual human face.
+     * Pure JVM-testable HaramBlur Dual-Model Ensemble Decision:
+     * Combines NudeNet v3 anatomical/face detections with InsightFace GenderAge probabilities
+     * and ML Kit face detections according to [mode] and [strictness].
      */
+    fun evaluateEnsembleDecision(
+      mode: VisualShieldMode,
+      strictness: VisualShieldStrictness,
+      nudeNetDetections: List<NudeNetDetection>,
+      faceGenderProbs: List<Float>,
+      mlKitFaceCount: Int,
+    ): EnsembleDecision {
+      if (mode == VisualShieldMode.MANUAL_ONLY) {
+        return EnsembleDecision(shouldBlur = false, reason = ShieldTriggerReason.NONE)
+      }
+
+      val t = thresholdsFor(strictness)
+
+      // 1. Explicit awrah / nudity (applies in BOTH WOMEN_ONLY and ALL_FACES)
+      for (det in nudeNetDetections) {
+        val triggered = when (det.label) {
+          NudeNetClass.FEMALE_BREAST_EXPOSED,
+          NudeNetClass.FEMALE_GENITALIA_EXPOSED,
+          NudeNetClass.FEMALE_GENITALIA_COVERED,
+          NudeNetClass.BUTTOCKS_EXPOSED,
+          NudeNetClass.ANUS_EXPOSED,
+          NudeNetClass.ANUS_COVERED,
+          NudeNetClass.MALE_GENITALIA_EXPOSED -> det.score >= t.explicit
+          NudeNetClass.BELLY_EXPOSED -> det.score >= t.bellyExposed
+          else -> false
+        }
+        if (triggered) {
+          return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.EXPLICIT_AWRAH)
+        }
+      }
+
+      // 2. Female body silhouette/clothing (detects women even when face is turned/covered/blurred)
+      for (det in nudeNetDetections) {
+        val triggered = when (det.label) {
+          NudeNetClass.FEMALE_BREAST_COVERED -> det.score >= t.femaleBreastCovered
+          NudeNetClass.BUTTOCKS_COVERED -> det.score >= t.buttocksCovered
+          else -> false
+        }
+        if (triggered) {
+          return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.FEMALE_BODY)
+        }
+      }
+
+      // 3. ALL_FACES mode: blur any detected human face
+      if (mode == VisualShieldMode.ALL_FACES) {
+        val hasNudeNetFace = nudeNetDetections.any {
+          (it.label.isFemaleFace || it.label.isMaleFace) && it.score >= 0.30f
+        }
+        if (mlKitFaceCount > 0 || hasNudeNetFace) {
+          return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.ANY_FACE)
+        }
+        return EnsembleDecision(shouldBlur = false, reason = ShieldTriggerReason.NONE)
+      }
+
+      // 4. WOMEN_ONLY mode: InsightFace GenderAge + NudeNet FACE_FEMALE consensus
+      val maxGenderProb = faceGenderProbs.maxOrNull() ?: 0f
+      if (maxGenderProb >= t.genderFemaleDirect) {
+        return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.FEMALE_FACE)
+      }
+
+      val femaleFaces = nudeNetDetections.filter { it.label == NudeNetClass.FACE_FEMALE }
+      val maleFaces = nudeNetDetections.filter { it.label == NudeNetClass.FACE_MALE }
+
+      for (ff in femaleFaces) {
+        // Check if an overlapping FACE_MALE box strongly contradicts this FACE_FEMALE box
+        val overlappingMaleMax = maleFaces
+          .filter { AssetOnnxNudeNetDetector.computeIou(ff, it) > 0.35f }
+          .maxOfOrNull { it.score } ?: 0f
+
+        if (ff.score >= t.nudenetFemaleFaceDirect && overlappingMaleMax <= ff.score * 1.15f) {
+          return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.FEMALE_FACE)
+        }
+        if (ff.score >= t.nudenetFemaleFaceBorderline && maxGenderProb >= t.genderFemaleConsensus) {
+          return EnsembleDecision(shouldBlur = true, reason = ShieldTriggerReason.FEMALE_FACE)
+        }
+      }
+
+      return EnsembleDecision(shouldBlur = false, reason = ShieldTriggerReason.NONE)
+    }
+
+    /** Legacy simple helper preserved for unit test compatibility. */
     fun evaluateVisualModeDecision(
       mode: VisualShieldMode,
       hasRealFace: Boolean,
     ): Boolean = mode == VisualShieldMode.ALL_FACES && hasRealFace
 
     /**
-     * Hysteresis / Cooldown state helper (1.5s hold after last face detection) to prevent
-     * rapid screen flickering on fast camera cuts.
+     * Hysteresis / Cooldown state helper to prevent rapid screen flickering on fast camera cuts.
      */
     fun shouldKeepBlurActive(
       detectedNow: Boolean,

@@ -135,10 +135,11 @@ class CloudVocalRepositoryTest {
 
   @Test
   fun safaaVisualShield_honestModesFaceBoundsCooldownAndChannelWhitelist() {
-    // 1. Default VisualShieldMode is MANUAL_ONLY (no fake/random auto-blur)
+    // 1. Default VisualShieldMode is WOMEN_ONLY (HaramBlur Dual ONNX) with STRICT strictness
     val defaultSettings = com.example.data.AppSettings()
-    assertEquals(com.example.data.VisualShieldMode.MANUAL_ONLY, defaultSettings.visualShieldMode)
-    assertFalse(defaultSettings.isAutoVisualShieldActive)
+    assertEquals(com.example.data.VisualShieldMode.WOMEN_ONLY, defaultSettings.visualShieldMode)
+    assertEquals(com.example.data.VisualShieldStrictness.STRICT, defaultSettings.visualShieldStrictness)
+    assertTrue(defaultSettings.isAutoVisualShieldActive)
 
     // 2. Honest mode decision: MANUAL_ONLY never auto-blurs; ALL_FACES blurs ONLY when real face detected
     assertFalse(
@@ -461,6 +462,23 @@ class CloudVocalRepositoryTest {
     // Filename extensions for multipart uploads
     assertEquals("dQw4w9WgXcQ.webm", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/webm"))
     assertEquals("dQw4w9WgXcQ.m4a", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/mp4"))
+
+    // Estimated audio size fallback when contentLength (-1L) is unknown
+    val unknownLenBundle = com.example.data.ExtractedStreamBundle(
+      videoId = "dQw4w9WgXcQ",
+      canonicalUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      title = "Long Video",
+      uploaderName = "Channel",
+      thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      durationMs = 3_600_000L, // 60 minutes
+      videoOptions = listOf(VideoQualityOption("720p", 720, "https://example.com/v.mp4", "video/mp4", true, 30)),
+      selectedVideo = VideoQualityOption("720p", 720, "https://example.com/v.mp4", "video/mp4", true, 30),
+      audioStreamUrl = "https://example.com/a.webm",
+      audioBitrateKbps = 50,
+      audioMimeType = "audio/webm",
+      uploadAudioSizeBytes = -1L,
+    )
+    assertEquals(22_500_000L, CloudVocalRepository.estimateAudioSizeBytes(unknownLenBundle))
   }
 
   @Test

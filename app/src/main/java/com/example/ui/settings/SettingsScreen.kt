@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SponsorCategory
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -134,12 +135,42 @@ fun SettingsScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // 1. Safaa Visual Shield ("صفاء البصري" — Honest On-Device Visual Shield)
+      // 1. Safaa Visual Shield ("صفاء البصري" — HaramBlur Dual ONNX + ML Kit)
       item(key = "section_visual_shield") {
         SettingsSectionCard(
           icon = Icons.Filled.VisibilityOff,
           title = stringResource(R.string.visual_shield_section_title),
         ) {
+          if (viewModel.isDualAiVisualShieldReady) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = AcousticEmerald.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.45f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Shield,
+                  contentDescription = null,
+                  tint = AcousticEmerald,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = "محرك الذكاء الاصطناعي المحلي جاهز (NudeNet v3 + InsightFace + ML Kit)",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = AcousticEmerald,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
+            }
+          }
+
           VisualShieldMode.entries.forEachIndexed { index, mode ->
             UserAgentRadioRow(
               title = mode.arabicTitle,
@@ -148,14 +179,49 @@ fun SettingsScreen(
               onClick = { viewModel.setVisualShieldMode(mode) },
               testTag = "visual_shield_mode_${mode.id}",
             )
-            if (index == 0) {
+            if (index < VisualShieldMode.entries.lastIndex) {
               HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.5f))
             }
           }
 
+          if (settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY) {
+            HorizontalDivider(
+              color = ObsidianBorder.copy(alpha = 0.6f),
+              modifier = Modifier.padding(vertical = 10.dp),
+            )
+            Text(
+              text = stringResource(R.string.visual_strictness_title),
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = TextPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VisualShieldStrictness.entries.forEach { level ->
+                QualityChip(
+                  label = level.arabicLabel,
+                  selected = settings.visualShieldStrictness == level,
+                  onClick = { viewModel.setVisualShieldStrictness(level) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("visual_strictness_${level.id}"),
+                )
+              }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = settings.visualShieldStrictness.arabicDescription,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+
           HorizontalDivider(
             color = ObsidianBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = 10.dp),
           )
           SettingsToggleRow(
             title = stringResource(R.string.whitelist_auto_original_title),
@@ -382,7 +448,7 @@ fun SettingsScreen(
           ) {
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "المساحة المستخدمة حالياً: %.1f MB / 150 MB".format(cacheMb),
+                text = "المساحة المستخدمة حالياً: %.1f MB / 150 MB".format(java.util.Locale.US, cacheMb),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextPrimary,
                 fontWeight = FontWeight.Medium,

@@ -41,11 +41,11 @@
     <string name="cloud_api_key_label">مفتاح الوصول (X-Safaa-Key)</string>
     <string name="cloud_api_save_button">حفظ</string>
     <string name="cloud_api_reset_button">استعادة الافتراضي</string>
-    <string name="app_version_label">صفاء — الإصدار 4.0.0</string>
-    <string name="visual_shield_section_title">صفاء البصري (تمويه الوجوه محلياً)</string>
+    <string name="app_version_label">صفاء — الإصدار 5.0.0</string>
+    <string name="visual_shield_section_title">صفاء البصري (حجب النساء والمشاهد — مثل HaramBlur)</string>
     <string name="visual_shield_toggle_title">وضع التمويه البصري</string>
-    <string name="visual_shield_toggle_desc">يعمل 100% محلياً عبر Google ML Kit لتمويه الوجوه عند التفعيل، أو التحكم اليدوي السريع بزر العين داخل المشغل.</string>
-    <string name="visual_strictness_title">وضع التمويه البصري</string>
+    <string name="visual_shield_toggle_desc">يعمل 100% محلياً عبر نماذج NudeNet v3 و InsightFace و Google ML Kit لحجب النساء والمشاهد غير اللائقة فوراً بدون رفع أي صورة.</string>
+    <string name="visual_strictness_title">درجة حساسية الحجب (HaramBlur)</string>
     <string name="visual_shield_manual_toggle_desc">تمويه أو إظهار الفيديو يدوياً</string>
     <string name="whitelist_auto_original_title">الصوت الأصلي تلقائياً للقنوات الموثوقة</string>
     <string name="whitelist_auto_original_desc">يستثني القنوات الموثوقة من الحجب البصري ويُشغّل الصوت الأصلي فوراً لتوفير رصيد العزل السحابي.</string>

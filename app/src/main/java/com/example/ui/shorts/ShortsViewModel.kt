@@ -152,7 +152,8 @@ class ShortsViewModel(
 
     val item = list[index]
     if (!forceReload && currentLoadedVideoId == item.videoId &&
-      playbackController.snapshot.value.currentBundle?.videoId == item.videoId
+      playbackController.snapshot.value.currentBundle?.videoId == item.videoId &&
+      playbackController.isReadyOrPreparing()
     ) {
       scheduleDebouncedPrefetch(index)
       return
@@ -323,6 +324,7 @@ class ShortsViewModel(
   fun onLeaveShorts() {
     activeLoadJob?.cancel()
     prefetchDebounceJob?.cancel()
+    currentLoadedVideoId = null
     playbackController.resetForNewMedia()
     playbackController.setLooping(false)
   }

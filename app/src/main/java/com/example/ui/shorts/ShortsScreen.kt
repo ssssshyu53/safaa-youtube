@@ -90,6 +90,7 @@ import com.example.ui.components.ManualVisualOverride
 import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.vision.ShieldTriggerReason
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBorder
@@ -113,6 +114,7 @@ fun ShortsScreen(
   val feed by viewModel.feed.collectAsStateWithLifecycle()
   val isFeedLoading by viewModel.isFeedLoading.collectAsStateWithLifecycle()
   val feedError by viewModel.feedError.collectAsStateWithLifecycle()
+  val activeIndex by viewModel.activeIndex.collectAsStateWithLifecycle()
   val activeItemState by viewModel.activeItemState.collectAsStateWithLifecycle()
   val playbackSnapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
@@ -185,7 +187,10 @@ fun ShortsScreen(
       }
 
       feed.isNotEmpty() -> {
-        val pagerState = rememberPagerState(initialPage = 0, pageCount = { feed.size })
+        val pagerState = rememberPagerState(
+          initialPage = activeIndex.coerceIn(0, (feed.size - 1).coerceAtLeast(0)),
+          pageCount = { feed.size },
+        )
 
         LaunchedEffect(pagerState.settledPage, feed.size) {
           viewModel.onPageSettled(pagerState.settledPage)
@@ -315,6 +320,7 @@ private fun ShortsPageItem(
   var playerViewRef by remember(item.videoId) { mutableStateOf<PlayerView?>(null) }
   var manualVisualOverride by remember(item.videoId) { mutableStateOf(ManualVisualOverride.AUTO) }
   var isVisualShieldActive by remember(item.videoId) { mutableStateOf(false) }
+  var shieldTriggerReason by remember(item.videoId) { mutableStateOf(ShieldTriggerReason.NONE) }
 
   val isChannelWhitelisted = settings.isChannelWhitelisted(item.uploaderName)
 
@@ -330,16 +336,19 @@ private fun ShortsPageItem(
     activeItemState is ShortsItemLoadState.Ready &&
     playbackSnapshot.currentBundle?.videoId == item.videoId
 
-  // Attach Real-Time 300ms TextureView Visual Shield on the active Short
+  // Attach Real-Time 250ms TextureView Dual-Model HaramBlur Shield on the active Short
   if (isActivePage) {
     VideoVisualShieldEffect(
       playerViewRef = playerViewRef,
       isPlaying = playbackSnapshot.isPlaying && isVideoReadyOnThisItem,
       mode = settings.visualShieldMode,
+      strictness = settings.visualShieldStrictness,
       isChannelWhitelisted = isChannelWhitelisted,
       manualOverride = manualVisualOverride,
       engine = viewModel.visualShieldEngine,
+      videoKey = item.videoId,
       onShieldActiveChanged = { isVisualShieldActive = it },
+      onTriggerReasonChanged = { shieldTriggerReason = it },
     )
   }
 
@@ -363,6 +372,7 @@ private fun ShortsPageItem(
       contentDescription = item.title,
       engine = viewModel.visualShieldEngine,
       mode = settings.visualShieldMode,
+      strictness = settings.visualShieldStrictness,
       channelWhitelisted = isChannelWhitelisted,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
@@ -404,6 +414,7 @@ private fun ShortsPageItem(
       VideoVisualShieldVeil(
         visible = isVisualShieldActive && isVideoReadyOnThisItem,
         isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
+        triggerReason = shieldTriggerReason,
         onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
         modifier = Modifier.fillMaxSize(),
       )

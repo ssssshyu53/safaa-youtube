@@ -61,6 +61,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.example.WebSessionPersistence
 import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -71,6 +72,9 @@ import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -260,7 +264,9 @@ private class YouTubeAndroidBridge(
     val safeName = name.orEmpty().trim().take(80)
     val safeHandle = handle.orEmpty().trim().take(80)
     mainHandler.post {
-      onChannelPageVisitedCallback(safeName, safeHandle)
+      if (WebViewAdBlocker.isYouTubeHost(getCurrentUrl())) {
+        onChannelPageVisitedCallback(safeName, safeHandle)
+      }
     }
   }
 
@@ -279,14 +285,22 @@ private class YouTubeAndroidBridge(
       }
     }.getOrDefault(emptyList())
     if (urls.isNotEmpty()) {
-      onVisibleImagesBatchCallback(urls)
+      mainHandler.post {
+        if (WebViewAdBlocker.isYouTubeHost(getCurrentUrl())) {
+          onVisibleImagesBatchCallback(urls)
+        }
+      }
     }
   }
 
   @JavascriptInterface
   fun onVisitorData(visitorData: String?) {
     if (visitorData.isNullOrBlank() || visitorData.length > 220) return
-    com.example.data.InnerTubeFallbackExtractor.updateVisitorData(visitorData)
+    mainHandler.post {
+      if (WebViewAdBlocker.isYouTubeHost(getCurrentUrl())) {
+        com.example.data.InnerTubeFallbackExtractor.updateVisitorData(visitorData)
+      }
+    }
   }
 }
 
@@ -309,6 +323,7 @@ fun YouTubeHybridWebView(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
   visualShieldMode: VisualShieldMode,
+  visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   visualShieldEngine: SafaaVisualShieldEngine,
   isCurrentChannelWhitelisted: Boolean,
   onVideoSelected: (String) -> Unit,
@@ -317,13 +332,15 @@ fun YouTubeHybridWebView(
   modifier: Modifier = Modifier,
 ) {
   val scope: CoroutineScope = rememberCoroutineScope()
-  val effectiveVisualShield = visualShieldMode == VisualShieldMode.ALL_FACES && !isCurrentChannelWhitelisted
+  val effectiveVisualShield = visualShieldMode != VisualShieldMode.MANUAL_ONLY && !isCurrentChannelWhitelisted
 
   val latestOnVideoSelected = remember { mutableStateOf(onVideoSelected) }.apply { value = onVideoSelected }
   val latestOnShortsSelected = remember { mutableStateOf(onShortsSelected) }.apply { value = onShortsSelected }
   val latestOnNonWatchPage = remember { mutableStateOf(onNonWatchPage) }.apply { value = onNonWatchPage }
   val latestEffectiveShield = remember { mutableStateOf(effectiveVisualShield) }.apply { value = effectiveVisualShield }
   val latestShieldMode = remember { mutableStateOf(visualShieldMode) }.apply { value = visualShieldMode }
+  val latestStrictness = remember { mutableStateOf(visualShieldStrictness) }.apply { value = visualShieldStrictness }
+  val activeBatchJobs = remember { mutableListOf<Job>() }
   val activeUaRef = remember {
     mutableStateOf(WebViewUserAgentMode.sanitizeWebViewMarkers(userAgentMode.userAgentString))
   }.apply {
@@ -334,8 +351,10 @@ fun YouTubeHybridWebView(
   var rendererCrashCount by remember { mutableIntStateOf(0) }
   var useSoftwareLayer by remember { mutableStateOf(false) }
 
-  // Sync live Visual Shield mode / channel whitelist changes to WebView DOM
-  LaunchedEffect(effectiveVisualShield, visualShieldMode) {
+  // Sync live Visual Shield mode / strictness / channel whitelist changes to WebView DOM
+  LaunchedEffect(effectiveVisualShield, visualShieldMode, visualShieldStrictness) {
+    activeBatchJobs.forEach { it.cancel() }
+    activeBatchJobs.clear()
     controller.setVisualShieldState(enabled = effectiveVisualShield, resetCache = true)
   }
 
@@ -472,17 +491,23 @@ fun YouTubeHybridWebView(
                   onVisibleImagesBatchCallback = { urls ->
                     if (!latestEffectiveShield.value) return@YouTubeAndroidBridge
                     val mode = latestShieldMode.value
-                    scope.launch(Dispatchers.Default) {
-                      val results = LinkedHashMap<String, String>(urls.size)
-                      for (u in urls) {
-                        if (!latestEffectiveShield.value) break
-                        val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(u, mode)
-                        results[u] = if (shouldBlur) "blocked" else "safe"
-                      }
-                      if (results.isNotEmpty() && latestEffectiveShield.value) {
-                        controller.applyVisualResults(results)
+                    val strictness = latestStrictness.value
+                    val batchJob = scope.launch(Dispatchers.Default) {
+                      urls.chunked(3).forEach { miniBatch ->
+                        if (!latestEffectiveShield.value) return@launch
+                        val pairs = miniBatch.map { url ->
+                          async {
+                            val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(url, mode, strictness)
+                            url to if (shouldBlur) "blocked" else "safe"
+                          }
+                        }.awaitAll()
+                        if (pairs.isNotEmpty() && latestEffectiveShield.value) {
+                          controller.applyVisualResults(pairs.toMap())
+                        }
                       }
                     }
+                    activeBatchJobs.removeAll { !it.isActive }
+                    activeBatchJobs.add(batchJob)
                   },
                 ),
                 "AndroidBridge",
