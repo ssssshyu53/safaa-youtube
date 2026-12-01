@@ -179,7 +179,7 @@ class CloudVocalRepositoryTest {
       )
     )
 
-    // 4. 1.5s Cooldown / Hysteresis
+    // 4. Cooldown / Hysteresis (1.5s BALANCED, 2.0s default STRICT/ULTRA)
     assertTrue(
       com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
         detectedNow = true,
@@ -199,6 +199,14 @@ class CloudVocalRepositoryTest {
         detectedNow = false,
         lastDetectedAtMs = 1_000L,
         nowMs = 2_600L,
+        cooldownMs = com.example.vision.SafaaVisualShieldEngine.BALANCED_COOLDOWN_MS,
+      )
+    )
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
+        detectedNow = false,
+        lastDetectedAtMs = 1_000L,
+        nowMs = 3_100L,
       )
     )
 
