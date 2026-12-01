@@ -71,7 +71,7 @@ import com.example.R
 import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.data.VideoSearchResult
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
@@ -363,8 +363,7 @@ fun HomeScreen(
               YouTubeFeedVideoCard(
                 video = item,
                 visualShieldEngine = visualShieldEngine,
-                visualShieldEnabled = settings.visualShieldEnabled,
-                visualStrictness = settings.visualStrictness,
+                visualShieldMode = settings.visualShieldMode,
                 channelWhitelisted = settings.isChannelWhitelisted(item.uploaderName),
                 onClick = { dispatchResultClick(item) },
               )
@@ -475,8 +474,7 @@ fun HomeScreen(
               YouTubeFeedVideoCard(
                 video = video,
                 visualShieldEngine = visualShieldEngine,
-                visualShieldEnabled = settings.visualShieldEnabled,
-                visualStrictness = settings.visualStrictness,
+                visualShieldMode = settings.visualShieldMode,
                 channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
                 onClick = { dispatchResultClick(video) },
               )
@@ -492,8 +490,7 @@ fun HomeScreen(
 fun YouTubeFeedVideoCard(
   video: VideoSearchResult,
   visualShieldEngine: SafaaVisualShieldEngine,
-  visualShieldEnabled: Boolean,
-  visualStrictness: VisualStrictness,
+  visualShieldMode: VisualShieldMode,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -517,8 +514,7 @@ fun YouTubeFeedVideoCard(
         imageUrl = video.thumbnailUrl,
         contentDescription = video.title,
         engine = visualShieldEngine,
-        enabled = visualShieldEnabled,
-        strictness = visualStrictness,
+        mode = visualShieldMode,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),

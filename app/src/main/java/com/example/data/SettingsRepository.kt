@@ -17,17 +17,25 @@ private val Context.safaaDataStore: DataStore<Preferences> by preferencesDataSto
   name = "safaa_preferences"
 )
 
-enum class VisualStrictness(
+enum class VisualShieldMode(
   val id: String,
-  val arabicLabel: String,
-  val threshold: Float,
+  val arabicTitle: String,
+  val arabicDescription: String,
 ) {
-  NORMAL(id = "normal", arabicLabel = "عادي (≥ 60%)", threshold = 0.60f),
-  STRICT(id = "strict", arabicLabel = "صارم (≥ 40% واحتياطي)", threshold = 0.40f);
+  MANUAL_ONLY(
+    id = "manual_only",
+    arabicTitle = "إيقاف التمويه التلقائي (تمويه يدوي فقط)",
+    arabicDescription = "بدون تمويه تلقائي للصور أو الفيديوهات. يمكنك تشغيل التمويه يدوياً في أي لحظة عبر زر العين (تمويه) داخل المشغل.",
+  ),
+  ALL_FACES(
+    id = "all_faces",
+    arabicTitle = "حجب جميع الوجوه (ML Kit الحقيقي فقط)",
+    arabicDescription = "يستخدم Google ML Kit الدقيق على جهازك لطمس أي وجه بشري فعلي تلقائياً بدون تخمين عشوائي، مع استثناء القنوات الموثوقة.",
+  );
 
   companion object {
-    fun fromId(id: String?): VisualStrictness =
-      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: NORMAL
+    fun fromId(id: String?): VisualShieldMode =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MANUAL_ONLY
   }
 }
 
@@ -36,8 +44,7 @@ data class AppSettings(
   val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
   val prefetchShortsEnabled: Boolean = true,
   val dataSaverEnabled: Boolean = false,
-  val visualShieldEnabled: Boolean = true,
-  val visualStrictness: VisualStrictness = VisualStrictness.NORMAL,
+  val visualShieldMode: VisualShieldMode = VisualShieldMode.MANUAL_ONLY,
   val whitelistedChannels: Set<String> = emptySet(),
   val whitelistAutoOriginalAudio: Boolean = true,
   val skipSponsor: Boolean = true,
@@ -50,6 +57,9 @@ data class AppSettings(
   val hasDeveloperServerOverride: Boolean = false,
   val recentSearches: List<String> = emptyList(),
 ) {
+  val isAutoVisualShieldActive: Boolean
+    get() = visualShieldMode == VisualShieldMode.ALL_FACES
+
   fun enabledSponsorCategories(): Set<SponsorCategory> = buildSet {
     if (skipSponsor) add(SponsorCategory.SPONSOR)
     if (skipSelfPromo) add(SponsorCategory.SELF_PROMO)
@@ -84,8 +94,7 @@ class SettingsRepository(private val context: Context) {
       defaultVideoQualityHeight = prefs[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] ?: 0,
       prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
       dataSaverEnabled = prefs[KEY_DATA_SAVER_ENABLED] ?: false,
-      visualShieldEnabled = prefs[KEY_VISUAL_SHIELD_ENABLED] ?: true,
-      visualStrictness = VisualStrictness.fromId(prefs[KEY_VISUAL_STRICTNESS]),
+      visualShieldMode = VisualShieldMode.fromId(prefs[KEY_VISUAL_SHIELD_MODE]),
       whitelistedChannels = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet(),
       whitelistAutoOriginalAudio = prefs[KEY_WHITELIST_AUTO_ORIGINAL_AUDIO] ?: true,
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
@@ -117,12 +126,8 @@ class SettingsRepository(private val context: Context) {
     context.safaaDataStore.edit { it[KEY_DATA_SAVER_ENABLED] = enabled }
   }
 
-  suspend fun setVisualShieldEnabled(enabled: Boolean) {
-    context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_ENABLED] = enabled }
-  }
-
-  suspend fun setVisualStrictness(strictness: VisualStrictness) {
-    context.safaaDataStore.edit { it[KEY_VISUAL_STRICTNESS] = strictness.id }
+  suspend fun setVisualShieldMode(mode: VisualShieldMode) {
+    context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_MODE] = mode.id }
   }
 
   suspend fun setWhitelistAutoOriginalAudio(enabled: Boolean) {
@@ -232,8 +237,7 @@ class SettingsRepository(private val context: Context) {
     private val KEY_DEFAULT_VIDEO_QUALITY_HEIGHT = intPreferencesKey("default_video_quality_height")
     private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
     private val KEY_DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
-    private val KEY_VISUAL_SHIELD_ENABLED = booleanPreferencesKey("visual_shield_enabled")
-    private val KEY_VISUAL_STRICTNESS = stringPreferencesKey("visual_strictness")
+    private val KEY_VISUAL_SHIELD_MODE = stringPreferencesKey("visual_shield_mode")
     private val KEY_WHITELISTED_CHANNELS = stringSetPreferencesKey("whitelisted_channels")
     private val KEY_WHITELIST_AUTO_ORIGINAL_AUDIO = booleanPreferencesKey("whitelist_auto_original_audio")
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")

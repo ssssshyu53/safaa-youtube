@@ -59,7 +59,7 @@ class SafaaContainer private constructor(appContext: Context) {
     StandaloneDatabaseProvider(appContext),
   )
 
-  val newPipeRepository: NewPipeRepository = NewPipeRepository()
+  val newPipeRepository: NewPipeRepository = NewPipeRepository(cacheDir = appContext.cacheDir)
 
   val sponsorBlockManager: SponsorBlockManager = SponsorBlockManager()
 

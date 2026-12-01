@@ -143,13 +143,6 @@ fun HybridMainScreen(
     }
   }
 
-  // Warm up on-device Visual Shield model once in background if enabled
-  LaunchedEffect(settings.visualShieldEnabled) {
-    if (settings.visualShieldEnabled) {
-      container.visualShieldEngine.warmUpModelIfNeeded()
-    }
-  }
-
   // Mount Web tab lazily on first visit, and pause/resume WebView cleanly across tab switches
   LaunchedEffect(selectedTab) {
     if (selectedTab == SafaaBottomTab.WEB) {
@@ -264,8 +257,7 @@ fun HybridMainScreen(
           WebBrowseTabContent(
             controller = webController,
             userAgentMode = settings.userAgentMode,
-            visualShieldEnabled = settings.visualShieldEnabled,
-            visualStrictness = settings.visualStrictness,
+            visualShieldMode = settings.visualShieldMode,
             visualShieldEngine = container.visualShieldEngine,
             activeChannelLabel = activeChannelLabel,
             isCurrentChannelWhitelisted = isChannelWhitelisted,
@@ -355,8 +347,7 @@ fun HybridMainScreen(
 private fun WebBrowseTabContent(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
-  visualShieldEnabled: Boolean,
-  visualStrictness: com.example.data.VisualStrictness,
+  visualShieldMode: com.example.data.VisualShieldMode,
   visualShieldEngine: SafaaVisualShieldEngine,
   activeChannelLabel: String,
   isCurrentChannelWhitelisted: Boolean,
@@ -476,8 +467,7 @@ private fun WebBrowseTabContent(
     YouTubeHybridWebView(
       controller = controller,
       userAgentMode = userAgentMode,
-      visualShieldEnabled = visualShieldEnabled,
-      visualStrictness = visualStrictness,
+      visualShieldMode = visualShieldMode,
       visualShieldEngine = visualShieldEngine,
       isCurrentChannelWhitelisted = isCurrentChannelWhitelisted,
       onVideoSelected = onVideoIntercepted,
@@ -520,8 +510,7 @@ private fun SafaaMiniPlayerBar(
           imageUrl = bundle.thumbnailUrl,
           contentDescription = bundle.title,
           engine = visualShieldEngine,
-          enabled = settings.visualShieldEnabled,
-          strictness = settings.visualStrictness,
+          mode = settings.visualShieldMode,
           channelWhitelisted = settings.isChannelWhitelisted(bundle.uploaderName),
           contentScale = ContentScale.Crop,
           modifier = Modifier

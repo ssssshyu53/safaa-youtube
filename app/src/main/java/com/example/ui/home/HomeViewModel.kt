@@ -85,20 +85,27 @@ class HomeViewModel(
   private fun loadHomeFeed(categoryQuery: String? = null) {
     feedJob?.cancel()
     feedJob = viewModelScope.launch {
-      _homeFeedState.value = HomeFeedState.Loading
+      val cached = repository.getCachedHomeFeed(categoryQuery)
+      if (cached.isNotEmpty()) {
+        _homeFeedState.value = HomeFeedState.Success(cached)
+      } else {
+        _homeFeedState.value = HomeFeedState.Loading
+      }
       runCatching {
         repository.fetchHomeFeed(categoryQuery)
       }.onSuccess { list ->
-        if (list.isEmpty()) {
-          _homeFeedState.value = HomeFeedState.Error("تعذّر تحميل الفيديوهات المقترحة حالياً.")
-        } else {
+        if (list.isNotEmpty()) {
           _homeFeedState.value = HomeFeedState.Success(list)
+        } else if (cached.isEmpty()) {
+          _homeFeedState.value = HomeFeedState.Error("تعذّر تحميل الفيديوهات المقترحة حالياً.")
         }
       }.onFailure { err ->
-        _homeFeedState.value = HomeFeedState.Error(
-          err.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: "تعذّر الاتصال بيوتيوب. تحقق من الإنترنت وحاول مجدداً."
-        )
+        if (cached.isEmpty()) {
+          _homeFeedState.value = HomeFeedState.Error(
+            err.localizedMessage?.takeIf { it.isNotBlank() }
+              ?: "تعذّر الاتصال بيوتيوب. تحقق من الإنترنت وحاول مجدداً."
+          )
+        }
       }
     }
   }

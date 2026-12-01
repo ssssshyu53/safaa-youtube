@@ -60,12 +60,6 @@ class PlayerViewModel(
   init {
     loadVideoIfNeeded(currentVideoUrl)
     startProgressTicker()
-    viewModelScope.launch {
-      val s = settingsRepository.settingsFlow.first()
-      if (s.visualShieldEnabled) {
-        visualShieldEngine.warmUpModelIfNeeded()
-      }
-    }
   }
 
   private fun startProgressTicker() {

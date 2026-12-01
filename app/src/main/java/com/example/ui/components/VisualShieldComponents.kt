@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -70,44 +70,44 @@ enum class ManualVisualOverride {
 }
 
 /**
- * Blur-First native Compose thumbnail (used in Home feed, Related videos, and Mini-Player).
- * Images appear blurred immediately when Safaa Visual Shield is active and the channel is not
- * whitelisted, then unblur within milliseconds once ML Kit + ONNX confirms no female face.
+ * Honest On-Device Compose thumbnail shield (used in Home feed, Related videos, and Mini-Player).
+ * - In [VisualShieldMode.MANUAL_ONLY] (default): renders crisp thumbnails immediately with zero ML overhead.
+ * - In [VisualShieldMode.ALL_FACES]: blurs ONLY when Google ML Kit detects a real human face,
+ *   strictly respecting the Trusted Channels whitelist.
  */
 @Composable
 fun VisualShieldThumbnail(
   imageUrl: String,
   contentDescription: String?,
   engine: SafaaVisualShieldEngine,
-  enabled: Boolean,
-  strictness: VisualStrictness,
+  mode: VisualShieldMode,
   channelWhitelisted: Boolean = false,
   modifier: Modifier = Modifier,
   contentScale: ContentScale = ContentScale.Crop,
 ) {
-  val activeProtection = enabled && !channelWhitelisted && imageUrl.isNotBlank()
-  var isBlurred by remember(imageUrl, activeProtection, strictness) {
-    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, strictness) else false
+  val activeProtection = mode == VisualShieldMode.ALL_FACES && !channelWhitelisted && imageUrl.isNotBlank()
+  var isBlurred by remember(imageUrl, activeProtection, mode) {
+    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode) else false
     mutableStateOf(cached ?: activeProtection)
   }
-  var isConfirmedBlocked by remember(imageUrl, activeProtection, strictness) {
-    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, strictness) else false
+  var isConfirmedBlocked by remember(imageUrl, activeProtection, mode) {
+    val cached = if (activeProtection) engine.getCachedThumbnailDecision(imageUrl, mode) else false
     mutableStateOf(cached == true)
   }
 
-  LaunchedEffect(imageUrl, activeProtection, strictness) {
+  LaunchedEffect(imageUrl, activeProtection, mode) {
     if (!activeProtection) {
       isBlurred = false
       isConfirmedBlocked = false
       return@LaunchedEffect
     }
-    val cached = engine.getCachedThumbnailDecision(imageUrl, strictness)
+    val cached = engine.getCachedThumbnailDecision(imageUrl, mode)
     if (cached != null) {
       isBlurred = cached
       isConfirmedBlocked = cached
       return@LaunchedEffect
     }
-    val shouldBlur = engine.shouldBlurThumbnailUrl(imageUrl, strictness)
+    val shouldBlur = engine.shouldBlurThumbnailUrl(imageUrl, mode)
     isBlurred = shouldBlur
     isConfirmedBlocked = shouldBlur
   }
@@ -175,8 +175,7 @@ fun VisualShieldThumbnail(
 fun VideoVisualShieldEffect(
   playerViewRef: PlayerView?,
   isPlaying: Boolean,
-  enabled: Boolean,
-  strictness: VisualStrictness,
+  mode: VisualShieldMode,
   isChannelWhitelisted: Boolean,
   manualOverride: ManualVisualOverride,
   engine: SafaaVisualShieldEngine,
@@ -210,12 +209,11 @@ fun VideoVisualShieldEffect(
   LaunchedEffect(
     playerViewRef,
     isPlaying,
-    enabled,
-    strictness,
+    mode,
     isChannelWhitelisted,
     manualOverride,
   ) {
-    // Handle explicit manual overrides & disabled/whitelisted bypass immediately
+    // Handle explicit manual overrides & MANUAL_ONLY / whitelisted bypass immediately
     when {
       manualOverride == ManualVisualOverride.FORCE_BLUR -> {
         isShieldActive = true
@@ -223,7 +221,9 @@ fun VideoVisualShieldEffect(
         onShieldActiveChanged(true)
         return@LaunchedEffect
       }
-      manualOverride == ManualVisualOverride.FORCE_SHOW || !enabled || isChannelWhitelisted -> {
+      manualOverride == ManualVisualOverride.FORCE_SHOW ||
+        mode == VisualShieldMode.MANUAL_ONLY ||
+        isChannelWhitelisted -> {
         lastDetectedAtMs = 0L
         isShieldActive = false
         applyHardwareBlur(playerViewRef, false)
@@ -232,7 +232,7 @@ fun VideoVisualShieldEffect(
       }
     }
 
-    // Auto real-time sampling every 300ms while playing
+    // Auto real-time Google ML Kit Face Detection every 300ms while playing (ALL_FACES mode)
     while (isActive) {
       if (isPlaying && playerViewRef != null) {
         val textureView = playerViewRef.videoSurfaceView as? TextureView
@@ -243,7 +243,7 @@ fun VideoVisualShieldEffect(
         }
 
         if (frameBitmap != null) {
-          val scan = engine.analyzeVideoFrame(frameBitmap, strictness)
+          val scan = engine.analyzeVideoFrame(frameBitmap, mode)
           val nowMs = SystemClock.elapsedRealtime()
           if (scan.shouldBlur) {
             lastDetectedAtMs = nowMs

@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.util.LruCache
 import com.example.data.OkHttpDownloader
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -16,7 +16,6 @@ import java.net.URI
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -25,25 +24,24 @@ import okhttp3.Request
 data class FrameScanResult(
   val shouldBlur: Boolean,
   val faceCount: Int,
-  val maxFemaleProbability: Float?,
 )
 
 /**
- * 100% On-Device Visual Shield Engine ("صفاء البصري", HaramBlur-style):
- * - Detects faces locally via Google ML Kit Face Detection (`PERFORMANCE_MODE_FAST`).
- * - Classifies each cropped face locally via ONNX Runtime (`VisualModelManager`).
- * - Scans WebView & Compose thumbnails on a 2-thread pool (`limitedParallelism(2)`) backed by
- *   an `LruCache<String, Boolean>(500)` for buttery 60fps scrolling.
- * - Analyzes 224x224 `TextureView` video frames off the Main Thread for real-time video shielding.
+ * 100% Honest On-Device Visual Shield Engine ("صفاء البصري"):
+ * - ZERO fake/random gender heuristics and ZERO remote unverified model downloads.
+ * - [VisualShieldMode.MANUAL_ONLY] (default): never auto-blurs thumbnails or video frames; users
+ *   control manual blur anytime via the Eye button in Player & Shorts.
+ * - [VisualShieldMode.ALL_FACES]: uses genuine Google ML Kit Face Detection (`Dispatchers.Default`)
+ *   to blur ONLY when an actual human face is detected with reliable size, strictly respecting the
+ *   channel whitelist.
+ * - Cleanly holds [genderModelEngine] ready for a future bundled `assets/gender_model.onnx`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SafaaVisualShieldEngine(
   context: Context,
   private val httpClient: OkHttpClient = OkHttpDownloader.getInstance().client,
+  val genderModelEngine: GenderModelEngine = AssetOnnxGenderModelEngine(context),
 ) {
-  val modelManager: VisualModelManager = VisualModelManager(context, httpClient)
-  val modelState: StateFlow<VisualModelState> = modelManager.state
-
   private val thumbnailDispatcher = Dispatchers.Default.limitedParallelism(2)
   private val thumbnailDecisionCache = LruCache<String, Boolean>(THUMBNAIL_CACHE_CAPACITY)
 
@@ -52,18 +50,15 @@ class SafaaVisualShieldEngine(
       .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
       .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
       .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-      .setMinFaceSize(0.08f)
+      .setMinFaceSize(MIN_FACE_SIZE_RATIO)
       .build()
     FaceDetection.getClient(options)
   }
 
-  suspend fun warmUpModelIfNeeded(forceRetry: Boolean = false) {
-    modelManager.ensureModelLoaded(forceRetryDownload = forceRetry)
-  }
-
   /** Fast cache lookup for thumbnails (`null` = not scanned yet). */
-  fun getCachedThumbnailDecision(url: String, strictness: VisualStrictness): Boolean? {
-    return thumbnailDecisionCache.get(cacheKey(url, strictness))
+  fun getCachedThumbnailDecision(url: String, mode: VisualShieldMode): Boolean? {
+    if (mode == VisualShieldMode.MANUAL_ONLY) return false
+    return thumbnailDecisionCache.get(cacheKey(url, mode))
   }
 
   fun clearThumbnailCache() {
@@ -72,30 +67,27 @@ class SafaaVisualShieldEngine(
 
   /**
    * Scans a YouTube thumbnail or channel avatar URL on the 2-worker pool with `LruCache(500)`.
-   * Returns `true` if the image MUST stay blurred, or `false` if safe to reveal.
+   * - In [VisualShieldMode.MANUAL_ONLY]: immediately returns `false` without network or ML overhead.
+   * - In [VisualShieldMode.ALL_FACES]: returns `true` ONLY when Google ML Kit detects a genuine face.
    */
   suspend fun shouldBlurThumbnailUrl(
     url: String,
-    strictness: VisualStrictness,
+    mode: VisualShieldMode,
   ): Boolean {
+    if (mode == VisualShieldMode.MANUAL_ONLY) return false
     val cleanUrl = url.trim()
     if (!isAllowedThumbnailHost(cleanUrl)) return false
 
-    val key = cacheKey(cleanUrl, strictness)
+    val key = cacheKey(cleanUrl, mode)
     thumbnailDecisionCache.get(key)?.let { return it }
 
     return withContext(thumbnailDispatcher) {
       thumbnailDecisionCache.get(key)?.let { return@withContext it }
 
-      val bitmap = downloadDownsampledBitmap(cleanUrl)
-      if (bitmap == null) {
-        // Network failure: conservative in strict mode, reveal in normal mode
-        val fallback = strictness == VisualStrictness.STRICT
-        return@withContext fallback
-      }
+      val bitmap = downloadDownsampledBitmap(cleanUrl) ?: return@withContext false
 
       val decision = try {
-        analyzeBitmapInternal(bitmap, strictness).shouldBlur
+        analyzeBitmapInternal(bitmap, mode).shouldBlur
       } finally {
         if (!bitmap.isRecycled) bitmap.recycle()
       }
@@ -111,10 +103,13 @@ class SafaaVisualShieldEngine(
    */
   suspend fun analyzeVideoFrame(
     frameBitmap: Bitmap,
-    strictness: VisualStrictness,
+    mode: VisualShieldMode,
   ): FrameScanResult = withContext(Dispatchers.Default) {
     try {
-      analyzeBitmapInternal(frameBitmap, strictness)
+      if (mode == VisualShieldMode.MANUAL_ONLY) {
+        return@withContext FrameScanResult(shouldBlur = false, faceCount = 0)
+      }
+      analyzeBitmapInternal(frameBitmap, mode)
     } finally {
       if (!frameBitmap.isRecycled) {
         frameBitmap.recycle()
@@ -124,44 +119,22 @@ class SafaaVisualShieldEngine(
 
   private suspend fun analyzeBitmapInternal(
     bitmap: Bitmap,
-    strictness: VisualStrictness,
+    mode: VisualShieldMode,
   ): FrameScanResult {
+    if (mode == VisualShieldMode.MANUAL_ONLY) {
+      return FrameScanResult(shouldBlur = false, faceCount = 0)
+    }
     val faces = detectFacesSuspend(bitmap)
-    if (faces.isEmpty()) {
-      return FrameScanResult(shouldBlur = false, faceCount = 0, maxFemaleProbability = null)
+    val realFaces = faces.filter { face ->
+      isReliableFaceBounds(
+        boxWidth = face.boundingBox.width(),
+        boxHeight = face.boundingBox.height(),
+        imageWidth = bitmap.width,
+        imageHeight = bitmap.height,
+      )
     }
-
-    var maxFemaleProb: Float? = null
-    for (face in faces) {
-      val crop = cropFaceWithPadding(bitmap, face.boundingBox)
-      val femaleProb = if (crop != null) {
-        try {
-          modelManager.classifyFemaleProbability(crop)
-        } finally {
-          if (crop !== bitmap && !crop.isRecycled) crop.recycle()
-        }
-      } else {
-        null
-      }
-
-      if (femaleProb != null) {
-        maxFemaleProb = maxOf(maxFemaleProb ?: 0f, femaleProb)
-      }
-
-      if (evaluateFaceDecision(femaleProb, hasFace = true, strictness = strictness)) {
-        return FrameScanResult(
-          shouldBlur = true,
-          faceCount = faces.size,
-          maxFemaleProbability = maxFemaleProb,
-        )
-      }
-    }
-
-    return FrameScanResult(
-      shouldBlur = false,
-      faceCount = faces.size,
-      maxFemaleProbability = maxFemaleProb,
-    )
+    val shouldBlur = evaluateVisualModeDecision(mode = mode, hasRealFace = realFaces.isNotEmpty())
+    return FrameScanResult(shouldBlur = shouldBlur, faceCount = realFaces.size)
   }
 
   private suspend fun detectFacesSuspend(bitmap: Bitmap): List<Face> =
@@ -175,20 +148,6 @@ class SafaaVisualShieldEngine(
           if (cont.isActive) cont.resume(emptyList())
         }
     }
-
-  private fun cropFaceWithPadding(source: Bitmap, box: Rect): Bitmap? {
-    if (source.width <= 0 || source.height <= 0) return null
-    val padX = (box.width() * 0.22f).toInt()
-    val padY = (box.height() * 0.25f).toInt()
-    val left = (box.left - padX).coerceIn(0, source.width - 1)
-    val top = (box.top - padY).coerceIn(0, source.height - 1)
-    val right = (box.right + padX).coerceIn(left + 1, source.width)
-    val bottom = (box.bottom + padY).coerceIn(top + 1, source.height)
-    val w = right - left
-    val h = bottom - top
-    if (w < 16 || h < 16) return null
-    return runCatching { Bitmap.createBitmap(source, left, top, w, h) }.getOrNull()
-  }
 
   private suspend fun downloadDownsampledBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
     runCatching {
@@ -219,12 +178,14 @@ class SafaaVisualShieldEngine(
     }.getOrNull()
   }
 
-  private fun cacheKey(url: String, strictness: VisualStrictness): String = "${strictness.id}|$url"
+  private fun cacheKey(url: String, mode: VisualShieldMode): String = "${mode.id}|$url"
 
   companion object {
     const val THUMBNAIL_CACHE_CAPACITY = 500
     const val VIDEO_FRAME_SAMPLE_INTERVAL_MS = 300L
     const val BLUR_COOLDOWN_MS = 1_500L
+    private const val MIN_FACE_SIZE_RATIO = 0.10f
+    private const val MIN_FACE_PIXEL_DIM = 18
     private const val MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024 // 2 MB cap per thumbnail
 
     private val ALLOWED_THUMB_HOSTS = listOf(
@@ -249,29 +210,33 @@ class SafaaVisualShieldEngine(
     }
 
     /**
-     * Pure classification decision rule:
-     * - No face -> never blur (`false`).
-     * - Model gave a probability:
-     *   * NORMAL: blur when `femaleProb >= 0.60f`
-     *   * STRICT: blur when `femaleProb >= 0.40f` (any uncertainty >= 40%)
-     * - Model not ready yet / face too small or unclear (`femaleProb == null`):
-     *   * STRICT: blur any detected unverified face (`true`) for maximum safety.
-     *   * NORMAL: do not falsely blur every face when model isn't loaded (`false`).
+     * Filters out tiny false-positive noise detections so ML Kit only blurs genuine faces.
      */
-    fun evaluateFaceDecision(
-      femaleProbability: Float?,
-      hasFace: Boolean,
-      strictness: VisualStrictness,
+    fun isReliableFaceBounds(
+      boxWidth: Int,
+      boxHeight: Int,
+      imageWidth: Int,
+      imageHeight: Int,
     ): Boolean {
-      if (!hasFace) return false
-      if (femaleProbability == null) {
-        return strictness == VisualStrictness.STRICT
-      }
-      return femaleProbability >= strictness.threshold
+      if (boxWidth < MIN_FACE_PIXEL_DIM || boxHeight < MIN_FACE_PIXEL_DIM) return false
+      if (imageWidth <= 0 || imageHeight <= 0) return false
+      val minImageSide = minOf(imageWidth, imageHeight).toFloat()
+      val faceSizeRatio = minOf(boxWidth, boxHeight) / minImageSide
+      return faceSizeRatio >= 0.08f
     }
 
     /**
-     * Hysteresis / Cooldown state helper (1.5s hold after last female detection) to prevent
+     * Deterministic, honest Visual Shield decision rule:
+     * - [VisualShieldMode.MANUAL_ONLY]: NEVER auto-blurs (`false`).
+     * - [VisualShieldMode.ALL_FACES]: blurs ONLY when Google ML Kit detects an actual human face.
+     */
+    fun evaluateVisualModeDecision(
+      mode: VisualShieldMode,
+      hasRealFace: Boolean,
+    ): Boolean = mode == VisualShieldMode.ALL_FACES && hasRealFace
+
+    /**
+     * Hysteresis / Cooldown state helper (1.5s hold after last face detection) to prevent
      * rapid screen flickering on fast camera cuts.
      */
     fun shouldKeepBlurActive(

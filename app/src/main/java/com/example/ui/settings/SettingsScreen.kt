@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
@@ -36,7 +35,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.SponsorCategory
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -81,7 +79,6 @@ import com.example.ui.theme.StudioCoral
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.vision.VisualModelState
 import com.example.web.WebViewUserAgentMode
 
 @Composable
@@ -92,7 +89,6 @@ fun SettingsScreen(
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
-  val visualModelState by viewModel.visualModelState.collectAsStateWithLifecycle()
 
   // Hidden developer server dialog triggered ONLY after 7 consecutive taps on version footer
   var versionTapCount by remember { mutableIntStateOf(0) }
@@ -138,57 +134,28 @@ fun SettingsScreen(
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // 1. Safaa Visual Shield ("صفاء البصري" — 100% On-Device HaramBlur-Style Filtering)
+      // 1. Safaa Visual Shield ("صفاء البصري" — Honest On-Device Visual Shield)
       item(key = "section_visual_shield") {
         SettingsSectionCard(
           icon = Icons.Filled.VisibilityOff,
           title = stringResource(R.string.visual_shield_section_title),
         ) {
-          SettingsToggleRow(
-            title = stringResource(R.string.visual_shield_toggle_title),
-            description = stringResource(R.string.visual_shield_toggle_desc),
-            checked = settings.visualShieldEnabled,
-            onCheckedChange = viewModel::setVisualShieldEnabled,
-            testTag = "toggle_visual_shield",
-          )
-
-          if (settings.visualShieldEnabled) {
-            HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-              text = stringResource(R.string.visual_strictness_title),
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.Bold,
-              color = TextSecondary,
+          VisualShieldMode.entries.forEachIndexed { index, mode ->
+            UserAgentRadioRow(
+              title = mode.arabicTitle,
+              description = mode.arabicDescription,
+              selected = settings.visualShieldMode == mode,
+              onClick = { viewModel.setVisualShieldMode(mode) },
+              testTag = "visual_shield_mode_${mode.id}",
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              VisualStrictness.entries.forEach { level ->
-                QualityChip(
-                  label = level.arabicLabel,
-                  selected = settings.visualStrictness == level,
-                  onClick = { viewModel.setVisualStrictness(level) },
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("visual_strictness_${level.id}"),
-                )
-              }
+            if (index == 0) {
+              HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.5f))
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            VisualModelStatusCard(
-              modelState = visualModelState,
-              onDownloadOrRetry = { viewModel.downloadOrRetryVisualModel() },
-            )
           }
 
           HorizontalDivider(
             color = ObsidianBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(top = 8.dp),
           )
           SettingsToggleRow(
             title = stringResource(R.string.whitelist_auto_original_title),
@@ -660,87 +627,6 @@ fun SettingsScreen(
         }
       },
     )
-  }
-}
-
-@Composable
-private fun VisualModelStatusCard(
-  modelState: VisualModelState,
-  onDownloadOrRetry: () -> Unit,
-) {
-  val colorScheme = MaterialTheme.colorScheme
-  Surface(
-    shape = RoundedCornerShape(12.dp),
-    color = colorScheme.surfaceVariant,
-    border = BorderStroke(
-      width = 1.dp,
-      color = when (modelState) {
-        VisualModelState.Ready -> colorScheme.primary.copy(alpha = 0.40f)
-        is VisualModelState.FallbackMode -> colorScheme.tertiary.copy(alpha = 0.45f)
-        else -> colorScheme.outline
-      },
-    ),
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Column(modifier = Modifier.padding(12.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "نموذج الذكاء البصري المحلي (On-Device ONNX)",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = colorScheme.onSurface,
-          )
-          Spacer(modifier = Modifier.height(2.dp))
-          val subtitle = when (modelState) {
-            VisualModelState.Ready -> "جاهز ويعمل 100% محلياً على جهازك (ONNX)"
-            is VisualModelState.Downloading -> "جاري التحميل لمرة واحدة (${modelState.progressPercent}%)..."
-            is VisualModelState.FallbackMode -> modelState.reason
-            VisualModelState.NotDownloaded -> "غير محمّل بعد — يُحمّل تلقائياً لمرة واحدة بالخلفية"
-          }
-          Text(
-            text = subtitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = when (modelState) {
-              VisualModelState.Ready -> colorScheme.primary
-              is VisualModelState.FallbackMode -> colorScheme.tertiary
-              else -> colorScheme.onSurfaceVariant
-            },
-          )
-        }
-
-        if (modelState is VisualModelState.NotDownloaded || modelState is VisualModelState.FallbackMode) {
-          Spacer(modifier = Modifier.width(8.dp))
-          OutlinedButton(
-            onClick = onDownloadOrRetry,
-            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.65f)),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            modifier = Modifier.testTag("download_visual_model_button"),
-          ) {
-            Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("تحميل", color = colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-          }
-        }
-      }
-
-      if (modelState is VisualModelState.Downloading) {
-        Spacer(modifier = Modifier.height(8.dp))
-        LinearProgressIndicator(
-          progress = { (modelState.progressPercent / 100f).coerceIn(0f, 1f) },
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(4.dp)
-            .clip(RoundedCornerShape(999.dp)),
-          color = colorScheme.primary,
-          trackColor = colorScheme.surface,
-        )
-      }
-    }
   }
 }
 

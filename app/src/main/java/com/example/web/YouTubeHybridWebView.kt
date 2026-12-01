@@ -60,7 +60,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.example.WebSessionPersistence
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.AcousticEmeraldDark
 import com.example.ui.theme.ObsidianBackground
@@ -308,8 +308,7 @@ private fun safelyDestroyWebView(wv: WebView) {
 fun YouTubeHybridWebView(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
-  visualShieldEnabled: Boolean,
-  visualStrictness: VisualStrictness,
+  visualShieldMode: VisualShieldMode,
   visualShieldEngine: SafaaVisualShieldEngine,
   isCurrentChannelWhitelisted: Boolean,
   onVideoSelected: (String) -> Unit,
@@ -318,13 +317,13 @@ fun YouTubeHybridWebView(
   modifier: Modifier = Modifier,
 ) {
   val scope: CoroutineScope = rememberCoroutineScope()
-  val effectiveVisualShield = visualShieldEnabled && !isCurrentChannelWhitelisted
+  val effectiveVisualShield = visualShieldMode == VisualShieldMode.ALL_FACES && !isCurrentChannelWhitelisted
 
   val latestOnVideoSelected = remember { mutableStateOf(onVideoSelected) }.apply { value = onVideoSelected }
   val latestOnShortsSelected = remember { mutableStateOf(onShortsSelected) }.apply { value = onShortsSelected }
   val latestOnNonWatchPage = remember { mutableStateOf(onNonWatchPage) }.apply { value = onNonWatchPage }
   val latestEffectiveShield = remember { mutableStateOf(effectiveVisualShield) }.apply { value = effectiveVisualShield }
-  val latestStrictness = remember { mutableStateOf(visualStrictness) }.apply { value = visualStrictness }
+  val latestShieldMode = remember { mutableStateOf(visualShieldMode) }.apply { value = visualShieldMode }
   val activeUaRef = remember {
     mutableStateOf(WebViewUserAgentMode.sanitizeWebViewMarkers(userAgentMode.userAgentString))
   }.apply {
@@ -335,8 +334,8 @@ fun YouTubeHybridWebView(
   var rendererCrashCount by remember { mutableIntStateOf(0) }
   var useSoftwareLayer by remember { mutableStateOf(false) }
 
-  // Sync live Visual Shield setting / strictness / channel whitelist changes to WebView DOM
-  LaunchedEffect(effectiveVisualShield, visualStrictness) {
+  // Sync live Visual Shield mode / channel whitelist changes to WebView DOM
+  LaunchedEffect(effectiveVisualShield, visualShieldMode) {
     controller.setVisualShieldState(enabled = effectiveVisualShield, resetCache = true)
   }
 
@@ -472,12 +471,12 @@ fun YouTubeHybridWebView(
                   },
                   onVisibleImagesBatchCallback = { urls ->
                     if (!latestEffectiveShield.value) return@YouTubeAndroidBridge
-                    val strictness = latestStrictness.value
+                    val mode = latestShieldMode.value
                     scope.launch(Dispatchers.Default) {
                       val results = LinkedHashMap<String, String>(urls.size)
                       for (u in urls) {
                         if (!latestEffectiveShield.value) break
-                        val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(u, strictness)
+                        val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(u, mode)
                         results[u] = if (shouldBlur) "blocked" else "safe"
                       }
                       if (results.isNotEmpty() && latestEffectiveShield.value) {

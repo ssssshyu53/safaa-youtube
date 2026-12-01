@@ -3,18 +3,28 @@ package com.example.data
 import android.util.Log
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -466,26 +476,45 @@ class CloudVocalRepository(
       return Result.failure(AudioTooLargeException(msg))
     }
 
-    val statusLabel = if (isDirectMode) {
-      "جاري تجهيز وإرسال الصوت الخفيف..."
-    } else {
-      "جاري استخدام الوضع البديل الخفيف..."
-    }
-
     val tempFile = File(uploadTempDir, "upload_${videoId}_${System.nanoTime()}.tmp")
     var uploadFinished = false
 
     return try {
-      onState(CloudVocalState.FallbackUploading(videoId, progressPercent = 3, message = statusLabel))
+      onState(
+        CloudVocalState.FallbackUploading(
+          videoId = videoId,
+          progressPercent = 1,
+          message = "جاري البحث عن أسرع مسار صوتي خفيف (Opus)...",
+        )
+      )
 
-      val downloadedMime = downloadAudioTrackToTempFile(
+      val downloadedResult = downloadAudioFromBestUnthrottledCandidate(
         bundle = bundle,
         targetFile = tempFile,
         maxBytes = maxAllowedBytes,
         throwDirectThresholdIfExceeded = isDirectMode,
-        onDownloadProgress = { dlPercent ->
-          val mapped = (3 + (dlPercent * 0.45f).toInt()).coerceIn(3, 48)
-          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped, message = statusLabel))
+        onProgress = { dlPercent, downloadedBytes, totalBytes, speedBps ->
+          val msg = formatDownloadProgressArabic(
+            downloadedBytes = downloadedBytes,
+            totalBytes = totalBytes,
+            speedBytesPerSec = speedBps,
+          )
+          onState(
+            CloudVocalState.FallbackUploading(
+              videoId = videoId,
+              progressPercent = dlPercent.coerceIn(1, 100),
+              message = msg,
+            )
+          )
+        },
+        onSwitchCandidate = { reasonMsg ->
+          onState(
+            CloudVocalState.FallbackUploading(
+              videoId = videoId,
+              progressPercent = 2,
+              message = reasonMsg,
+            )
+          )
         },
       )
 
@@ -500,7 +529,7 @@ class CloudVocalRepository(
         throw AudioTooLargeException("تجاوز حجم الملف الصوتي 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
       }
 
-      val uploadContentType = resolveUploadContentType(downloadedMime ?: bundle.uploadAudioMimeType)
+      val uploadContentType = resolveUploadContentType(downloadedResult.mimeType ?: bundle.uploadAudioMimeType)
       val fileName = resolveUploadFileName(videoId, uploadContentType)
       val processUrl = buildProcessEndpointUrl(
         baseUrl = normalizedBaseUrl,
@@ -509,25 +538,41 @@ class CloudVocalRepository(
         isLongVideo = isLongVideo,
       )
 
+      // Stage 2: Uploading to Cloud Server with real MB counter
+      onState(
+        CloudVocalState.FallbackUploading(
+          videoId = videoId,
+          progressPercent = 1,
+          message = formatUploadProgressArabic(uploadedBytes = 0L, totalBytes = fileSize),
+        )
+      )
+
       val streamingPartBody = StreamingFileRequestBody(
         file = tempFile,
         mediaType = uploadContentType.toMediaType(),
         onProgress = { uploadedBytes, totalBytes ->
           val uploadPct = if (totalBytes > 0L) {
-            ((uploadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+            ((uploadedBytes * 100L) / totalBytes).toInt().coerceIn(1, 100)
           } else {
             50
           }
-          val mapped = (50 + (uploadPct * 0.49f).toInt()).coerceIn(50, 99)
-          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped, message = statusLabel))
           if (uploadedBytes >= totalBytes && totalBytes > 0L) {
             uploadFinished = true
+            // Stage 3: Separating with AI on Server
             onState(
               if (isLongVideo) {
-                CloudVocalState.QueuedLongVideo(videoId, "separating", formatProgressStageArabic("separating", true))
+                CloudVocalState.QueuedLongVideo(videoId, "separating", STAGE_SEPARATING_ARABIC)
               } else {
-                CloudVocalState.ServerProcessing(videoId, "separating", formatProgressStageArabic("separating", false))
+                CloudVocalState.ServerProcessing(videoId, "separating", STAGE_SEPARATING_ARABIC)
               }
+            )
+          } else {
+            onState(
+              CloudVocalState.FallbackUploading(
+                videoId = videoId,
+                progressPercent = uploadPct,
+                message = formatUploadProgressArabic(uploadedBytes = uploadedBytes, totalBytes = totalBytes),
+              )
             )
           }
         },
@@ -685,13 +730,14 @@ class CloudVocalRepository(
 
       currentCoroutineContext().ensureActive()
 
-      // 2. Download tiny Opus audio track (typically 200-450 KB for Shorts)
-      val downloadedMime = downloadAudioTrackToTempFile(
+      // 2. Download tiny Opus audio track via unthrottled parallel 1MB Range chunks
+      val downloaded = downloadAudioFromBestUnthrottledCandidate(
         bundle = bundle,
         targetFile = tempFile,
         maxBytes = DIRECT_MULTIPART_MAX_BYTES,
         throwDirectThresholdIfExceeded = true,
-        onDownloadProgress = {},
+        onProgress = { _, _, _, _ -> },
+        onSwitchCandidate = {},
       )
 
       val fileSize = tempFile.length()
@@ -702,7 +748,7 @@ class CloudVocalRepository(
       currentCoroutineContext().ensureActive()
 
       // 3. Upload silently as multipart/form-data to POST /prefetch
-      val uploadContentType = resolveUploadContentType(downloadedMime ?: bundle.uploadAudioMimeType)
+      val uploadContentType = resolveUploadContentType(downloaded.mimeType ?: bundle.uploadAudioMimeType)
       val fileName = resolveUploadFileName(videoId, uploadContentType)
       val durationSec = (bundle.durationMs / 1000L).coerceAtLeast(0L)
 
@@ -881,96 +927,374 @@ class CloudVocalRepository(
     }
   }
 
-  private suspend fun downloadAudioTrackToTempFile(
+  private data class ChunkedDownloadResult(
+    val mimeType: String?,
+    val totalBytes: Long,
+    val clientName: String,
+    val itag: Int,
+  )
+
+  private data class RangeProbeResult(
+    val totalBytes: Long,
+    val contentType: String?,
+    val supportsRanges: Boolean,
+  )
+
+  /**
+   * Builds a prioritized list of unthrottled audio download candidates (`ANDROID_VR` -> `IOS` ->
+   * `TV_EMBEDDED` pure Opus `itag 249` / `250`, plus `bundle.uploadAudioUrl` as final fallback)
+   * and downloads using parallel 1 MB Range chunks with automatic stall failover (`< 40 KB/s` for
+   * `> 10s`).
+   */
+  private suspend fun downloadAudioFromBestUnthrottledCandidate(
     bundle: ExtractedStreamBundle,
     targetFile: File,
-    maxBytes: Long = MAX_UPLOAD_BYTES,
-    throwDirectThresholdIfExceeded: Boolean = false,
-    onDownloadProgress: (Int) -> Unit,
-  ): String? {
-    val audioUrl = bundle.uploadAudioUrl
-    if (!InnerTubeFallbackExtractor.isAllowedStreamUrl(audioUrl)) {
-      throw IOException("رابط الصوت المستخرج غير صالح للتحميل.")
+    maxBytes: Long,
+    throwDirectThresholdIfExceeded: Boolean,
+    onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+    onSwitchCandidate: (String) -> Unit,
+  ): ChunkedDownloadResult {
+    val downloader = OkHttpDownloader.getInstance()
+    val webCookie = runCatching {
+      downloader.cookieProvider?.invoke("https://www.youtube.com/youtubei/v1/player")
+        ?.takeIf { it.isNotBlank() }
+        ?: downloader.cookieProvider?.invoke("https://m.youtube.com/watch")
+    }.getOrNull()
+
+    val candidates = mutableListOf<InnerTubeFallbackExtractor.UnthrottledAudioSource>()
+    val seenUrls = HashSet<String>()
+
+    // 1. Primary: fresh unthrottled ANDROID_VR / IOS / TV_EMBEDDED Opus (itag 249 -> 250 -> <96k)
+    val freshUnthrottled = runCatching {
+      InnerTubeFallbackExtractor.extractUnthrottledAudioSources(
+        videoId = bundle.videoId,
+        cookieHeader = webCookie,
+        client = youtubeHttpClient,
+      )
+    }.getOrDefault(emptyList())
+
+    for (src in freshUnthrottled) {
+      if (seenUrls.add(src.url)) {
+        candidates.add(src)
+      }
     }
 
-    val ua = bundle.customUserAgent?.takeIf { it.isNotBlank() } ?: OkHttpDownloader.USER_AGENT
-    val downloader = OkHttpDownloader.getInstance()
-    val reqBuilder = Request.Builder()
-      .url(audioUrl)
-      .get()
-      .header("User-Agent", ua)
+    // 2. Fallback: existing bundle uploadAudioUrl (only if non-HLS & audio-only)
+    if (InnerTubeFallbackExtractor.isAllowedStreamUrl(bundle.uploadAudioUrl) &&
+      !InnerTubeFallbackExtractor.isHlsUrl(bundle.uploadAudioUrl, bundle.uploadAudioMimeType) &&
+      !bundle.uploadAudioMimeType.startsWith("video/", ignoreCase = true) &&
+      seenUrls.add(bundle.uploadAudioUrl)
+    ) {
+      val fallbackUa = bundle.customUserAgent?.takeIf { it.isNotBlank() }
+        ?: InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(bundle.uploadAudioUrl)
+      candidates.add(
+        InnerTubeFallbackExtractor.UnthrottledAudioSource(
+          url = bundle.uploadAudioUrl,
+          itag = NewPipeRepository.extractItagFromUrl(bundle.uploadAudioUrl),
+          bitrateKbps = bundle.uploadAudioBitrateKbps,
+          mimeType = bundle.uploadAudioMimeType,
+          contentLengthBytes = bundle.uploadAudioSizeBytes,
+          userAgent = fallbackUa,
+          clientName = "BUNDLE",
+          attachCookies = bundle.attachCookies,
+          sendOriginHeaders = bundle.sendOriginHeaders,
+          originUrl = bundle.originUrl,
+        )
+      )
+    }
 
-    if (bundle.sendOriginHeaders) {
-      val cleanOrigin = bundle.originUrl.trimEnd('/')
-      reqBuilder
+    if (candidates.isEmpty()) {
+      throw IOException("تعذّر العثور على رابط صوتي صالح للتنزيل.")
+    }
+
+    var lastError: Throwable? = null
+    for ((index, candidate) in candidates.withIndex()) {
+      currentCoroutineContext().ensureActive()
+      if (index > 0) {
+        onSwitchCandidate("التحويل تلقائياً لمسار أسرع (${candidate.clientName} · itag ${candidate.itag})...")
+      }
+      try {
+        return downloadAudioChunkedParallel(
+          source = candidate,
+          targetFile = targetFile,
+          maxBytes = maxBytes,
+          throwDirectThresholdIfExceeded = throwDirectThresholdIfExceeded,
+          cookieHeader = if (candidate.attachCookies) webCookie else null,
+          onProgress = onProgress,
+        )
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (exceeded: DirectThresholdExceededException) {
+        throw exceeded
+      } catch (tooLarge: AudioTooLargeException) {
+        throw tooLarge
+      } catch (stalled: AudioDownloadStalledException) {
+        Log.w(
+          TAG,
+          "Audio download stalled (<40 KB/s >10s) on ${candidate.clientName} itag=${candidate.itag}; trying next candidate",
+        )
+        lastError = stalled
+        runCatching { if (targetFile.exists()) targetFile.delete() }
+      } catch (t: Throwable) {
+        Log.w(
+          TAG,
+          "Chunked download failed on ${candidate.clientName} itag=${candidate.itag}: ${t.message}",
+        )
+        lastError = t
+        runCatching { if (targetFile.exists()) targetFile.delete() }
+      }
+    }
+
+    throw lastError ?: IOException("تعذّر تنزيل الصوت الخفيف من يوتيوب.")
+  }
+
+  private fun buildChunkRequest(
+    source: InnerTubeFallbackExtractor.UnthrottledAudioSource,
+    rangeStart: Long,
+    rangeEnd: Long,
+    cookieHeader: String?,
+  ): Request {
+    val builder = Request.Builder()
+      .url(source.url)
+      .get()
+      .header("User-Agent", source.userAgent)
+      .header("Range", "bytes=$rangeStart-$rangeEnd")
+      .header("Accept", "*/*")
+
+    if (source.sendOriginHeaders) {
+      val cleanOrigin = source.originUrl.trimEnd('/')
+      builder
         .header("Origin", cleanOrigin)
         .header("Referer", "$cleanOrigin/")
     }
 
-    if (bundle.attachCookies && OkHttpDownloader.isEligibleForYouTubeCookie(audioUrl)) {
-      val cookie = runCatching {
-        downloader.cookieProvider?.invoke(audioUrl)?.takeIf { it.isNotBlank() }
-          ?: downloader.cookieProvider?.invoke("https://www.youtube.com/watch")
-      }.getOrNull()
-      if (!cookie.isNullOrBlank()) {
-        reqBuilder.header("Cookie", cookie)
-      }
+    if (!cookieHeader.isNullOrBlank() && OkHttpDownloader.isEligibleForYouTubeCookie(source.url)) {
+      builder.header("Cookie", cookieHeader)
     }
+    return builder.build()
+  }
 
-    val downloadCall = youtubeHttpClient.newCall(reqBuilder.build())
+  /**
+   * Probes total audio size via a 1-byte Range request (`Range: bytes=0-0`) so we never start a
+   * single continuous download and can reject `> 8 MB` direct files immediately.
+   */
+  private suspend fun probeAudioRangeMetadata(
+    source: InnerTubeFallbackExtractor.UnthrottledAudioSource,
+    cookieHeader: String?,
+  ): RangeProbeResult {
+    val probeReq = buildChunkRequest(source, rangeStart = 0L, rangeEnd = 0L, cookieHeader = cookieHeader)
+    val call = youtubeHttpClient.newCall(probeReq)
     val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-      if (cause is CancellationException) downloadCall.cancel()
+      if (cause is CancellationException) call.cancel()
     }
     try {
-      downloadCall.execute().use { resp ->
-        if (!resp.isSuccessful) {
-          throw IOException("تعذّر تنزيل الصوت الخام من يوتيوب (HTTP ${resp.code}).")
+      call.execute().use { resp ->
+        if (resp.code != 206 && resp.code != 200) {
+          throw IOException("رفض خادم يوتيوب طلب الصوت (HTTP ${resp.code}).")
         }
-        val body = resp.body ?: throw IOException("استجابة الصوت الخام فارغة.")
-        val declaredLength = body.contentLength()
-        if (declaredLength > maxBytes) {
-          if (throwDirectThresholdIfExceeded) throw DirectThresholdExceededException()
-          throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
-        }
-
-        val expectedTotal = when {
-          declaredLength > 0L -> declaredLength
-          bundle.uploadAudioSizeBytes > 0L -> bundle.uploadAudioSizeBytes
+        val fromContentRange = parseTotalLengthFromContentRange(resp.header("Content-Range"))
+        val contentLengthHeader = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+        val total = when {
+          fromContentRange > 0L -> fromContentRange
+          resp.code == 200 && contentLengthHeader > 0L -> contentLengthHeader
+          source.contentLengthBytes > 0L -> source.contentLengthBytes
           else -> -1L
         }
-
-        var downloadedBytes = 0L
-        var lastReportedPct = -1
-        val buffer = ByteArray(16 * 1024)
-
-        body.byteStream().use { input ->
-          targetFile.outputStream().buffered(32 * 1024).use { output ->
-            while (true) {
-              currentCoroutineContext().ensureActive()
-              val read = input.read(buffer)
-              if (read == -1) break
-              downloadedBytes += read
-              if (downloadedBytes > maxBytes) {
-                if (throwDirectThresholdIfExceeded) throw DirectThresholdExceededException()
-                throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
-              }
-              output.write(buffer, 0, read)
-              if (expectedTotal > 0L) {
-                val pct = ((downloadedBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
-                if (pct != lastReportedPct && (pct - lastReportedPct >= 3 || pct == 100)) {
-                  lastReportedPct = pct
-                  onDownloadProgress(pct)
-                }
-              }
-            }
-          }
-        }
-        onDownloadProgress(100)
-        return resp.header("Content-Type")
+        return RangeProbeResult(
+          totalBytes = total,
+          contentType = resp.header("Content-Type"),
+          supportsRanges = resp.code == 206,
+        )
       }
     } finally {
       cancelHandle?.dispose()
     }
+  }
+
+  /**
+   * Downloads a `googlevideo.com` audio track strictly via **1 MB Chunked Range Requests**
+   * (`Range: bytes=start-end`) across up to 3 parallel coroutines writing directly into a
+   * pre-allocated [RandomAccessFile], monitored by a 10-second `< 40 KB/s` stall watchdog.
+   *
+   * NEVER issues a single continuous HTTP GET for the entire audio stream.
+   */
+  private suspend fun downloadAudioChunkedParallel(
+    source: InnerTubeFallbackExtractor.UnthrottledAudioSource,
+    targetFile: File,
+    maxBytes: Long,
+    throwDirectThresholdIfExceeded: Boolean,
+    cookieHeader: String?,
+    onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+  ): ChunkedDownloadResult {
+    val probe = probeAudioRangeMetadata(source, cookieHeader)
+    val totalBytes = probe.totalBytes
+    if (totalBytes <= 0L) {
+      throw IOException("تعذّر تحديد حجم ملف الصوت للتنزيل المجزأ.")
+    }
+    if (totalBytes > maxBytes) {
+      if (throwDirectThresholdIfExceeded) throw DirectThresholdExceededException()
+      throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
+    }
+
+    // Pre-allocate output file to exact total size so parallel workers write cleanly at their offsets
+    if (targetFile.exists()) targetFile.delete()
+    RandomAccessFile(targetFile, "rw").use { raf ->
+      raf.setLength(totalBytes)
+    }
+
+    val ranges = buildByteRanges(totalBytes = totalBytes, chunkSizeBytes = CHUNK_SIZE_BYTES)
+    val downloadedBytes = AtomicLong(0L)
+    val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+    val semaphore = Semaphore(MAX_PARALLEL_CHUNKS)
+    val startMs = System.currentTimeMillis()
+
+    try {
+      coroutineScope {
+        // Companion watchdog + live speed/progress reporter (ticks every 500ms)
+        val watchdogJob = launch(Dispatchers.IO) {
+          var windowStartMs = System.currentTimeMillis()
+          var windowStartBytes = 0L
+          var lastTickMs = windowStartMs
+          var lastTickBytes = 0L
+
+          while (isActive) {
+            delay(500L)
+            val now = System.currentTimeMillis()
+            val done = downloadedBytes.get()
+
+            // Rolling speed over recent interval (blended with overall speed for smooth display)
+            val tickElapsed = (now - lastTickMs).coerceAtLeast(1L)
+            val instantBps = ((done - lastTickBytes) * 1000L) / tickElapsed
+            val totalElapsed = (now - startMs).coerceAtLeast(1L)
+            val avgBps = (done * 1000L) / totalElapsed
+            val displaySpeedBps = if (instantBps > 0L) instantBps else avgBps
+
+            val pct = ((done * 100L) / totalBytes).toInt().coerceIn(1, 99)
+            onProgress(pct, done, totalBytes, displaySpeedBps)
+
+            lastTickMs = now
+            lastTickBytes = done
+
+            // Stall watchdog: reset 10s window whenever throughput is healthy (>= 40 KB/s)
+            val windowElapsed = now - windowStartMs
+            val windowBytes = done - windowStartBytes
+            if (windowElapsed >= 1_500L) {
+              val windowBps = (windowBytes * 1000L) / windowElapsed
+              if (windowBps >= MIN_ACCEPTABLE_SPEED_BPS) {
+                windowStartMs = now
+                windowStartBytes = done
+              } else if (isDownloadStalled(elapsedWindowMs = windowElapsed, bytesInWindow = windowBytes)) {
+                activeCalls.forEach { it.cancel() }
+                throw AudioDownloadStalledException(
+                  "تباطأ تنزيل الصوت لأقل من 40 KB/s لمدة 10 ثوانٍ (${source.clientName})",
+                )
+              }
+            }
+          }
+        }
+
+        try {
+          val workerJobs = ranges.map { range ->
+            async(Dispatchers.IO) {
+              semaphore.withPermit {
+                currentCoroutineContext().ensureActive()
+                downloadSingleChunkToOffset(
+                  source = source,
+                  range = range,
+                  targetFile = targetFile,
+                  cookieHeader = cookieHeader,
+                  downloadedBytes = downloadedBytes,
+                  activeCalls = activeCalls,
+                )
+              }
+            }
+          }
+          workerJobs.awaitAll()
+        } finally {
+          watchdogJob.cancel()
+          activeCalls.forEach { it.cancel() }
+        }
+      }
+    } catch (t: Throwable) {
+      activeCalls.forEach { it.cancel() }
+      throw t
+    }
+
+    val elapsedTotal = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+    val finalSpeedBps = (totalBytes * 1000L) / elapsedTotal
+    onProgress(100, totalBytes, totalBytes, finalSpeedBps)
+
+    return ChunkedDownloadResult(
+      mimeType = probe.contentType ?: source.mimeType,
+      totalBytes = totalBytes,
+      clientName = source.clientName,
+      itag = source.itag,
+    )
+  }
+
+  private suspend fun downloadSingleChunkToOffset(
+    source: InnerTubeFallbackExtractor.UnthrottledAudioSource,
+    range: LongRange,
+    targetFile: File,
+    cookieHeader: String?,
+    downloadedBytes: AtomicLong,
+    activeCalls: MutableSet<okhttp3.Call>,
+  ) {
+    val expectedChunkLen = (range.last - range.first) + 1L
+    var lastErr: Throwable? = null
+
+    // Retry each individual 1 MB chunk up to 2 times on transient socket drops
+    for (attempt in 0..1) {
+      currentCoroutineContext().ensureActive()
+      var chunkWritten = 0L
+      val req = buildChunkRequest(source, range.first, range.last, cookieHeader)
+      val call = youtubeHttpClient.newCall(req)
+      activeCalls.add(call)
+      val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) call.cancel()
+      }
+      try {
+        call.execute().use { resp ->
+          val validCode = resp.code == 206 || (resp.code == 200 && range.first == 0L)
+          if (!validCode) {
+            throw IOException("فشل تنزيل جزء الصوت المجزأ (HTTP ${resp.code}).")
+          }
+          val body = resp.body ?: throw IOException("استجابة جزء الصوت فارغة.")
+          val buffer = ByteArray(16 * 1024)
+          body.byteStream().use { input ->
+            RandomAccessFile(targetFile, "rw").use { raf ->
+              raf.seek(range.first)
+              while (chunkWritten < expectedChunkLen) {
+                currentCoroutineContext().ensureActive()
+                val toRead = minOf(buffer.size.toLong(), expectedChunkLen - chunkWritten).toInt()
+                val read = input.read(buffer, 0, toRead)
+                if (read == -1) break
+                raf.write(buffer, 0, read)
+                chunkWritten += read
+                downloadedBytes.addAndGet(read.toLong())
+              }
+            }
+          }
+        }
+        if (chunkWritten == expectedChunkLen) {
+          return
+        }
+        // Roll back partial progress before retrying chunk
+        downloadedBytes.addAndGet(-chunkWritten)
+        lastErr = IOException("اكتمل جزء صوتي ناقص ($chunkWritten/$expectedChunkLen)")
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        downloadedBytes.addAndGet(-chunkWritten)
+        lastErr = t
+        if (attempt == 1) throw t
+        delay(250L)
+      } finally {
+        cancelHandle?.dispose()
+        activeCalls.remove(call)
+      }
+    }
+    throw lastErr ?: IOException("تعذّر تنزيل جزء من الصوت.")
   }
 
   fun clearUploadCache(): Long {
@@ -1024,6 +1348,7 @@ class CloudVocalRepository(
   class AudioTooLargeException(message: String) : IOException(message)
   class UnauthorizedApiException(message: String) : IOException(message)
   class FallbackConfirmationRequiredException(message: String) : IOException(message)
+  class AudioDownloadStalledException(message: String) : IOException(message)
   private class DirectThresholdExceededException : IOException("Audio exceeds 8MB direct multipart threshold")
 
   companion object {
@@ -1032,6 +1357,11 @@ class CloudVocalRepository(
     const val DIRECT_MULTIPART_MAX_BYTES = 8L * 1024L * 1024L // 8 MB -> direct multipart POST /process & /prefetch
     const val MAX_UPLOAD_BYTES = 44L * 1024L * 1024L
     const val LARGE_FALLBACK_CONFIRM_BYTES = 12L * 1024L * 1024L
+    const val CHUNK_SIZE_BYTES = 1024L * 1024L // 1 MB Range chunk size to bypass YouTube throttling
+    const val MAX_PARALLEL_CHUNKS = 3 // 2–3 concurrent Range connections
+    const val MIN_ACCEPTABLE_SPEED_BPS = 40L * 1024L // 40 KB/s stall threshold
+    const val STALL_TIMEOUT_MS = 10_000L // 10 seconds continuous low-speed watchdog
+    const val STAGE_SEPARATING_ARABIC = "جاري العزل بالذكاء الاصطناعي..."
     const val LONG_VIDEO_THRESHOLD_MS = 15L * 60L * 1000L
     const val FAST_POLL_INTERVAL_MS = 4_000L // First 60s -> every 4s
     const val SLOW_POLL_INTERVAL_MS = 8_000L // After 60s -> every 8s
@@ -1039,10 +1369,82 @@ class CloudVocalRepository(
     const val MAX_POLL_DURATION_MS = 12L * 60L * 1000L // Up to 12 minutes max
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+    private val CONTENT_RANGE_TOTAL_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
 
     private val json = Json {
       ignoreUnknownKeys = true
       isLenient = true
+    }
+
+    /** Splits [totalBytes] into inclusive 1 MB byte ranges (`0..1048575`, `1048576..2097151`, ...). */
+    fun buildByteRanges(
+      totalBytes: Long,
+      chunkSizeBytes: Long = CHUNK_SIZE_BYTES,
+    ): List<LongRange> {
+      if (totalBytes <= 0L || chunkSizeBytes <= 0L) return emptyList()
+      val result = mutableListOf<LongRange>()
+      var start = 0L
+      while (start < totalBytes) {
+        val end = minOf(start + chunkSizeBytes - 1L, totalBytes - 1L)
+        result.add(start..end)
+        start = end + 1L
+      }
+      return result
+    }
+
+    /** Parses total byte length from an HTTP `Content-Range: bytes 0-0/6291456` header. */
+    fun parseTotalLengthFromContentRange(header: String?): Long {
+      if (header.isNullOrBlank()) return -1L
+      return CONTENT_RANGE_TOTAL_REGEX.find(header.trim())?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
+    }
+
+    /** Returns true when speed stays `< 40 KB/s` continuously for `>= 10 seconds`. */
+    fun isDownloadStalled(
+      elapsedWindowMs: Long,
+      bytesInWindow: Long,
+    ): Boolean {
+      if (elapsedWindowMs < STALL_TIMEOUT_MS) return false
+      val speedBps = (bytesInWindow.coerceAtLeast(0L) * 1000L) / elapsedWindowMs
+      return speedBps < MIN_ACCEPTABLE_SPEED_BPS
+    }
+
+    fun formatSpeedArabic(bytesPerSec: Long): String {
+      val safeBps = bytesPerSec.coerceAtLeast(0L)
+      return if (safeBps >= 1024L * 1024L) {
+        String.format(Locale.US, "%.1f MB/s", safeBps / (1024.0 * 1024.0))
+      } else {
+        "${safeBps / 1024L} KB/s"
+      }
+    }
+
+    /** Stage 1 progress text: `جاري تنزيل الصوت: X.X / Y.Y MB (السرعة Z KB/s)` */
+    fun formatDownloadProgressArabic(
+      downloadedBytes: Long,
+      totalBytes: Long,
+      speedBytesPerSec: Long,
+    ): String {
+      val dlMb = downloadedBytes.coerceAtLeast(0L) / (1024.0 * 1024.0)
+      val speedText = formatSpeedArabic(speedBytesPerSec)
+      return if (totalBytes > 0L) {
+        val totalMb = totalBytes / (1024.0 * 1024.0)
+        String.format(Locale.US, "جاري تنزيل الصوت: %.1f / %.1f MB (السرعة %s)", dlMb, totalMb, speedText)
+      } else {
+        String.format(Locale.US, "جاري تنزيل الصوت: %.1f MB (السرعة %s)", dlMb, speedText)
+      }
+    }
+
+    /** Stage 2 progress text: `جاري الرفع للسيرفر: X.X / Y.Y MB` */
+    fun formatUploadProgressArabic(
+      uploadedBytes: Long,
+      totalBytes: Long,
+    ): String {
+      val upMb = uploadedBytes.coerceAtLeast(0L) / (1024.0 * 1024.0)
+      return if (totalBytes > 0L) {
+        val totalMb = totalBytes / (1024.0 * 1024.0)
+        String.format(Locale.US, "جاري الرفع للسيرفر: %.1f / %.1f MB", upMb, totalMb)
+      } else {
+        String.format(Locale.US, "جاري الرفع للسيرفر: %.1f MB", upMb)
+      }
     }
 
     fun isLongVideoDuration(durationMs: Long): Boolean = durationMs > LONG_VIDEO_THRESHOLD_MS

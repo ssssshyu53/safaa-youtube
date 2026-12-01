@@ -102,7 +102,7 @@ import com.example.data.CloudVocalState
 import com.example.data.NewPipeRepository
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
-import com.example.data.VisualStrictness
+import com.example.data.VisualShieldMode
 import com.example.player.AudioMode
 import com.example.ui.components.ManualVisualOverride
 import com.example.ui.components.SponsorSeekBar
@@ -159,8 +159,7 @@ fun PlayerScreen(
   VideoVisualShieldEffect(
     playerViewRef = playerViewRef,
     isPlaying = snapshot.isPlaying,
-    enabled = settings.visualShieldEnabled,
-    strictness = settings.visualStrictness,
+    mode = settings.visualShieldMode,
     isChannelWhitelisted = isChannelWhitelisted,
     manualOverride = manualVisualOverride,
     engine = viewModel.visualShieldEngine,
@@ -350,7 +349,7 @@ fun PlayerScreen(
           is CloudVocalState.ServerProcessing -> currentCloudState.message
           is CloudVocalState.QueuedLongVideo -> currentCloudState.message
           is CloudVocalState.FallbackUploadRequired -> currentCloudState.message
-          is CloudVocalState.FallbackUploading -> "${currentCloudState.message} (${currentCloudState.progressPercent}%)"
+          is CloudVocalState.FallbackUploading -> currentCloudState.message
           else -> ""
         }
         val colorScheme = MaterialTheme.colorScheme
@@ -428,6 +427,13 @@ fun PlayerScreen(
                       .clip(RoundedCornerShape(999.dp)),
                     color = colorScheme.primary,
                     trackColor = colorScheme.surfaceVariant,
+                  )
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Text(
+                    text = "${currentCloudState.progressPercent}%",
+                    color = colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
                   )
                 } else {
                   LinearProgressIndicator(
@@ -1069,8 +1075,7 @@ fun PlayerScreen(
             RelatedVideoRow(
               video = related,
               visualShieldEngine = viewModel.visualShieldEngine,
-              visualShieldEnabled = settings.visualShieldEnabled,
-              visualStrictness = settings.visualStrictness,
+              visualShieldMode = settings.visualShieldMode,
               channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
               onClick = {
                 if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
@@ -1103,8 +1108,7 @@ fun PlayerScreen(
 private fun RelatedVideoRow(
   video: VideoSearchResult,
   visualShieldEngine: SafaaVisualShieldEngine,
-  visualShieldEnabled: Boolean,
-  visualStrictness: VisualStrictness,
+  visualShieldMode: VisualShieldMode,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
 ) {
@@ -1127,8 +1131,7 @@ private fun RelatedVideoRow(
         imageUrl = video.thumbnailUrl,
         contentDescription = video.title,
         engine = visualShieldEngine,
-        enabled = visualShieldEnabled,
-        strictness = visualStrictness,
+        mode = visualShieldMode,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),

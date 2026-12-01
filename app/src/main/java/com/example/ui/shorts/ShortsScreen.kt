@@ -335,8 +335,7 @@ private fun ShortsPageItem(
     VideoVisualShieldEffect(
       playerViewRef = playerViewRef,
       isPlaying = playbackSnapshot.isPlaying && isVideoReadyOnThisItem,
-      enabled = settings.visualShieldEnabled,
-      strictness = settings.visualStrictness,
+      mode = settings.visualShieldMode,
       isChannelWhitelisted = isChannelWhitelisted,
       manualOverride = manualVisualOverride,
       engine = viewModel.visualShieldEngine,
@@ -363,8 +362,7 @@ private fun ShortsPageItem(
       imageUrl = item.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg" },
       contentDescription = item.title,
       engine = viewModel.visualShieldEngine,
-      enabled = settings.visualShieldEnabled,
-      strictness = settings.visualStrictness,
+      mode = settings.visualShieldMode,
       channelWhitelisted = isChannelWhitelisted,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
@@ -817,7 +815,7 @@ private fun ShortsStatusOverlay(
         is CloudVocalState.CheckingCache -> cloudVocalState.message
         is CloudVocalState.ServerProcessing -> cloudVocalState.message
         is CloudVocalState.QueuedLongVideo -> cloudVocalState.message
-        is CloudVocalState.FallbackUploading -> "${cloudVocalState.message} (${cloudVocalState.progressPercent}%)"
+        is CloudVocalState.FallbackUploading -> cloudVocalState.message
         else -> ""
       }
       Surface(
@@ -850,6 +848,13 @@ private fun ShortsStatusOverlay(
                 .clip(RoundedCornerShape(999.dp)),
               color = colorScheme.primary,
               trackColor = colorScheme.surfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = "${cloudVocalState.progressPercent}%",
+              color = colorScheme.onSurfaceVariant,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Medium,
             )
           } else {
             LinearProgressIndicator(

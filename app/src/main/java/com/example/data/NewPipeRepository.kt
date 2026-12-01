@@ -1,8 +1,12 @@
 package com.example.data
 
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
@@ -13,6 +17,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
 
+@Serializable
 data class VideoSearchResult(
   val videoId: String,
   val url: String,
@@ -68,10 +73,12 @@ data class ExtractedStreamBundle(
 
 /**
  * Ad-free YouTube search, native Home/Shorts discovery, related videos, and resilient stream
- * extractor built on NewPipeExtractor + InnerTube multi-client fallback + in-memory Shorts
- * stream pre-extraction cache (< 1s swipe start).
+ * extractor built on InnerTube JSON + NewPipeExtractor + persistent last-successful Home cache +
+ * in-memory Shorts stream pre-extraction cache (< 1s swipe start).
  */
-class NewPipeRepository {
+class NewPipeRepository(
+  private val cacheDir: File? = null,
+) {
 
   private data class CachedBundleEntry(
     val cachedAtMs: Long,
@@ -79,38 +86,104 @@ class NewPipeRepository {
   )
 
   private val preExtractedBundles = ConcurrentHashMap<String, CachedBundleEntry>()
+  private val homeCategoryCache = ConcurrentHashMap<String, List<VideoSearchResult>>()
+  private val cacheJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+  }
+
+  private val homeCacheFile: File?
+    get() = cacheDir?.let { File(it, "safaa_home_feed_cache.json") }
 
   init {
     ensureInitialized()
+    loadHomeCacheFromDisk()
   }
 
-  /** Fetches the native YouTube Home feed (Trending kiosk or category search query). */
-  suspend fun fetchHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> = withContext(Dispatchers.IO) {
-    ensureInitialized()
-    if (!categoryQuery.isNullOrBlank()) {
-      return@withContext searchVideos(categoryQuery)
-    }
+  private fun cacheKeyForCategory(categoryQuery: String?): String =
+    categoryQuery?.trim()?.lowercase()?.ifBlank { "all" } ?: "all"
 
-    val kioskItems = runCatching {
-      val youtube = ServiceList.YouTube
-      val kioskLink = youtube.kioskList.defaultKioskExtractor.linkHandler
-      val info = KioskInfo.getInfo(youtube, kioskLink.url)
-      mapStreamInfoItems(info.relatedItems.filterIsInstance<StreamInfoItem>())
-    }.getOrDefault(emptyList())
-
-    if (kioskItems.isNotEmpty()) {
-      return@withContext kioskItems
-    }
-
-    // Fallback discovery query if kiosk fails on datacenter/restricted IPs
+  private fun loadHomeCacheFromDisk() {
+    val file = homeCacheFile ?: return
+    if (!file.exists()) return
     runCatching {
-      searchVideos("بودكاست عربي وثائقيات")
-    }.getOrDefault(emptyList())
+      val text = file.readText()
+      if (text.isBlank()) return
+      val decoded = cacheJson.decodeFromString<Map<String, List<VideoSearchResult>>>(text)
+      decoded.forEach { (key, list) ->
+        if (list.isNotEmpty()) homeCategoryCache[key] = list
+      }
+    }
+  }
+
+  private fun persistHomeCacheToDisk() {
+    val file = homeCacheFile ?: return
+    runCatching {
+      val snapshot = homeCategoryCache.toMap()
+      val tmp = File(file.parentFile, "${file.name}.tmp")
+      tmp.writeText(cacheJson.encodeToString(snapshot))
+      if (file.exists()) file.delete()
+      tmp.renameTo(file)
+    }
+  }
+
+  /** Returns cached videos for [categoryQuery] (or empty if never fetched yet). */
+  fun getCachedHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> {
+    val key = cacheKeyForCategory(categoryQuery)
+    return homeCategoryCache[key].orEmpty()
   }
 
   /**
-   * Fetches native vertical YouTube Shorts candidates (`duration in 1..65` seconds) for
-   * seamless infinite `VerticalPager` pagination.
+   * Fetches the native YouTube Home feed using reliable InnerTube JSON search/discovery first,
+   * falling back to NewPipeExtractor, and finally returning the last successful cached results so
+   * Home tabs (`الكل`, `قرآن وتلاوات`, `بودكاست`, `تقنية`, `وثائقيات`, `محاضرات`) stay populated.
+   */
+  suspend fun fetchHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    val cacheKey = cacheKeyForCategory(categoryQuery)
+
+    val fetched: List<VideoSearchResult> = if (!categoryQuery.isNullOrBlank()) {
+      runCatching { searchVideos(categoryQuery) }.getOrDefault(emptyList())
+    } else {
+      // Primary: InnerTube JSON Arabic discovery feed (immune to NewPipe Kiosk HTML breakages)
+      val discoveryQueries = listOf(
+        "بودكاست عربي وثائقيات تلاوات تقنية",
+        "محاضرات وثائقيات عربية هادفة",
+      )
+      var found = emptyList<VideoSearchResult>()
+      for (q in discoveryQueries) {
+        val items = runCatching { searchVideos(q) }.getOrDefault(emptyList())
+        if (items.isNotEmpty()) {
+          found = items
+          break
+        }
+      }
+      if (found.isEmpty()) {
+        found = runCatching {
+          val youtube = ServiceList.YouTube
+          val kioskLink = youtube.kioskList.defaultKioskExtractor.linkHandler
+          val info = KioskInfo.getInfo(youtube, kioskLink.url)
+          mapStreamInfoItems(info.relatedItems.filterIsInstance<StreamInfoItem>())
+        }.getOrDefault(emptyList())
+      }
+      found
+    }
+
+    if (fetched.isNotEmpty()) {
+      homeCategoryCache[cacheKey] = fetched
+      persistHomeCacheToDisk()
+      return@withContext fetched
+    }
+
+    // Fallback to last successful cached results for this category (or general "all" cache)
+    homeCategoryCache[cacheKey]?.takeIf { it.isNotEmpty() }
+      ?: homeCategoryCache["all"]?.takeIf { it.isNotEmpty() }
+      ?: emptyList()
+  }
+
+  /**
+   * Fetches native vertical YouTube Shorts candidates (`duration in 1..70` seconds) using resilient
+   * InnerTube JSON search (with NewPipe fallback) for seamless infinite `VerticalPager` pagination.
    */
   suspend fun fetchShortsFeed(
     pageIndex: Int = 0,
@@ -126,11 +199,7 @@ class NewPipeRepository {
       "#shorts نصائح وتطوير الذات",
     )
     val query = queries[pageIndex.mod(queries.size)]
-    val youtube = ServiceList.YouTube
-    val queryHandler = youtube.searchQHFactory.fromQuery(query)
-    val searchInfo = SearchInfo.getInfo(youtube, queryHandler)
-
-    val allItems = mapStreamInfoItems(searchInfo.relatedItems.filterIsInstance<StreamInfoItem>())
+    val allItems = searchVideos(query)
     val shortsOnly = allItems
       .filter { item ->
         item.videoId.isNotBlank() &&
@@ -156,6 +225,18 @@ class NewPipeRepository {
     if (cleanQuery.isBlank()) return@withContext emptyList()
     ensureInitialized()
 
+    // 1. Primary: direct InnerTube JSON API (/youtubei/v1/search) — fast & reliable on mobile IPs
+    val innerTubeItems = runCatching {
+      InnerTubeFallbackExtractor.searchVideosViaInnerTube(
+        query = cleanQuery,
+        client = OkHttpDownloader.getInstance().client,
+      )
+    }.getOrDefault(emptyList())
+    if (innerTubeItems.isNotEmpty()) {
+      return@withContext innerTubeItems
+    }
+
+    // 2. Fallback: NewPipeExtractor SearchInfo
     val youtube = ServiceList.YouTube
     val queryHandler = youtube.searchQHFactory.fromQuery(cleanQuery)
     val searchInfo = SearchInfo.getInfo(youtube, queryHandler)

@@ -945,6 +945,446 @@ object InnerTubeFallbackExtractor {
     }
     return NewPipeRepository.selectLightestAudioCandidate(candidates)
   }
+
+  /**
+   * Direct audio-only stream candidate extracted from a native YouTube client (`ANDROID_VR`, `IOS`,
+   * `TV_EMBEDDED`) whose URLs bypass YouTube's browser `n`-parameter speed throttling.
+   */
+  data class UnthrottledAudioSource(
+    val url: String,
+    val itag: Int,
+    val bitrateKbps: Int,
+    val mimeType: String,
+    val contentLengthBytes: Long,
+    val userAgent: String,
+    val clientName: String,
+    val attachCookies: Boolean = false,
+    val sendOriginHeaders: Boolean = false,
+    val originUrl: String = "https://www.youtube.com",
+  )
+
+  private val UNTHROTTLED_UPLOAD_CLIENT_NAMES = listOf("ANDROID_VR", "IOS", "TV_EMBEDDED")
+
+  /**
+   * Queries unthrottled native clients (`ANDROID_VR` -> `IOS` -> `TV_EMBEDDED`) to collect pure
+   * low-bitrate audio-only streams ordered strictly: `itag 249` (Opus ~50kbps) -> `itag 250`
+   * (Opus ~70kbps) -> other `< 96kbps` pure audio (`itag 139`, etc.) for fast chunked download
+   * with automatic client/itag failover on speed stalls.
+   */
+  fun extractUnthrottledAudioSources(
+    videoId: String,
+    cookieHeader: String? = null,
+    client: OkHttpClient = OkHttpDownloader.getInstance().client,
+  ): List<UnthrottledAudioSource> {
+    if (!VIDEO_ID_REGEX.matches(videoId)) return emptyList()
+    val hasAuth = hasSignedInSessionCookie(cookieHeader)
+    val collected = mutableListOf<UnthrottledAudioSource>()
+    val seenUrls = HashSet<String>()
+
+    val profiles = UNTHROTTLED_UPLOAD_CLIENT_NAMES.mapNotNull { targetName ->
+      CLIENT_PROFILES.firstOrNull { it.name == targetName }
+    }
+
+    for (profile in profiles) {
+      val profileVisitorData = if (profile.name.startsWith("TV")) {
+        cachedVisitorData ?: getOrFetchVisitorData(client)
+      } else {
+        cachedVisitorData
+      }
+      val body = profile.buildContextJson(videoId, profileVisitorData).toRequestBody(JSON_MEDIA_TYPE)
+      val reqBuilder = Request.Builder()
+        .url(profile.endpoint)
+        .post(body)
+        .header("User-Agent", profile.userAgent)
+        .header("Content-Type", "application/json")
+        .header("X-YouTube-Client-Name", profile.clientNameHeaderId)
+        .header("X-YouTube-Client-Version", profile.clientVersion)
+
+      val attachCookies = profile.useAuthIfAvailable && hasAuth
+      if (attachCookies && !cookieHeader.isNullOrBlank()) {
+        val sapisidHash = computeSapisidHashHeader(cookieHeader, profile.origin)
+        if (sapisidHash != null) {
+          reqBuilder.header("Origin", profile.origin)
+          reqBuilder.header("Cookie", cookieHeader)
+          reqBuilder.header("Authorization", sapisidHash)
+          reqBuilder.header("X-Origin", profile.origin)
+          reqBuilder.header("X-Goog-AuthUser", "0")
+        }
+      }
+      if (!profileVisitorData.isNullOrBlank()) {
+        reqBuilder.header("X-Goog-Visitor-Id", profileVisitorData)
+      }
+
+      val sources = runCatching {
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+          if (!resp.isSuccessful) return@use emptyList()
+          val raw = resp.body?.string() ?: return@use emptyList()
+          parseOrderedUploadAudioCandidates(
+            rawJson = raw,
+            expectedVideoId = videoId,
+            userAgent = profile.userAgent,
+            clientName = profile.name,
+            attachCookies = attachCookies,
+            sendOriginHeaders = profile.sendOriginHeaders,
+            originUrl = profile.origin,
+          )
+        }
+      }.getOrDefault(emptyList())
+
+      for (src in sources) {
+        if (seenUrls.add(src.url)) {
+          collected.add(src)
+        }
+      }
+
+      // Stop early once we already have at least 2 distinct fast Opus/light sources from ANDROID_VR + IOS
+      val distinctClients = collected.map { it.clientName }.toSet()
+      if (distinctClients.size >= 2 && collected.any { it.itag == 249 || it.itag == 250 }) {
+        break
+      }
+    }
+
+    return collected.sortedWith(
+      compareBy<UnthrottledAudioSource> { uploadItagPriority(it.itag, it.bitrateKbps, it.mimeType) }
+        .thenBy { UNTHROTTLED_UPLOAD_CLIENT_NAMES.indexOf(it.clientName).let { idx -> if (idx < 0) 99 else idx } }
+        .thenBy { it.bitrateKbps }
+    )
+  }
+
+  private fun uploadItagPriority(itag: Int, bitrateKbps: Int, mimeType: String): Int = when {
+    itag == 249 -> 0
+    itag == 250 -> 1
+    bitrateKbps in 1..95 && (mimeType.contains("webm", true) || mimeType.contains("opus", true)) -> 2
+    bitrateKbps in 1..95 -> 3
+    else -> 4
+  }
+
+  /**
+   * Parses an InnerTube `/youtubei/v1/player` JSON payload into prioritized pure audio-only
+   * upload sources (`itag 249` -> `itag 250` -> `< 96kbps` audio -> lightest fallback).
+   */
+  fun parseOrderedUploadAudioCandidates(
+    rawJson: String,
+    expectedVideoId: String,
+    userAgent: String,
+    clientName: String,
+    attachCookies: Boolean = false,
+    sendOriginHeaders: Boolean = false,
+    originUrl: String = "https://www.youtube.com",
+  ): List<UnthrottledAudioSource> {
+    if (!VIDEO_ID_REGEX.matches(expectedVideoId) || rawJson.isBlank() || rawJson.length > MAX_JSON_CHARS) {
+      return emptyList()
+    }
+    val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return emptyList()
+    val videoDetails = root["videoDetails"] as? JsonObject
+    val detailsId = videoDetails?.get("videoId")?.jsonPrimitive?.contentOrNull
+    if (!detailsId.isNullOrBlank() && detailsId != expectedVideoId) return emptyList()
+
+    val lengthSeconds = videoDetails?.get("lengthSeconds")?.jsonPrimitive?.longOrNull ?: 0L
+    val streamingData = root["streamingData"] as? JsonObject ?: return emptyList()
+    val adaptiveFormats = (streamingData["adaptiveFormats"] as? JsonArray).orEmpty()
+
+    val parsed = adaptiveFormats.mapNotNull { elem ->
+      val obj = elem as? JsonObject ?: return@mapNotNull null
+      val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+      if (!isAllowedStreamUrl(url) || isHlsUrl(url)) return@mapNotNull null
+      val mimeFull = obj["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      if (!mimeFull.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+      val bitrateBps = obj["averageBitrate"]?.jsonPrimitive?.intOrNull
+        ?: obj["bitrate"]?.jsonPrimitive?.intOrNull
+        ?: 128_000
+      val kbps = (bitrateBps / 1000).coerceAtLeast(24)
+      val durMs = obj["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: (lengthSeconds * 1000L)
+      val contentLen = obj["contentLength"]?.jsonPrimitive?.longOrNull
+        ?: if (durMs > 0L) (durMs * kbps) / 8L else -1L
+      val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: NewPipeRepository.extractItagFromUrl(url)
+      UnthrottledAudioSource(
+        url = url,
+        itag = itag,
+        bitrateKbps = kbps,
+        mimeType = mimeFull.substringBefore(';').trim(),
+        contentLengthBytes = contentLen,
+        userAgent = userAgent,
+        clientName = clientName,
+        attachCookies = attachCookies,
+        sendOriginHeaders = sendOriginHeaders,
+        originUrl = originUrl,
+      )
+    }
+
+    return parsed
+      .sortedWith(
+        compareBy<UnthrottledAudioSource> { uploadItagPriority(it.itag, it.bitrateKbps, it.mimeType) }
+          .thenBy { it.bitrateKbps }
+      )
+      .distinctBy { it.itag }
+      .take(4)
+  }
+
+  // ============================================================================================
+  // Resilient InnerTube JSON Search & Discovery (replaces fragile HTML/Kiosk scraping on Home)
+  // ============================================================================================
+
+  /**
+   * Executes a direct YouTube InnerTube `/youtubei/v1/search` JSON request using `WEB` then
+   * `ANDROID` client profiles so Home tabs, Search, and Shorts feeds reliably return real Arabic
+   * videos even when NewPipeExtractor's HTML/Kiosk scraper fails on mobile IPs.
+   */
+  fun searchVideosViaInnerTube(
+    query: String,
+    client: OkHttpClient = OkHttpDownloader.getInstance().client,
+  ): List<VideoSearchResult> {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isBlank()) return emptyList()
+    val escapedQuery = escapeJsonString(cleanQuery)
+    val visitorData = cachedVisitorData ?: getOrFetchVisitorData(client)
+
+    val attempts = listOf(
+      Triple(
+        "WEB",
+        """
+        {
+          "query": "$escapedQuery",
+          "context": {
+            "client": {
+              ${visitorDataJsonField(visitorData)}
+              "clientName": "WEB",
+              "clientVersion": "2.20250311.01.00",
+              "hl": "ar",
+              "gl": "SA",
+              "utcOffsetMinutes": 0
+            }
+          }
+        }
+        """.trimIndent(),
+        OkHttpDownloader.USER_AGENT to ("1" to "2.20250311.01.00"),
+      ),
+      Triple(
+        "ANDROID",
+        """
+        {
+          "query": "$escapedQuery",
+          "context": {
+            "client": {
+              ${visitorDataJsonField(visitorData)}
+              "clientName": "ANDROID",
+              "clientVersion": "20.10.38",
+              "osName": "Android",
+              "osVersion": "14",
+              "androidSdkVersion": 34,
+              "hl": "ar",
+              "gl": "SA",
+              "utcOffsetMinutes": 0
+            }
+          }
+        }
+        """.trimIndent(),
+        ANDROID_YOUTUBE_USER_AGENT to ("3" to "20.10.38"),
+      ),
+    )
+
+    for ((profileName, payload, headers) in attempts) {
+      val (ua, clientHeaderPair) = headers
+      val reqBuilder = Request.Builder()
+        .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+        .header("User-Agent", ua)
+        .header("Content-Type", "application/json")
+        .header("X-YouTube-Client-Name", clientHeaderPair.first)
+        .header("X-YouTube-Client-Version", clientHeaderPair.second)
+        .header("Accept-Language", "ar-SA,ar;q=0.9,en-US;q=0.8")
+      if (!visitorData.isNullOrBlank()) {
+        reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+      }
+
+      val results = runCatching {
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+          if (!resp.isSuccessful) {
+            Log.w(TAG, "InnerTube search ($profileName) HTTP ${resp.code}")
+            return@use emptyList()
+          }
+          val body = resp.body?.string() ?: return@use emptyList()
+          parseInnerTubeSearchResponse(body)
+        }
+      }.getOrDefault(emptyList())
+
+      if (results.isNotEmpty()) {
+        return results
+      }
+    }
+    return emptyList()
+  }
+
+  /**
+   * Recursively extracts [VideoSearchResult] items from an InnerTube `/youtubei/v1/search` or
+   * `/youtubei/v1/browse` JSON response (`videoRenderer`, `videoWithContextRenderer`,
+   * `compactVideoRenderer`, and `reelItemRenderer`).
+   */
+  fun parseInnerTubeSearchResponse(rawJson: String): List<VideoSearchResult> {
+    if (rawJson.isBlank()) return emptyList()
+    val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+    val results = mutableListOf<VideoSearchResult>()
+    val seenIds = HashSet<String>()
+
+    fun walk(element: kotlinx.serialization.json.JsonElement, depth: Int) {
+      if (depth > 24 || results.size >= 40) return
+      when (element) {
+        is JsonObject -> {
+          val videoRenderer = (element["videoRenderer"] as? JsonObject)
+            ?: (element["videoWithContextRenderer"] as? JsonObject)
+            ?: (element["compactVideoRenderer"] as? JsonObject)
+          if (videoRenderer != null) {
+            parseVideoRendererObject(videoRenderer, isShortRenderer = false)?.let { item ->
+              if (seenIds.add(item.videoId)) results.add(item)
+            }
+          }
+          val reelRenderer = element["reelItemRenderer"] as? JsonObject
+          if (reelRenderer != null) {
+            parseVideoRendererObject(reelRenderer, isShortRenderer = true)?.let { item ->
+              if (seenIds.add(item.videoId)) results.add(item)
+            }
+          }
+          for ((key, value) in element) {
+            if (key == "videoRenderer" || key == "videoWithContextRenderer" ||
+              key == "compactVideoRenderer" || key == "reelItemRenderer"
+            ) {
+              continue
+            }
+            walk(value, depth + 1)
+          }
+        }
+        is JsonArray -> {
+          for (child in element) {
+            walk(child, depth + 1)
+          }
+        }
+        else -> Unit
+      }
+    }
+
+    walk(root, 0)
+    return results
+  }
+
+  private fun parseVideoRendererObject(
+    obj: JsonObject,
+    isShortRenderer: Boolean,
+  ): VideoSearchResult? {
+    val videoId = obj["videoId"]?.jsonPrimitive?.contentOrNull?.trim() ?: return null
+    if (!VIDEO_ID_REGEX.matches(videoId)) return null
+
+    val title = extractInnerTubeText(obj["title"])
+      .ifBlank { extractInnerTubeText(obj["headline"]) }
+      .trim()
+    if (title.isBlank()) return null
+
+    val navEndpoint = obj["navigationEndpoint"] as? JsonObject
+    val hasReelEndpoint = navEndpoint?.containsKey("reelWatchEndpoint") == true
+    val lengthStr = extractInnerTubeText(obj["lengthText"])
+    val durationSec = parseDurationTextToSeconds(lengthStr)
+
+    // Skip active livestreams (no duration text and not a Short)
+    val isLiveBadge = extractInnerTubeText(obj["badges"]).contains("LIVE", ignoreCase = true) ||
+      extractInnerTubeText(obj["badges"]).contains("مباشر")
+    if (durationSec <= 0L && !isShortRenderer && !hasReelEndpoint) {
+      if (isLiveBadge || lengthStr.isBlank()) return null
+    }
+
+    val uploader = extractInnerTubeText(obj["ownerText"])
+      .ifBlank { extractInnerTubeText(obj["longBylineText"]) }
+      .ifBlank { extractInnerTubeText(obj["shortBylineText"]) }
+      .substringBefore("•")
+      .trim()
+
+    val viewsRaw = extractInnerTubeText(obj["viewCountText"])
+      .ifBlank { extractInnerTubeText(obj["shortViewCountText"]) }
+    val viewCount = parseViewCountText(viewsRaw)
+
+    val thumbs = (obj["thumbnail"] as? JsonObject)?.get("thumbnails") as? JsonArray
+    val thumbUrl = thumbs
+      ?.mapNotNull { it as? JsonObject }
+      ?.maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+      ?.get("url")?.jsonPrimitive?.contentOrNull
+      ?.let { if (it.startsWith("//")) "https:$it" else it }
+      ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+    val isShort = isShortRenderer || hasReelEndpoint || (durationSec in 1L..62L && title.contains("#shorts", true))
+    val canonicalUrl = if (isShort) {
+      "https://www.youtube.com/shorts/$videoId"
+    } else {
+      "https://www.youtube.com/watch?v=$videoId"
+    }
+
+    return VideoSearchResult(
+      videoId = videoId,
+      url = canonicalUrl,
+      title = title,
+      uploaderName = uploader,
+      thumbnailUrl = thumbUrl,
+      durationSeconds = if (durationSec > 0L) durationSec else if (isShort) 45L else 0L,
+      viewCount = viewCount,
+      isShort = isShort,
+    )
+  }
+
+  private fun extractInnerTubeText(element: kotlinx.serialization.json.JsonElement?): String {
+    if (element == null) return ""
+    return when (element) {
+      is JsonObject -> {
+        element["simpleText"]?.jsonPrimitive?.contentOrNull?.let { return it }
+        val runs = element["runs"] as? JsonArray
+        if (runs != null) {
+          return runs.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
+            .joinToString("")
+        }
+        val accessibilityLabel = ((element["accessibility"] as? JsonObject)
+          ?.get("accessibilityData") as? JsonObject)
+          ?.get("label")?.jsonPrimitive?.contentOrNull
+        accessibilityLabel.orEmpty()
+      }
+      is JsonArray -> element.joinToString(" ") { extractInnerTubeText(it) }
+      else -> element.jsonPrimitive.contentOrNull.orEmpty()
+    }
+  }
+
+  fun parseDurationTextToSeconds(raw: String?): Long {
+    if (raw.isNullOrBlank()) return 0L
+    val ascii = normalizeArabicDigits(raw).trim()
+    val parts = ascii.split(':').mapNotNull { it.trim().toLongOrNull() }
+    return when (parts.size) {
+      2 -> (parts[0] * 60L) + parts[1]
+      3 -> (parts[0] * 3600L) + (parts[1] * 60L) + parts[2]
+      else -> 0L
+    }
+  }
+
+  fun parseViewCountText(raw: String?): Long {
+    if (raw.isNullOrBlank()) return 0L
+    val normalized = normalizeArabicDigits(raw).replace(",", "").replace("٬", "").trim()
+    val numMatch = Regex("""(\d+(?:\.\d+)?)""").find(normalized) ?: return 0L
+    val base = numMatch.groupValues[1].toDoubleOrNull() ?: return 0L
+    val lower = normalized.lowercase()
+    val multiplier = when {
+      lower.contains("مليار") || lower.contains("b") -> 1_000_000_000.0
+      lower.contains("مليون") || lower.contains("m") -> 1_000_000.0
+      lower.contains("ألف") || lower.contains("الف") || lower.contains("k") -> 1_000.0
+      else -> 1.0
+    }
+    return (base * multiplier).toLong().coerceAtLeast(0L)
+  }
+
+  private fun normalizeArabicDigits(input: String): String {
+    val sb = StringBuilder(input.length)
+    for (ch in input) {
+      when (ch) {
+        in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+        in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+        '٫' -> sb.append('.')
+        else -> sb.append(ch)
+      }
+    }
+    return sb.toString()
+  }
 }
 
 /**

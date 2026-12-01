@@ -134,52 +134,51 @@ class CloudVocalRepositoryTest {
   }
 
   @Test
-  fun safaaVisualShield_decisionThresholdsCooldownSoftmaxAndChannelWhitelist() {
-    // 1. Thresholds: NORMAL >= 0.60, STRICT >= 0.40, null fallback
+  fun safaaVisualShield_honestModesFaceBoundsCooldownAndChannelWhitelist() {
+    // 1. Default VisualShieldMode is MANUAL_ONLY (no fake/random auto-blur)
+    val defaultSettings = com.example.data.AppSettings()
+    assertEquals(com.example.data.VisualShieldMode.MANUAL_ONLY, defaultSettings.visualShieldMode)
+    assertFalse(defaultSettings.isAutoVisualShieldActive)
+
+    // 2. Honest mode decision: MANUAL_ONLY never auto-blurs; ALL_FACES blurs ONLY when real face detected
     assertFalse(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = 0.99f,
-        hasFace = false,
-        strictness = com.example.data.VisualStrictness.STRICT,
-      )
-    )
-    assertFalse(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = 0.55f,
-        hasFace = true,
-        strictness = com.example.data.VisualStrictness.NORMAL,
-      )
-    )
-    assertTrue(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = 0.60f,
-        hasFace = true,
-        strictness = com.example.data.VisualStrictness.NORMAL,
-      )
-    )
-    assertTrue(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = 0.42f,
-        hasFace = true,
-        strictness = com.example.data.VisualStrictness.STRICT,
-      )
-    )
-    assertTrue(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = null,
-        hasFace = true,
-        strictness = com.example.data.VisualStrictness.STRICT,
+      com.example.vision.SafaaVisualShieldEngine.evaluateVisualModeDecision(
+        mode = com.example.data.VisualShieldMode.MANUAL_ONLY,
+        hasRealFace = true,
       )
     )
     assertFalse(
-      com.example.vision.SafaaVisualShieldEngine.evaluateFaceDecision(
-        femaleProbability = null,
-        hasFace = true,
-        strictness = com.example.data.VisualStrictness.NORMAL,
+      com.example.vision.SafaaVisualShieldEngine.evaluateVisualModeDecision(
+        mode = com.example.data.VisualShieldMode.ALL_FACES,
+        hasRealFace = false,
+      )
+    )
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.evaluateVisualModeDecision(
+        mode = com.example.data.VisualShieldMode.ALL_FACES,
+        hasRealFace = true,
       )
     )
 
-    // 2. 1.5s Cooldown / Hysteresis
+    // 3. Reliable face bounds filter (rejects tiny noise, accepts clear faces)
+    assertFalse(
+      com.example.vision.SafaaVisualShieldEngine.isReliableFaceBounds(
+        boxWidth = 10,
+        boxHeight = 10,
+        imageWidth = 320,
+        imageHeight = 180,
+      )
+    )
+    assertTrue(
+      com.example.vision.SafaaVisualShieldEngine.isReliableFaceBounds(
+        boxWidth = 48,
+        boxHeight = 52,
+        imageWidth = 320,
+        imageHeight = 180,
+      )
+    )
+
+    // 4. 1.5s Cooldown / Hysteresis
     assertTrue(
       com.example.vision.SafaaVisualShieldEngine.shouldKeepBlurActive(
         detectedNow = true,
@@ -202,13 +201,20 @@ class CloudVocalRepositoryTest {
       )
     )
 
-    // 3. Softmax female probability helper
-    val pFemaleHigh = com.example.vision.VisualModelManager.softmaxFemaleProbability(maleLogit = -1.0f, femaleLogit = 3.0f)
+    // 5. Honest GenderModelEngine (softmax helper + unavailable engine returns false/null, zero heuristics)
+    val pFemaleHigh = com.example.vision.AssetOnnxGenderModelEngine.softmaxFemaleProbability(
+      maleLogit = -1.0f,
+      femaleLogit = 3.0f,
+    )
     assertTrue("Expected high female probability (> 0.95)", pFemaleHigh > 0.95f)
-    val pFemaleLow = com.example.vision.VisualModelManager.softmaxFemaleProbability(maleLogit = 3.0f, femaleLogit = -1.0f)
+    val pFemaleLow = com.example.vision.AssetOnnxGenderModelEngine.softmaxFemaleProbability(
+      maleLogit = 3.0f,
+      femaleLogit = -1.0f,
+    )
     assertTrue("Expected low female probability (< 0.05)", pFemaleLow < 0.05f)
+    assertFalse(com.example.vision.UnavailableGenderModelEngine.isModelAvailable)
 
-    // 4. Channel Whitelist case-insensitive matching
+    // 6. Channel Whitelist case-insensitive matching
     val settings = com.example.data.AppSettings(
       whitelistedChannels = setOf("الشيخ عثمان الخميس", "@QuranRecitations"),
     )
@@ -455,5 +461,123 @@ class CloudVocalRepositoryTest {
     // Filename extensions for multipart uploads
     assertEquals("dQw4w9WgXcQ.webm", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/webm"))
     assertEquals("dQw4w9WgXcQ.m4a", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/mp4"))
+  }
+
+  @Test
+  fun chunkedRangeDownloadHelpers_split1MbRangesDetectStallsAndFormat3StageArabicProgress() {
+    // 1. 1 MB inclusive Range splitting
+    val chunk = 1024L * 1024L
+    val ranges = CloudVocalRepository.buildByteRanges(totalBytes = 2L * chunk + 500_000L, chunkSizeBytes = chunk)
+    assertEquals(3, ranges.size)
+    assertEquals(0L..(chunk - 1L), ranges[0])
+    assertEquals(chunk..(2L * chunk - 1L), ranges[1])
+    assertEquals((2L * chunk)..(2L * chunk + 499_999L), ranges[2])
+
+    // 2. Content-Range total size parser
+    assertEquals(6_291_456L, CloudVocalRepository.parseTotalLengthFromContentRange("bytes 0-0/6291456"))
+    assertEquals(-1L, CloudVocalRepository.parseTotalLengthFromContentRange("bytes 0-0/*"))
+    assertEquals(-1L, CloudVocalRepository.parseTotalLengthFromContentRange(null))
+
+    // 3. 10-second < 40 KB/s stall watchdog
+    assertFalse("Under 10s must not trigger stall yet", CloudVocalRepository.isDownloadStalled(9_000L, 10_000L))
+    assertTrue("8 KB/s for 10s must trigger stall failover", CloudVocalRepository.isDownloadStalled(10_000L, 80L * 1024L))
+    assertFalse("500 KB/s for 10s is healthy", CloudVocalRepository.isDownloadStalled(10_000L, 5_000L * 1024L))
+
+    // 4. 3-stage Arabic progress strings with MB & speed
+    val dlText = CloudVocalRepository.formatDownloadProgressArabic(
+      downloadedBytes = 2L * 1024L * 1024L,
+      totalBytes = 5L * 1024L * 1024L,
+      speedBytesPerSec = 650L * 1024L,
+    )
+    assertEquals("جاري تنزيل الصوت: 2.0 / 5.0 MB (السرعة 650 KB/s)", dlText)
+
+    val upText = CloudVocalRepository.formatUploadProgressArabic(
+      uploadedBytes = 3L * 1024L * 1024L,
+      totalBytes = 5L * 1024L * 1024L,
+    )
+    assertEquals("جاري الرفع للسيرفر: 3.0 / 5.0 MB", upText)
+
+    // 5. Ordered unthrottled upload audio candidate prioritization (itag 249 -> 250 -> <96k)
+    val playerJson = """
+      {
+        "videoDetails": { "videoId": "dQw4w9WgXcQ", "lengthSeconds": "200" },
+        "streamingData": {
+          "adaptiveFormats": [
+            { "itag": 140, "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "averageBitrate": 128000, "contentLength": "3200000" },
+            { "itag": 250, "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=250", "mimeType": "audio/webm; codecs=\"opus\"", "averageBitrate": 70000, "contentLength": "1750000" },
+            { "itag": 249, "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=249", "mimeType": "audio/webm; codecs=\"opus\"", "averageBitrate": 50000, "contentLength": "1250000" }
+          ]
+        }
+      }
+    """.trimIndent()
+    val ordered = InnerTubeFallbackExtractor.parseOrderedUploadAudioCandidates(
+      rawJson = playerJson,
+      expectedVideoId = "dQw4w9WgXcQ",
+      userAgent = "com.google.android.apps.youtube.vr.oculus/1.56.21",
+      clientName = "ANDROID_VR",
+    )
+    assertEquals(3, ordered.size)
+    assertEquals(249, ordered[0].itag)
+    assertEquals(250, ordered[1].itag)
+    assertEquals(140, ordered[2].itag)
+    assertEquals("ANDROID_VR", ordered[0].clientName)
+  }
+
+  @Test
+  fun innerTubeSearchParser_parsesVideosShortsDurationsAndArabicViewCounts() {
+    val searchJson = """
+      {
+        "contents": {
+          "twoColumnSearchResultsRenderer": {
+            "primaryContents": {
+              "sectionListRenderer": {
+                "contents": [
+                  {
+                    "itemSectionRenderer": {
+                      "contents": [
+                        {
+                          "videoRenderer": {
+                            "videoId": "dQw4w9WgXcQ",
+                            "title": { "runs": [ { "text": "شرح صحيح البخاري — درس مميز" } ] },
+                            "ownerText": { "runs": [ { "text": "قناة العلم" } ] },
+                            "lengthText": { "simpleText": "12:34" },
+                            "viewCountText": { "simpleText": "1.5M views" },
+                            "thumbnail": { "thumbnails": [ { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" } ] }
+                          }
+                        },
+                        {
+                          "reelItemRenderer": {
+                            "videoId": "abc123XYZ90",
+                            "headline": { "simpleText": "مقطع ريلز مفيد #shorts" },
+                            "viewCountText": { "simpleText": "250K views" }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    """.trimIndent()
+
+    val results = InnerTubeFallbackExtractor.parseInnerTubeSearchResponse(searchJson)
+    assertEquals(2, results.size)
+    assertEquals("dQw4w9WgXcQ", results[0].videoId)
+    assertEquals("شرح صحيح البخاري — درس مميز", results[0].title)
+    assertEquals("قناة العلم", results[0].uploaderName)
+    assertEquals(754L, results[0].durationSeconds)
+    assertEquals(1_500_000L, results[0].viewCount)
+    assertFalse(results[0].isShort)
+
+    assertEquals("abc123XYZ90", results[1].videoId)
+    assertTrue(results[1].isShort)
+    assertEquals(250_000L, results[1].viewCount)
+
+    assertEquals(3_665L, InnerTubeFallbackExtractor.parseDurationTextToSeconds("1:01:05"))
+    assertEquals(1_200_000L, InnerTubeFallbackExtractor.parseViewCountText("1.2 مليون مشاهدة"))
+    assertEquals(45_000L, InnerTubeFallbackExtractor.parseViewCountText("45 ألف مشاهدة"))
   }
 }
