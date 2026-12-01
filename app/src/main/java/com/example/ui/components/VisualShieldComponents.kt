@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -51,10 +50,6 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.data.VisualStrictness
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -132,21 +127,23 @@ fun VisualShieldThumbnail(
     )
 
     if (isBlurred) {
+      val colorScheme = MaterialTheme.colorScheme
       Box(
         modifier = Modifier
           .fillMaxSize()
           .background(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              Color(0x55000000)
+              colorScheme.background.copy(alpha = 0.42f)
             } else {
-              Color(0xE8121212)
+              colorScheme.background.copy(alpha = 0.92f)
             },
           ),
       )
       if (isConfirmedBlocked) {
         Surface(
-          color = Color(0xCC0F0F0F),
+          color = colorScheme.surface.copy(alpha = 0.90f),
           shape = CircleShape,
+          border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
           modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(6.dp)
@@ -156,7 +153,7 @@ fun VisualShieldThumbnail(
             Icon(
               imageVector = Icons.Filled.VisibilityOff,
               contentDescription = "محتوى محجوب بواسطة صفاء البصري",
-              tint = AcousticEmerald,
+              tint = colorScheme.primary,
               modifier = Modifier.size(14.dp),
             )
           }
@@ -289,10 +286,11 @@ fun VideoVisualShieldVeil(
     exit = fadeOut(),
     modifier = modifier,
   ) {
+    val colorScheme = MaterialTheme.colorScheme
     val veilColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      Color(0x9A0D0D0D)
+      colorScheme.background.copy(alpha = 0.62f)
     } else {
-      Color(0xF5101010)
+      colorScheme.background.copy(alpha = 0.96f)
     }
     Box(
       modifier = Modifier
@@ -302,9 +300,10 @@ fun VideoVisualShieldVeil(
       contentAlignment = Alignment.Center,
     ) {
       Surface(
-        color = ObsidianSurface.copy(alpha = 0.90f),
+        color = colorScheme.surface.copy(alpha = 0.94f),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
+        tonalElevation = 4.dp,
       ) {
         Column(
           modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
@@ -315,7 +314,7 @@ fun VideoVisualShieldVeil(
             Icon(
               imageVector = Icons.Filled.Shield,
               contentDescription = null,
-              tint = AcousticEmerald,
+              tint = colorScheme.primary,
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -323,14 +322,14 @@ fun VideoVisualShieldVeil(
               text = if (isManualBlur) "التمويه اليدوي مفعّل" else "صفاء البصري مفعّل",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
-              color = TextPrimary,
+              color = colorScheme.onSurface,
             )
           }
           Spacer(modifier = Modifier.height(4.dp))
           Text(
             text = "الصوت مستمر بدون انقطاع",
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = colorScheme.onSurfaceVariant,
           )
           Spacer(modifier = Modifier.height(4.dp))
           TextButton(
@@ -340,13 +339,13 @@ fun VideoVisualShieldVeil(
             Icon(
               imageVector = Icons.Filled.Visibility,
               contentDescription = null,
-              tint = AcousticEmerald,
+              tint = colorScheme.primary,
               modifier = Modifier.size(15.dp),
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
               text = "إظهار مؤقت لهذا الفيديو",
-              color = AcousticEmerald,
+              color = colorScheme.primary,
               fontSize = 12.sp,
               fontWeight = FontWeight.SemiBold,
             )

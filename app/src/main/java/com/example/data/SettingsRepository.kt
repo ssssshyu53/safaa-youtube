@@ -35,6 +35,7 @@ data class AppSettings(
   val aiVocalsByDefault: Boolean = true,
   val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
   val prefetchShortsEnabled: Boolean = true,
+  val dataSaverEnabled: Boolean = false,
   val visualShieldEnabled: Boolean = true,
   val visualStrictness: VisualStrictness = VisualStrictness.NORMAL,
   val whitelistedChannels: Set<String> = emptySet(),
@@ -82,6 +83,7 @@ class SettingsRepository(private val context: Context) {
       aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
       defaultVideoQualityHeight = prefs[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] ?: 0,
       prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
+      dataSaverEnabled = prefs[KEY_DATA_SAVER_ENABLED] ?: false,
       visualShieldEnabled = prefs[KEY_VISUAL_SHIELD_ENABLED] ?: true,
       visualStrictness = VisualStrictness.fromId(prefs[KEY_VISUAL_STRICTNESS]),
       whitelistedChannels = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet(),
@@ -109,6 +111,10 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setPrefetchShortsEnabled(enabled: Boolean) {
     context.safaaDataStore.edit { it[KEY_PREFETCH_SHORTS_ENABLED] = enabled }
+  }
+
+  suspend fun setDataSaverEnabled(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_DATA_SAVER_ENABLED] = enabled }
   }
 
   suspend fun setVisualShieldEnabled(enabled: Boolean) {
@@ -225,6 +231,7 @@ class SettingsRepository(private val context: Context) {
     private val KEY_AI_VOCALS_BY_DEFAULT = booleanPreferencesKey("ai_vocals_by_default")
     private val KEY_DEFAULT_VIDEO_QUALITY_HEIGHT = intPreferencesKey("default_video_quality_height")
     private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
+    private val KEY_DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     private val KEY_VISUAL_SHIELD_ENABLED = booleanPreferencesKey("visual_shield_enabled")
     private val KEY_VISUAL_STRICTNESS = stringPreferencesKey("visual_strictness")
     private val KEY_WHITELISTED_CHANNELS = stringSetPreferencesKey("whitelisted_channels")

@@ -29,7 +29,9 @@
     <string name="ai_default_toggle_title">تفعيل عزل الموسيقى (صفاء AI) افتراضياً</string>
     <string name="ai_default_toggle_desc">يبدأ كل فيديو وريلز بدون موسيقى تلقائياً مع إمكانية التبديل الفوري للصوت الأصلي بضغطة واحدة.</string>
     <string name="prefetch_shorts_toggle_title">التجهيز المسبق للريلز (Prefetch)</string>
-    <string name="prefetch_shorts_toggle_desc">يُجهّز المقطع التالي بالخلفية أثناء المشاهدة لتنقل سريع بدون انتظار.</string>
+    <string name="prefetch_shorts_toggle_desc">يُجهّز المقطع التالي بالخلفية عبر رفع صوت خفيف جداً (~300 KB) لتنقل سريع بدون انتظار.</string>
+    <string name="data_saver_toggle_title">توفير الباقة (إيقاف التجهيز المسبق على بيانات الجوال)</string>
+    <string name="data_saver_toggle_desc">يُوقف التجهيز المسبق في الخلفية تلقائياً عند الاتصال ببيانات الهاتف ويعمل فقط على Wi-Fi.</string>
     <string name="default_quality_section_title">جودة الفيديو الافتراضية</string>
     <string name="quality_auto_label">تلقائي (720p H.264)</string>
     <string name="local_cache_title">الذاكرة المؤقتة المحلية (حتى 150 MB)</string>

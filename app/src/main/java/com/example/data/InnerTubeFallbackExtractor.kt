@@ -751,6 +751,10 @@ object InnerTubeFallbackExtractor {
           audioStreamUrl = defaultProg.url,
           audioBitrateKbps = 128,
           audioMimeType = "audio/mp4",
+          uploadAudioUrl = lightestAudioAdaptive?.url ?: bestAudioAdaptive?.url ?: defaultProg.url,
+          uploadAudioBitrateKbps = lightestAudioAdaptive?.bitrateKbps ?: bestAudioAdaptive?.bitrateKbps ?: 128,
+          uploadAudioMimeType = lightestAudioAdaptive?.mimeType ?: bestAudioAdaptive?.mimeType ?: "audio/mp4",
+          uploadAudioSizeBytes = lightestAudioAdaptive?.contentLengthBytes ?: -1L,
           customUserAgent = customUserAgent,
           attachCookies = attachCookies,
           sendOriginHeaders = sendOriginHeaders,
@@ -929,12 +933,14 @@ object InnerTubeFallbackExtractor {
       val durMs = obj["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: fallbackDurationMs
       val contentLen = obj["contentLength"]?.jsonPrimitive?.longOrNull
         ?: if (durMs > 0L) (durMs * kbps) / 8L else -1L
+      val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: NewPipeRepository.extractItagFromUrl(url)
       AudioStreamCandidate(
         url = url,
         bitrateKbps = kbps,
         mimeType = mimeFull.substringBefore(';').trim(),
         contentLengthBytes = contentLen,
         durationMs = durMs,
+        itag = itag,
       )
     }
     return NewPipeRepository.selectLightestAudioCandidate(candidates)

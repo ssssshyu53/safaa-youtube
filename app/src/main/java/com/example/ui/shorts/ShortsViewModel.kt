@@ -16,7 +16,9 @@ import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ class ShortsViewModel(
   private val settingsRepository: SettingsRepository,
   val playbackController: PlaybackController,
   val visualShieldEngine: SafaaVisualShieldEngine,
+  private val isOnMeteredNetwork: () -> Boolean = { false },
 ) : ViewModel() {
 
   private val _feed = MutableStateFlow<List<VideoSearchResult>>(emptyList())
@@ -224,23 +227,29 @@ class ShortsViewModel(
       if (upcomingIds.isEmpty()) return@launch
 
       val currentSettings = settingsRepository.settingsFlow.first()
+      if (!currentSettings.prefetchShortsEnabled) return@launch
 
-      // 1. Silent server-side Prefetch for next 2 Shorts (1.0s debounce, deduplicated, zero UI errors)
-      if (currentSettings.prefetchShortsEnabled) {
-        launch {
-          cloudVocalRepository.prefetchVideos(
-            videoIds = upcomingIds,
-            baseUrl = currentSettings.cloudApiBaseUrl,
-            apiKey = currentSettings.cloudApiKey,
-          )
-        }
+      // Respect Data Saver ("توفير الباقة"): skip background prefetch completely on metered cellular data
+      if (CloudVocalRepository.shouldSkipPrefetchForDataSaver(
+          dataSaverEnabled = currentSettings.dataSaverEnabled,
+          isMeteredNetwork = isOnMeteredNetwork(),
+        )
+      ) {
+        return@launch
       }
 
-      // 2. Client-side H.264 NewPipe stream pre-extraction for nextId1 (< 1s swipe start!)
-      if (!nextId1.isNullOrBlank()) {
-        launch {
-          newPipeRepository.prefetchStreamBundle(nextId1)
-        }
+      // Sequentially pre-extract H.264 stream (for <1s swipe start) and upload tiny Opus audio
+      // (~200-450 KB) via multipart POST /prefetch for the next 1-2 Shorts max.
+      // Cancelling prefetchDebounceJob on fast swipe aborts extraction, download, and upload immediately.
+      for (nextId in upcomingIds) {
+        currentCoroutineContext().ensureActive()
+        val bundle = newPipeRepository.prefetchAndReturnStreamBundle(nextId) ?: continue
+        currentCoroutineContext().ensureActive()
+        cloudVocalRepository.prefetchVideoWithClientAudio(
+          bundle = bundle,
+          baseUrl = currentSettings.cloudApiBaseUrl,
+          apiKey = currentSettings.cloudApiKey,
+        )
       }
     }
   }
@@ -343,6 +352,7 @@ class ShortsViewModel(
     private val settingsRepository: SettingsRepository,
     private val playbackController: PlaybackController,
     private val visualShieldEngine: SafaaVisualShieldEngine,
+    private val isOnMeteredNetwork: () -> Boolean = { false },
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -353,6 +363,7 @@ class ShortsViewModel(
         settingsRepository = settingsRepository,
         playbackController = playbackController,
         visualShieldEngine = visualShieldEngine,
+        isOnMeteredNetwork = isOnMeteredNetwork,
       ) as T
     }
   }

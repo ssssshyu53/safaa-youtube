@@ -117,6 +117,12 @@ class SettingsViewModel(
     }
   }
 
+  fun setDataSaverEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setDataSaverEnabled(enabled)
+    }
+  }
+
   fun setSponsorCategory(category: SponsorCategory, enabled: Boolean) {
     viewModelScope.launch {
       settingsRepository.setSponsorCategoryEnabled(category, enabled)

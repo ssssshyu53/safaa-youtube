@@ -270,8 +270,10 @@ object WebViewAdBlocker {
           '}',
           '.safaa-eye-badge {',
           '  position: absolute !important; top: 6px !important; right: 6px !important;',
-          '  width: 22px !important; height: 22px !important; border-radius: 50% !important;',
-          '  background: rgba(15,15,15,0.82) !important; color: #2EE59D !important;',
+          '  width: 24px !important; height: 24px !important; border-radius: 50% !important;',
+          '  background: rgba(24,24,24,0.90) !important; color: #00E5A3 !important;',
+          '  border: 1px solid rgba(0,229,163,0.45) !important;',
+          '  box-shadow: 0 2px 6px rgba(0,0,0,0.55) !important;',
           '  display: flex !important; align-items: center !important; justify-content: center !important;',
           '  font-size: 12px !important; z-index: 9 !important; pointer-events: none !important;',
           '}'

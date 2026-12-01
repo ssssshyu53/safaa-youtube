@@ -353,91 +353,108 @@ fun PlayerScreen(
           is CloudVocalState.FallbackUploading -> "${currentCloudState.message} (${currentCloudState.progressPercent}%)"
           else -> ""
         }
+        val colorScheme = MaterialTheme.colorScheme
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f))
-            .padding(horizontal = 20.dp),
+            .background(colorScheme.background.copy(alpha = 0.80f))
+            .padding(horizontal = 16.dp),
           contentAlignment = Alignment.Center,
         ) {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxWidth(),
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colorScheme.surface.copy(alpha = 0.94f),
+            border = BorderStroke(
+              width = 1.dp,
+              color = if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
+                colorScheme.tertiary.copy(alpha = 0.55f)
+              } else {
+                colorScheme.primary.copy(alpha = 0.40f)
+              },
+            ),
+            modifier = Modifier.fillMaxWidth(0.92f),
           ) {
-            Text(
-              text = statusMsg,
-              color = TextPrimary,
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.SemiBold,
-              textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Button(
-                  onClick = { viewModel.confirmLargeFallbackUpload() },
-                  colors = ButtonDefaults.buttonColors(
-                    containerColor = AcousticEmerald,
-                    contentColor = AcousticEmeraldDark,
-                  ),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                  modifier = Modifier.testTag("watch_confirm_fallback_upload_button"),
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+              Text(
+                text = statusMsg,
+                color = colorScheme.onSurface,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
+                Row(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(
-                    text = "رفع الصوت (~${currentCloudState.estimatedSizeMb} MB)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                  Button(
+                    onClick = { viewModel.confirmLargeFallbackUpload() },
+                    colors = ButtonDefaults.buttonColors(
+                      containerColor = colorScheme.primary,
+                      contentColor = colorScheme.onPrimary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("watch_confirm_fallback_upload_button"),
+                  ) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "رفع الصوت (~${currentCloudState.estimatedSizeMb} MB)",
+                      fontSize = 12.sp,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                  OutlinedButton(
+                    onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                    border = BorderStroke(1.dp, colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  ) {
+                    Text("الصوت الأصلي", color = colorScheme.onSurface, fontSize = 12.sp)
+                  }
+                }
+              } else {
+                if (currentCloudState is CloudVocalState.FallbackUploading) {
+                  LinearProgressIndicator(
+                    progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(4.dp)
+                      .clip(RoundedCornerShape(999.dp)),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surfaceVariant,
+                  )
+                } else {
+                  LinearProgressIndicator(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(4.dp)
+                      .clip(RoundedCornerShape(999.dp)),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surfaceVariant,
                   )
                 }
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                   onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  border = BorderStroke(1.dp, colorScheme.outline),
+                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("watch_play_original_now_button"),
                 ) {
-                  Text("الصوت الأصلي", color = Color.White, fontSize = 12.sp)
+                  Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = stringResource(R.string.play_original_now),
+                    color = colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                  )
                 }
-              }
-            } else {
-              if (currentCloudState is CloudVocalState.FallbackUploading) {
-                LinearProgressIndicator(
-                  progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
-                  modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp)),
-                  color = SponsorAmber,
-                  trackColor = ObsidianSurfaceElevated,
-                )
-              } else {
-                LinearProgressIndicator(
-                  modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp)),
-                  color = AcousticEmerald,
-                  trackColor = ObsidianSurfaceElevated,
-                )
-              }
-              Spacer(modifier = Modifier.height(10.dp))
-              OutlinedButton(
-                onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("watch_play_original_now_button"),
-              ) {
-                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                  text = stringResource(R.string.play_original_now),
-                  color = Color.White,
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.SemiBold,
-                )
               }
             }
           }
@@ -523,21 +540,34 @@ fun PlayerScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              // Quick-Touch Manual Blur/Reveal Eye Button
+              // Quick-Touch Manual Blur/Reveal Eye Button (Obsidian Dark + Emerald Theme)
+              val overlayScheme = MaterialTheme.colorScheme
               Surface(
                 onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
                 shape = CircleShape,
-                color = if (isVisualShieldActive) AcousticEmerald.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.55f),
+                color = if (isVisualShieldActive) {
+                  overlayScheme.primary
+                } else {
+                  overlayScheme.surface.copy(alpha = 0.82f)
+                },
+                border = BorderStroke(
+                  width = 1.dp,
+                  color = if (isVisualShieldActive) {
+                    overlayScheme.primary
+                  } else {
+                    overlayScheme.outline.copy(alpha = 0.75f)
+                  },
+                ),
                 modifier = Modifier
-                  .size(40.dp)
+                  .size(48.dp)
                   .testTag("watch_visual_eye_button"),
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
                     imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
-                    tint = if (isVisualShieldActive) AcousticEmeraldDark else Color.White,
-                    modifier = Modifier.size(18.dp),
+                    tint = if (isVisualShieldActive) overlayScheme.onPrimary else overlayScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }
@@ -868,13 +898,21 @@ fun PlayerScreen(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+              val actionScheme = MaterialTheme.colorScheme
               Surface(
                 onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
                 shape = RoundedCornerShape(999.dp),
-                color = if (isVisualShieldActive) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
-                border = if (isVisualShieldActive) BorderStroke(1.dp, AcousticEmerald) else null,
+                color = if (isVisualShieldActive) {
+                  actionScheme.primaryContainer
+                } else {
+                  actionScheme.surfaceVariant
+                },
+                border = BorderStroke(
+                  width = 1.dp,
+                  color = if (isVisualShieldActive) actionScheme.primary else actionScheme.outline,
+                ),
                 modifier = Modifier
-                  .height(42.dp)
+                  .height(48.dp)
                   .testTag("watch_action_visual_toggle"),
               ) {
                 Row(
@@ -884,13 +922,13 @@ fun PlayerScreen(
                   Icon(
                     imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = null,
-                    tint = if (isVisualShieldActive) AcousticEmerald else TextPrimary,
+                    tint = if (isVisualShieldActive) actionScheme.primary else actionScheme.onSurface,
                     modifier = Modifier.size(17.dp),
                   )
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
                     text = if (isVisualShieldActive) "مموه" else "تمويه",
-                    color = if (isVisualShieldActive) AcousticEmerald else TextPrimary,
+                    color = if (isVisualShieldActive) actionScheme.primary else actionScheme.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )

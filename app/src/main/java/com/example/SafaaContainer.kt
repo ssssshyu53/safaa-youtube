@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Bundle
 import android.webkit.CookieManager
 import androidx.annotation.OptIn
@@ -36,10 +37,20 @@ class WebSessionPersistence {
 @OptIn(UnstableApi::class)
 class SafaaContainer private constructor(appContext: Context) {
 
+  private val applicationContext: Context = appContext.applicationContext
+
   init {
     OkHttpDownloader.getInstance().cookieProvider = { targetUrl ->
       runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
     }
+  }
+
+  /** Returns true when the active network is metered (cellular / mobile hotspot). */
+  fun isOnMeteredMobileNetwork(): Boolean {
+    return runCatching {
+      val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      cm?.isActiveNetworkMetered ?: false
+    }.getOrDefault(false)
   }
 
   val mediaCache: SimpleCache = SimpleCache(

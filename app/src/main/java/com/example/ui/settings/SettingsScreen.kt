@@ -313,6 +313,14 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setPrefetchShortsEnabled,
             testTag = "toggle_prefetch_shorts",
           )
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = stringResource(R.string.data_saver_toggle_title),
+            description = stringResource(R.string.data_saver_toggle_desc),
+            checked = settings.dataSaverEnabled,
+            onCheckedChange = viewModel::setDataSaverEnabled,
+            testTag = "toggle_data_saver",
+          )
         }
       }
 
@@ -660,10 +668,18 @@ private fun VisualModelStatusCard(
   modelState: VisualModelState,
   onDownloadOrRetry: () -> Unit,
 ) {
+  val colorScheme = MaterialTheme.colorScheme
   Surface(
     shape = RoundedCornerShape(12.dp),
-    color = ObsidianSurfaceElevated,
-    border = BorderStroke(1.dp, ObsidianBorder),
+    color = colorScheme.surfaceVariant,
+    border = BorderStroke(
+      width = 1.dp,
+      color = when (modelState) {
+        VisualModelState.Ready -> colorScheme.primary.copy(alpha = 0.40f)
+        is VisualModelState.FallbackMode -> colorScheme.tertiary.copy(alpha = 0.45f)
+        else -> colorScheme.outline
+      },
+    ),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
@@ -677,7 +693,7 @@ private fun VisualModelStatusCard(
             text = "نموذج الذكاء البصري المحلي (On-Device ONNX)",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary,
+            color = colorScheme.onSurface,
           )
           Spacer(modifier = Modifier.height(2.dp))
           val subtitle = when (modelState) {
@@ -690,9 +706,9 @@ private fun VisualModelStatusCard(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = when (modelState) {
-              VisualModelState.Ready -> AcousticEmerald
-              is VisualModelState.FallbackMode -> SponsorAmber
-              else -> TextSecondary
+              VisualModelState.Ready -> colorScheme.primary
+              is VisualModelState.FallbackMode -> colorScheme.tertiary
+              else -> colorScheme.onSurfaceVariant
             },
           )
         }
@@ -701,13 +717,13 @@ private fun VisualModelStatusCard(
           Spacer(modifier = Modifier.width(8.dp))
           OutlinedButton(
             onClick = onDownloadOrRetry,
-            border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.65f)),
+            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.65f)),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             modifier = Modifier.testTag("download_visual_model_button"),
           ) {
-            Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+            Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
-            Text("تحميل", color = AcousticEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("تحميل", color = colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
           }
         }
       }
@@ -720,8 +736,8 @@ private fun VisualModelStatusCard(
             .fillMaxWidth()
             .height(4.dp)
             .clip(RoundedCornerShape(999.dp)),
-          color = AcousticEmerald,
-          trackColor = ObsidianSurface,
+          color = colorScheme.primary,
+          trackColor = colorScheme.surface,
         )
       }
     }

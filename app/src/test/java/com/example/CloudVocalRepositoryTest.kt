@@ -284,8 +284,14 @@ class CloudVocalRepositoryTest {
   }
 
   @Test
-  fun lightestUploadAudioSelector_prefers48To70KbpsAndRespects44MbGuard() {
+  fun lightestUploadAudioSelector_prioritizesOpus249Then250ThenUnder96Kbps() {
     val candidates = listOf(
+      AudioStreamCandidate(
+        url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136",
+        bitrateKbps = 50,
+        mimeType = "video/mp4",
+        contentLengthBytes = 2L * 1024 * 1024,
+      ),
       AudioStreamCandidate(
         url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=251",
         bitrateKbps = 160,
@@ -299,8 +305,14 @@ class CloudVocalRepositoryTest {
         contentLengthBytes = 9L * 1024 * 1024,
       ),
       AudioStreamCandidate(
+        url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=250",
+        bitrateKbps = 70,
+        mimeType = "audio/webm",
+        contentLengthBytes = 5L * 1024 * 1024,
+      ),
+      AudioStreamCandidate(
         url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=249",
-        bitrateKbps = 52,
+        bitrateKbps = 50,
         mimeType = "audio/webm",
         contentLengthBytes = 4L * 1024 * 1024,
       ),
@@ -312,19 +324,34 @@ class CloudVocalRepositoryTest {
       ),
     )
 
-    val picked = NewPipeRepository.selectLightestAudioCandidate(candidates)
-    assertNotNull(picked)
-    assertTrue("Expected 48-70kbps M4A/Opus track to be chosen", picked!!.bitrateKbps in 40..75)
-    assertEquals(48, picked.bitrateKbps)
-    assertTrue(picked.contentLengthBytes < CloudVocalRepository.MAX_UPLOAD_BYTES)
+    // 1. Strict priority: itag 249 (Opus ~50kbps) over itag 139 M4A & 250
+    val picked249 = NewPipeRepository.selectLightestAudioCandidate(candidates)
+    assertNotNull(picked249)
+    assertEquals(249, picked249!!.itag)
+    assertEquals("audio/webm", picked249.mimeType)
+    assertTrue(picked249.contentLengthBytes < CloudVocalRepository.DIRECT_MULTIPART_MAX_BYTES)
 
-    val noLowBitrate = candidates.filter { it.bitrateKbps >= 128 }
-    val fallbackPicked = NewPipeRepository.selectLightestAudioCandidate(noLowBitrate)
+    // 2. Next priority when 249 is absent: itag 250 (Opus ~70kbps)
+    val without249 = candidates.filterNot { it.itag == 249 }
+    val picked250 = NewPipeRepository.selectLightestAudioCandidate(without249)
+    assertNotNull(picked250)
+    assertEquals(250, picked250!!.itag)
+
+    // 3. When neither 249 nor 250 exists: lightest audio/webm or audio/mp4 < 96kbps (ignores video/mp4 & 128k/160k)
+    val without249And250 = without249.filterNot { it.itag == 250 }
+    val pickedLight = NewPipeRepository.selectLightestAudioCandidate(without249And250)
+    assertNotNull(pickedLight)
+    assertEquals(139, pickedLight!!.itag)
+    assertEquals(48, pickedLight.bitrateKbps)
+
+    // 4. Fallback when only >= 128k pure audio exists
+    val onlyHeavy = candidates.filter { it.mimeType.startsWith("audio/") && it.bitrateKbps >= 128 }
+    val fallbackPicked = NewPipeRepository.selectLightestAudioCandidate(onlyHeavy)
     assertEquals(128, fallbackPicked?.bitrateKbps)
   }
 
   @Test
-  fun innerTubeParser_selectsHighQualityPlaybackAudioAndLightestUploadAudio() {
+  fun innerTubeParser_selectsHighQualityPlaybackAudioAndOpus249UploadAudio() {
     val json = """
       {
         "playabilityStatus": { "status": "OK" },
@@ -337,6 +364,7 @@ class CloudVocalRepositoryTest {
         "streamingData": {
           "adaptiveFormats": [
             {
+              "itag": 136,
               "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4",
               "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
               "height": 720,
@@ -344,12 +372,21 @@ class CloudVocalRepositoryTest {
               "bitrate": 1500000
             },
             {
+              "itag": 140,
               "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4",
               "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
               "averageBitrate": 128000,
               "contentLength": "3840000"
             },
             {
+              "itag": 249,
+              "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=249&mime=audio%2Fwebm",
+              "mimeType": "audio/webm; codecs=\"opus\"",
+              "averageBitrate": 50000,
+              "contentLength": "1500000"
+            },
+            {
+              "itag": 139,
               "url": "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=139&mime=audio%2Fmp4",
               "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"",
               "averageBitrate": 48000,
@@ -367,8 +404,56 @@ class CloudVocalRepositoryTest {
     assertNotNull(bundle)
     assertTrue("Playback audio should remain high quality (itag=140)", bundle!!.audioStreamUrl.contains("itag=140"))
     assertEquals(128, bundle.audioBitrateKbps)
-    assertTrue("Upload audio should choose lightest 48k track (itag=139)", bundle.uploadAudioUrl.contains("itag=139"))
-    assertEquals(48, bundle.uploadAudioBitrateKbps)
-    assertEquals(1_440_000L, bundle.uploadAudioSizeBytes)
+    assertTrue("Upload audio should choose Opus itag=249", bundle.uploadAudioUrl.contains("itag=249"))
+    assertEquals("audio/webm", bundle.uploadAudioMimeType)
+    assertEquals(50, bundle.uploadAudioBitrateKbps)
+    assertEquals(1_500_000L, bundle.uploadAudioSizeBytes)
+  }
+
+  @Test
+  fun directMultipartUploadThresholdAndDataSaverPrefetchRules() {
+    // < 8 MB pure audio -> direct multipart POST /process without waiting for 422
+    assertTrue(
+      CloudVocalRepository.shouldUseDirectMultipartUpload(
+        estimatedSizeBytes = 350L * 1024L, // ~350 KB Short
+        isHlsAudio = false,
+      )
+    )
+    assertTrue(
+      CloudVocalRepository.shouldUseDirectMultipartUpload(
+        estimatedSizeBytes = 7L * 1024L * 1024L, // ~18 min @ 50kbps Opus
+        isHlsAudio = false,
+      )
+    )
+    // >= 8 MB -> server-first Kaggle path
+    assertFalse(
+      CloudVocalRepository.shouldUseDirectMultipartUpload(
+        estimatedSizeBytes = CloudVocalRepository.DIRECT_MULTIPART_MAX_BYTES,
+        isHlsAudio = false,
+      )
+    )
+    // HLS or video MIME -> never direct-upload
+    assertFalse(
+      CloudVocalRepository.shouldUseDirectMultipartUpload(
+        estimatedSizeBytes = 400L * 1024L,
+        isHlsAudio = true,
+      )
+    )
+    assertFalse(
+      CloudVocalRepository.shouldUseDirectMultipartUpload(
+        estimatedSizeBytes = 400L * 1024L,
+        isHlsAudio = false,
+        isVideoMime = true,
+      )
+    )
+
+    // Data Saver ("توفير الباقة") skips prefetch ONLY when enabled AND on metered cellular data
+    assertTrue(CloudVocalRepository.shouldSkipPrefetchForDataSaver(dataSaverEnabled = true, isMeteredNetwork = true))
+    assertFalse(CloudVocalRepository.shouldSkipPrefetchForDataSaver(dataSaverEnabled = true, isMeteredNetwork = false))
+    assertFalse(CloudVocalRepository.shouldSkipPrefetchForDataSaver(dataSaverEnabled = false, isMeteredNetwork = true))
+
+    // Filename extensions for multipart uploads
+    assertEquals("dQw4w9WgXcQ.webm", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/webm"))
+    assertEquals("dQw4w9WgXcQ.m4a", CloudVocalRepository.resolveUploadFileName("dQw4w9WgXcQ", "audio/mp4"))
   }
 }

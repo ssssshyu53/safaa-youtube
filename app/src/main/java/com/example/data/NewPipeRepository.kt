@@ -40,6 +40,7 @@ data class AudioStreamCandidate(
   val mimeType: String,
   val contentLengthBytes: Long = -1L,
   val durationMs: Long = 0L,
+  val itag: Int = NewPipeRepository.extractItagFromUrl(url),
 )
 
 data class ExtractedStreamBundle(
@@ -166,13 +167,22 @@ class NewPipeRepository {
    * Pre-extracts the next Short's H.264 stream bundle into memory so swiping up starts playback
    * in under 1 second. Safe to call fire-and-forget.
    */
-  suspend fun prefetchStreamBundle(videoId: String) = withContext(Dispatchers.IO) {
-    val cleanId = extractYouTubeVideoId(videoId) ?: return@withContext
-    if (getFreshCachedBundle(cleanId) != null) return@withContext
+  suspend fun prefetchStreamBundle(videoId: String) {
+    prefetchAndReturnStreamBundle(videoId)
+  }
+
+  /**
+   * Pre-extracts and returns the [ExtractedStreamBundle] for [videoId] (reusing fresh memory cache
+   * when available) so Shorts client-assisted Prefetch can immediately upload the tiny Opus track.
+   */
+  suspend fun prefetchAndReturnStreamBundle(videoId: String): ExtractedStreamBundle? = withContext(Dispatchers.IO) {
+    val cleanId = extractYouTubeVideoId(videoId) ?: return@withContext null
+    getFreshCachedBundle(cleanId)?.let { return@withContext it }
     runCatching {
       val extracted = extractStreamBundleResilient(cleanId)
       cacheBundle(extracted)
-    }
+      extracted
+    }.getOrNull()
   }
 
   fun getFreshCachedBundle(videoId: String): ExtractedStreamBundle? {
@@ -489,12 +499,14 @@ class NewPipeRepository {
       .map { stream ->
         val rawKbps = stream.averageBitrate.takeIf { it > 0 } ?: 128
         val estBytes = if (durationMs > 0L) (durationMs * rawKbps) / 8L else -1L
+        val itag = stream.itag.takeIf { it > 0 } ?: extractItagFromUrl(stream.content)
         AudioStreamCandidate(
           url = stream.content,
           bitrateKbps = rawKbps,
           mimeType = stream.format?.mimeType ?: "audio/mp4",
           contentLengthBytes = estBytes,
           durationMs = durationMs,
+          itag = itag,
         )
       }
     return selectLightestAudioCandidate(candidates)
@@ -609,20 +621,59 @@ class NewPipeRepository {
         ?: selectPreferredH264Default(options)
     }
 
+    private val ITAG_QUERY_REGEX = Regex("""[?&]itag=(\d+)""", RegexOption.IGNORE_CASE)
+
+    fun extractItagFromUrl(url: String?): Int {
+      if (url.isNullOrBlank()) return -1
+      return ITAG_QUERY_REGEX.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+    }
+
+    /**
+     * Selects the lightest pure audio-only stream optimized for vocal separation uploads & prefetch:
+     * 1. `itag 249` (Opus ~50kbps)
+     * 2. `itag 250` (Opus ~70kbps)
+     * 3. Lowest bitrate `audio/webm` (Opus) or `audio/mp4` stream strictly `< 96kbps` (preferring Opus on tie)
+     * 4. Lowest bitrate audio-only fallback (never picking video tracks or heavy 128k/256k when `< 96kbps` exists).
+     */
     fun selectLightestAudioCandidate(candidates: List<AudioStreamCandidate>): AudioStreamCandidate? {
       if (candidates.isEmpty()) return null
-      val idealBand = candidates.filter { it.bitrateKbps in 40..75 }
-      if (idealBand.isNotEmpty()) {
-        return idealBand.sortedWith(
+      val audioOnly = candidates.filter { it.mimeType.startsWith("audio/", ignoreCase = true) }
+      if (audioOnly.isEmpty()) return null
+
+      fun isOpusWebm(c: AudioStreamCandidate): Boolean =
+        c.mimeType.contains("webm", ignoreCase = true) || c.mimeType.contains("opus", ignoreCase = true)
+
+      fun isMp4Audio(c: AudioStreamCandidate): Boolean =
+        c.mimeType.contains("mp4", ignoreCase = true) || c.mimeType.contains("m4a", ignoreCase = true)
+
+      // 1. Strict priority: itag 249 (Opus ~50kbps)
+      audioOnly.firstOrNull { it.itag == 249 }?.let { return it }
+
+      // 2. Strict priority: itag 250 (Opus ~70kbps)
+      audioOnly.firstOrNull { it.itag == 250 }?.let { return it }
+
+      // 3. Lightest audio/webm (Opus) or audio/mp4 strictly < 96kbps
+      val lightPreferred = audioOnly.filter {
+        it.bitrateKbps in 1..95 && (isOpusWebm(it) || isMp4Audio(it))
+      }
+      if (lightPreferred.isNotEmpty()) {
+        return lightPreferred.sortedWith(
           compareBy<AudioStreamCandidate> { it.bitrateKbps }
-            .thenByDescending { if (it.mimeType.contains("mp4", true) || it.mimeType.contains("m4a", true)) 1 else 0 }
+            .thenByDescending { if (isOpusWebm(it)) 1 else 0 }
         ).first()
       }
-      val under128 = candidates.filter { it.bitrateKbps in 1..128 }
-      if (under128.isNotEmpty()) {
-        return under128.minByOrNull { it.bitrateKbps }
+
+      // 4. Any other audio-only stream < 96kbps
+      val anyUnder96 = audioOnly.filter { it.bitrateKbps in 1..95 }
+      if (anyUnder96.isNotEmpty()) {
+        return anyUnder96.minByOrNull { it.bitrateKbps }
       }
-      return candidates.minByOrNull { it.bitrateKbps }
+
+      // 5. Last resort: lowest bitrate pure audio stream available
+      return audioOnly.sortedWith(
+        compareBy<AudioStreamCandidate> { it.bitrateKbps }
+          .thenByDescending { if (isOpusWebm(it)) 1 else 0 }
+      ).first()
     }
   }
 }

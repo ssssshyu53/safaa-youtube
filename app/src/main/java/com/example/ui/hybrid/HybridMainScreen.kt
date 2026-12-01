@@ -327,6 +327,7 @@ fun HybridMainScreen(
                   settingsRepository = container.settingsRepository,
                   playbackController = container.playbackController,
                   visualShieldEngine = container.visualShieldEngine,
+                  isOnMeteredNetwork = { container.isOnMeteredMobileNetwork() },
                 ),
               )
               ShortsScreen(

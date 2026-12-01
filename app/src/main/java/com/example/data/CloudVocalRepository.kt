@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -154,6 +156,14 @@ class CloudVocalRepository(
     .retryOnConnectionFailure(false)
     .build()
 
+  private val prefetchUploadClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .writeTimeout(35, TimeUnit.SECONDS)
+    .readTimeout(35, TimeUnit.SECONDS)
+    .callTimeout(50, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(false)
+    .build()
+
   private val prefetchedVideoIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
   private val uploadTempDir: File
@@ -245,7 +255,33 @@ class CloudVocalRepository(
     }
 
     // ------------------------------------------------------------------
-    // Step 2: Primary Server-to-Server (Disband + ZeroGPU + Kaggle)
+    // Step 2A: Direct Lightweight Multipart Upload (< 8 MB pure Opus audio)
+    // Bypasses YouTube server IP blocks immediately without waiting for HTTP 422!
+    // ------------------------------------------------------------------
+    val estimatedUploadBytes = estimateAudioSizeBytes(bundle)
+    val isHlsUpload = InnerTubeFallbackExtractor.isHlsUrl(bundle.uploadAudioUrl, bundle.uploadAudioMimeType)
+    val isVideoMimeUpload = bundle.uploadAudioMimeType.startsWith("video/", ignoreCase = true)
+    if (shouldUseDirectMultipartUpload(estimatedUploadBytes, isHlsUpload, isVideoMimeUpload)) {
+      val directResult = executeDirectOrFallbackMultipartUpload(
+        bundle = bundle,
+        normalizedBaseUrl = normalizedBaseUrl,
+        videoId = videoId,
+        cleanKey = cleanKey,
+        durationSec = durationSec,
+        isLongVideo = isLongVideo,
+        maxAllowedBytes = DIRECT_MULTIPART_MAX_BYTES,
+        isDirectMode = true,
+        onState = onState,
+      )
+      // If direct download exceeded 8 MB on wire, fall through gracefully to Server-to-Server Kaggle path
+      if (directResult.isSuccess || directResult.exceptionOrNull() !is DirectThresholdExceededException) {
+        return@withContext directResult
+      }
+      Log.i(TAG, "Actual audio exceeded 8MB direct threshold for $videoId; falling back to S2S POST /process")
+    }
+
+    // ------------------------------------------------------------------
+    // Step 2B: Server-to-Server (Large audio >= 8 MB / Kaggle Async Queue)
     // POST {baseUrl}/process?videoId={videoId}&durationSec={sec}[&long=1]
     // ------------------------------------------------------------------
     val processUrl = buildProcessEndpointUrl(
@@ -386,43 +422,86 @@ class CloudVocalRepository(
     durationSec: Long,
     isLongVideo: Boolean,
     onState: (CloudVocalState) -> Unit,
+  ): Result<CloudVocalState.Ready> = executeDirectOrFallbackMultipartUpload(
+    bundle = bundle,
+    normalizedBaseUrl = normalizedBaseUrl,
+    videoId = videoId,
+    cleanKey = cleanKey,
+    durationSec = durationSec,
+    isLongVideo = isLongVideo,
+    maxAllowedBytes = MAX_UPLOAD_BYTES,
+    isDirectMode = false,
+    onState = onState,
+  )
+
+  /**
+   * Downloads the lightest pure audio track locally on `Dispatchers.IO` and uploads it directly to
+   * `POST /process` as `multipart/form-data` with fields `videoId`, `durationSec`, and `file`.
+   *
+   * Used both for:
+   * - Direct light uploads (`< 8 MB`, e.g. all Shorts & videos up to ~15–20 min at 50kbps Opus)
+   *   without an extra 422 round-trip.
+   * - Explicit HTTP 422 fallback uploads (up to 44 MB).
+   */
+  private suspend fun executeDirectOrFallbackMultipartUpload(
+    bundle: ExtractedStreamBundle,
+    normalizedBaseUrl: String,
+    videoId: String,
+    cleanKey: String,
+    durationSec: Long,
+    isLongVideo: Boolean,
+    maxAllowedBytes: Long,
+    isDirectMode: Boolean,
+    onState: (CloudVocalState) -> Unit,
   ): Result<CloudVocalState.Ready> {
     if (InnerTubeFallbackExtractor.isHlsUrl(bundle.uploadAudioUrl, bundle.uploadAudioMimeType)) {
-      val msg = "تعذّر استخدام الوضع البديل لأن المسار الصوتي بنظام HLS فقط. يمكنك التشغيل بالصوت الأصلي."
+      val msg = "تعذّر رفع المسار الصوتي لأنه بنظام HLS فقط. يمكنك التشغيل بالصوت الأصلي."
       onState(CloudVocalState.Error(videoId = videoId, message = msg))
       return Result.failure(IOException(msg))
     }
 
     if (bundle.uploadAudioSizeBytes > MAX_UPLOAD_BYTES) {
-      val msg = "الفيديو طويل جداً على الوضع البديل (يتجاوز 44 ميجابايت). يمكنك التشغيل بالصوت الأصلي."
+      val msg = "الفيديو طويل جداً على الرفع المباشر (يتجاوز 44 ميجابايت). يمكنك التشغيل بالصوت الأصلي."
       onState(CloudVocalState.Error(videoId = videoId, message = msg, isTooLong = true))
       return Result.failure(AudioTooLargeException(msg))
     }
 
-    val tempFile = File(uploadTempDir, "fallback_${videoId}_${System.nanoTime()}.tmp")
+    val statusLabel = if (isDirectMode) {
+      "جاري تجهيز وإرسال الصوت الخفيف..."
+    } else {
+      "جاري استخدام الوضع البديل الخفيف..."
+    }
+
+    val tempFile = File(uploadTempDir, "upload_${videoId}_${System.nanoTime()}.tmp")
     var uploadFinished = false
 
     return try {
-      onState(CloudVocalState.FallbackUploading(videoId, progressPercent = 3))
+      onState(CloudVocalState.FallbackUploading(videoId, progressPercent = 3, message = statusLabel))
 
       val downloadedMime = downloadAudioTrackToTempFile(
         bundle = bundle,
         targetFile = tempFile,
+        maxBytes = maxAllowedBytes,
+        throwDirectThresholdIfExceeded = isDirectMode,
         onDownloadProgress = { dlPercent ->
           val mapped = (3 + (dlPercent * 0.45f).toInt()).coerceIn(3, 48)
-          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped))
+          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped, message = statusLabel))
         },
       )
 
       val fileSize = tempFile.length()
       if (fileSize <= 0L) {
-        throw IOException("تعذّر تحميل المسار الصوتي الخفيف للوضع البديل.")
+        throw IOException("تعذّر تحميل المسار الصوتي الخفيف للرفع.")
       }
-      if (fileSize > MAX_UPLOAD_BYTES) {
+      if (fileSize > maxAllowedBytes) {
+        if (isDirectMode) {
+          throw DirectThresholdExceededException()
+        }
         throw AudioTooLargeException("تجاوز حجم الملف الصوتي 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
       }
 
       val uploadContentType = resolveUploadContentType(downloadedMime ?: bundle.uploadAudioMimeType)
+      val fileName = resolveUploadFileName(videoId, uploadContentType)
       val processUrl = buildProcessEndpointUrl(
         baseUrl = normalizedBaseUrl,
         videoId = videoId,
@@ -430,7 +509,7 @@ class CloudVocalRepository(
         isLongVideo = isLongVideo,
       )
 
-      val streamingBody = StreamingFileRequestBody(
+      val streamingPartBody = StreamingFileRequestBody(
         file = tempFile,
         mediaType = uploadContentType.toMediaType(),
         onProgress = { uploadedBytes, totalBytes ->
@@ -440,7 +519,7 @@ class CloudVocalRepository(
             50
           }
           val mapped = (50 + (uploadPct * 0.49f).toInt()).coerceIn(50, 99)
-          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped))
+          onState(CloudVocalState.FallbackUploading(videoId, progressPercent = mapped, message = statusLabel))
           if (uploadedBytes >= totalBytes && totalBytes > 0L) {
             uploadFinished = true
             onState(
@@ -454,11 +533,17 @@ class CloudVocalRepository(
         },
       )
 
+      val multipartBody = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("videoId", videoId)
+        .addFormDataPart("durationSec", durationSec.toString())
+        .addFormDataPart("file", fileName, streamingPartBody)
+        .build()
+
       val uploadRequest = Request.Builder()
         .url(processUrl)
-        .post(streamingBody)
+        .post(multipartBody)
         .header(HEADER_API_KEY, cleanKey)
-        .header("Content-Type", uploadContentType)
         .build()
 
       val uploadResult = runCatching {
@@ -530,13 +615,15 @@ class CloudVocalRepository(
 
         else -> {
           val errMsg = parsed?.errorMessage?.takeIf { it.isNotBlank() }
-            ?: "فشلت المعالجة البديلة (HTTP $code). يرجى إعادة المحاولة."
+            ?: "فشلت معالجة الصوت السحابي (HTTP $code). يرجى إعادة المحاولة."
           onState(CloudVocalState.Error(videoId = videoId, message = errMsg))
           Result.failure(IOException(errMsg))
         }
       }
     } catch (ce: CancellationException) {
       throw ce
+    } catch (exceeded: DirectThresholdExceededException) {
+      Result.failure(exceeded)
     } catch (tooLarge: AudioTooLargeException) {
       onState(CloudVocalState.Error(videoId = videoId, message = tooLarge.message.orEmpty(), isTooLong = true))
       Result.failure(tooLarge)
@@ -545,7 +632,7 @@ class CloudVocalRepository(
       Result.failure(unauth)
     } catch (t: Throwable) {
       val msg = t.localizedMessage?.takeIf { it.isNotBlank() }
-        ?: "تعذّر إكمال الوضع البديل للعزل السحابي."
+        ?: "تعذّر إرسال الصوت الخفيف للعزل السحابي."
       onState(CloudVocalState.Error(videoId = videoId, message = msg))
       Result.failure(t)
     } finally {
@@ -558,8 +645,115 @@ class CloudVocalRepository(
   }
 
   /**
+   * Client-Assisted Multipart Prefetch for upcoming Shorts (`POST {baseUrl}/prefetch`):
+   * 1. Checks `GET /status/{videoId}` first — skips download if already cached or processing.
+   * 2. Downloads the tiny pure Opus audio (`< 8 MB`, typically ~200–450 KB) on `Dispatchers.IO`.
+   * 3. Uploads it silently as `multipart/form-data` (`videoId`, `durationSec`, `file`) to `/prefetch`.
+   * 4. Immediately aborts download/upload on coroutine cancellation (fast swipe) and cleans temp files.
+   */
+  suspend fun prefetchVideoWithClientAudio(
+    bundle: ExtractedStreamBundle,
+    baseUrl: String,
+    apiKey: String,
+  ): Boolean = withContext(Dispatchers.IO) {
+    val videoId = bundle.videoId.trim()
+    if (!VIDEO_ID_REGEX.matches(videoId)) return@withContext false
+    val normalizedBaseUrl = normalizeValidHttpsBaseUrl(baseUrl) ?: return@withContext false
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isBlank() || cleanKey.equals("YOUR_SAFAA_API_KEY_HERE", ignoreCase = true)) {
+      return@withContext false
+    }
+
+    if (!prefetchedVideoIds.add(videoId)) return@withContext true
+
+    val tempFile = File(uploadTempDir, "prefetch_${videoId}_${System.nanoTime()}.tmp")
+    try {
+      currentCoroutineContext().ensureActive()
+
+      // 1. Check cloud cache first — skip downloading if already cached or processing
+      val status = fetchStatus(normalizedBaseUrl, videoId, cleanKey).getOrNull()
+      if (status != null && (status.isReady || status.isProcessing)) {
+        return@withContext true
+      }
+
+      val estimatedBytes = estimateAudioSizeBytes(bundle)
+      val isHls = InnerTubeFallbackExtractor.isHlsUrl(bundle.uploadAudioUrl, bundle.uploadAudioMimeType)
+      val isVideo = bundle.uploadAudioMimeType.startsWith("video/", ignoreCase = true)
+      if (!shouldUseDirectMultipartUpload(estimatedBytes, isHls, isVideo)) {
+        return@withContext false
+      }
+
+      currentCoroutineContext().ensureActive()
+
+      // 2. Download tiny Opus audio track (typically 200-450 KB for Shorts)
+      val downloadedMime = downloadAudioTrackToTempFile(
+        bundle = bundle,
+        targetFile = tempFile,
+        maxBytes = DIRECT_MULTIPART_MAX_BYTES,
+        throwDirectThresholdIfExceeded = true,
+        onDownloadProgress = {},
+      )
+
+      val fileSize = tempFile.length()
+      if (fileSize <= 0L || fileSize > DIRECT_MULTIPART_MAX_BYTES) {
+        return@withContext false
+      }
+
+      currentCoroutineContext().ensureActive()
+
+      // 3. Upload silently as multipart/form-data to POST /prefetch
+      val uploadContentType = resolveUploadContentType(downloadedMime ?: bundle.uploadAudioMimeType)
+      val fileName = resolveUploadFileName(videoId, uploadContentType)
+      val durationSec = (bundle.durationMs / 1000L).coerceAtLeast(0L)
+
+      val streamingPart = StreamingFileRequestBody(
+        file = tempFile,
+        mediaType = uploadContentType.toMediaType(),
+        onProgress = { _, _ -> },
+      )
+      val multipartBody = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("videoId", videoId)
+        .addFormDataPart("durationSec", durationSec.toString())
+        .addFormDataPart("file", fileName, streamingPart)
+        .build()
+
+      val req = Request.Builder()
+        .url("$normalizedBaseUrl/prefetch")
+        .post(multipartBody)
+        .header(HEADER_API_KEY, cleanKey)
+        .build()
+
+      val uploadCall = prefetchUploadClient.newCall(req)
+      val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) uploadCall.cancel()
+      }
+      try {
+        uploadCall.execute().use { resp ->
+          resp.isSuccessful || resp.code == 202
+        }
+      } finally {
+        cancelHandle?.dispose()
+      }
+    } catch (ce: CancellationException) {
+      // Allow re-attempt later if user returns to this Short after fast-swiping away
+      prefetchedVideoIds.remove(videoId)
+      throw ce
+    } catch (_: Throwable) {
+      prefetchedVideoIds.remove(videoId)
+      false
+    } finally {
+      runCatching {
+        if (tempFile.exists()) {
+          tempFile.delete()
+        }
+      }
+    }
+  }
+
+  /**
    * Silent fire-and-forget Shorts prefetch (`POST {baseUrl}/prefetch`) sending up to 2 upcoming IDs.
-   * Never throws or surfaces errors to the user.
+   * Retained as fallback when audio bundle is unavailable. Never throws or surfaces errors to UI.
    */
   suspend fun prefetchVideos(
     videoIds: List<String>,
@@ -690,6 +884,8 @@ class CloudVocalRepository(
   private suspend fun downloadAudioTrackToTempFile(
     bundle: ExtractedStreamBundle,
     targetFile: File,
+    maxBytes: Long = MAX_UPLOAD_BYTES,
+    throwDirectThresholdIfExceeded: Boolean = false,
     onDownloadProgress: (Int) -> Unit,
   ): String? {
     val audioUrl = bundle.uploadAudioUrl
@@ -721,49 +917,59 @@ class CloudVocalRepository(
       }
     }
 
-    youtubeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-      if (!resp.isSuccessful) {
-        throw IOException("تعذّر تنزيل الصوت الخام من يوتيوب (HTTP ${resp.code}).")
-      }
-      val body = resp.body ?: throw IOException("استجابة الصوت الخام فارغة.")
-      val declaredLength = body.contentLength()
-      if (declaredLength > MAX_UPLOAD_BYTES) {
-        throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
-      }
+    val downloadCall = youtubeHttpClient.newCall(reqBuilder.build())
+    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+      if (cause is CancellationException) downloadCall.cancel()
+    }
+    try {
+      downloadCall.execute().use { resp ->
+        if (!resp.isSuccessful) {
+          throw IOException("تعذّر تنزيل الصوت الخام من يوتيوب (HTTP ${resp.code}).")
+        }
+        val body = resp.body ?: throw IOException("استجابة الصوت الخام فارغة.")
+        val declaredLength = body.contentLength()
+        if (declaredLength > maxBytes) {
+          if (throwDirectThresholdIfExceeded) throw DirectThresholdExceededException()
+          throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
+        }
 
-      val expectedTotal = when {
-        declaredLength > 0L -> declaredLength
-        bundle.uploadAudioSizeBytes > 0L -> bundle.uploadAudioSizeBytes
-        else -> -1L
-      }
+        val expectedTotal = when {
+          declaredLength > 0L -> declaredLength
+          bundle.uploadAudioSizeBytes > 0L -> bundle.uploadAudioSizeBytes
+          else -> -1L
+        }
 
-      var downloadedBytes = 0L
-      var lastReportedPct = -1
-      val buffer = ByteArray(16 * 1024)
+        var downloadedBytes = 0L
+        var lastReportedPct = -1
+        val buffer = ByteArray(16 * 1024)
 
-      body.byteStream().use { input ->
-        targetFile.outputStream().buffered(32 * 1024).use { output ->
-          while (true) {
-            currentCoroutineContext().ensureActive()
-            val read = input.read(buffer)
-            if (read == -1) break
-            downloadedBytes += read
-            if (downloadedBytes > MAX_UPLOAD_BYTES) {
-              throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
-            }
-            output.write(buffer, 0, read)
-            if (expectedTotal > 0L) {
-              val pct = ((downloadedBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
-              if (pct != lastReportedPct && (pct - lastReportedPct >= 3 || pct == 100)) {
-                lastReportedPct = pct
-                onDownloadProgress(pct)
+        body.byteStream().use { input ->
+          targetFile.outputStream().buffered(32 * 1024).use { output ->
+            while (true) {
+              currentCoroutineContext().ensureActive()
+              val read = input.read(buffer)
+              if (read == -1) break
+              downloadedBytes += read
+              if (downloadedBytes > maxBytes) {
+                if (throwDirectThresholdIfExceeded) throw DirectThresholdExceededException()
+                throw AudioTooLargeException("تجاوز حجم الصوت 44 ميجابايت. يمكنك التشغيل بالصوت الأصلي.")
+              }
+              output.write(buffer, 0, read)
+              if (expectedTotal > 0L) {
+                val pct = ((downloadedBytes * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+                if (pct != lastReportedPct && (pct - lastReportedPct >= 3 || pct == 100)) {
+                  lastReportedPct = pct
+                  onDownloadProgress(pct)
+                }
               }
             }
           }
         }
+        onDownloadProgress(100)
+        return resp.header("Content-Type")
       }
-      onDownloadProgress(100)
-      return resp.header("Content-Type")
+    } finally {
+      cancelHandle?.dispose()
     }
   }
 
@@ -818,10 +1024,12 @@ class CloudVocalRepository(
   class AudioTooLargeException(message: String) : IOException(message)
   class UnauthorizedApiException(message: String) : IOException(message)
   class FallbackConfirmationRequiredException(message: String) : IOException(message)
+  private class DirectThresholdExceededException : IOException("Audio exceeds 8MB direct multipart threshold")
 
   companion object {
     private const val TAG = "CloudVocalRepository"
     const val HEADER_API_KEY = "X-Safaa-Key"
+    const val DIRECT_MULTIPART_MAX_BYTES = 8L * 1024L * 1024L // 8 MB -> direct multipart POST /process & /prefetch
     const val MAX_UPLOAD_BYTES = 44L * 1024L * 1024L
     const val LARGE_FALLBACK_CONFIRM_BYTES = 12L * 1024L * 1024L
     const val LONG_VIDEO_THRESHOLD_MS = 15L * 60L * 1000L
@@ -838,6 +1046,40 @@ class CloudVocalRepository(
     }
 
     fun isLongVideoDuration(durationMs: Long): Boolean = durationMs > LONG_VIDEO_THRESHOLD_MS
+
+    fun estimateAudioSizeBytes(bundle: ExtractedStreamBundle): Long {
+      if (bundle.uploadAudioSizeBytes > 0L) return bundle.uploadAudioSizeBytes
+      if (bundle.durationMs <= 0L) return -1L
+      val kbps = bundle.uploadAudioBitrateKbps.coerceAtLeast(32)
+      return (bundle.durationMs * kbps) / 8L
+    }
+
+    /**
+     * Returns true when audio is non-HLS, audio-only, and strictly `< 8 MB` (all Shorts and videos
+     * up to ~15–20 min at 50kbps Opus) so the client uploads it directly in the first `POST /process`
+     * without waiting for a 422 round-trip.
+     */
+    fun shouldUseDirectMultipartUpload(
+      estimatedSizeBytes: Long,
+      isHlsAudio: Boolean,
+      isVideoMime: Boolean = false,
+    ): Boolean = !isHlsAudio && !isVideoMime && estimatedSizeBytes in 1L until DIRECT_MULTIPART_MAX_BYTES
+
+    /** Returns true when Data Saver is enabled and the active network is metered cellular data. */
+    fun shouldSkipPrefetchForDataSaver(
+      dataSaverEnabled: Boolean,
+      isMeteredNetwork: Boolean,
+    ): Boolean = dataSaverEnabled && isMeteredNetwork
+
+    fun resolveUploadFileName(videoId: String, contentType: String): String {
+      val ext = when {
+        contentType.contains("webm", ignoreCase = true) -> "webm"
+        contentType.contains("ogg", ignoreCase = true) -> "ogg"
+        contentType.contains("mpeg", ignoreCase = true) -> "mp3"
+        else -> "m4a"
+      }
+      return "${videoId}.$ext"
+    }
 
     fun computeSmartPollIntervalMs(elapsedMs: Long): Long =
       if (elapsedMs < FAST_POLL_WINDOW_MS) FAST_POLL_INTERVAL_MS else SLOW_POLL_INTERVAL_MS
