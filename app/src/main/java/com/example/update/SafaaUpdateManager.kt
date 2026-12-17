@@ -25,9 +25,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 
 data class GitHubReleaseInfo(
   val tagName: String,
@@ -536,6 +542,10 @@ class SafaaUpdateManager(
       "https://api.github.com/repos/ssssshyu53/safaa-youtube/releases/latest"
 
     private val VERSION_REGEX = Regex("""^\s*v?(\d+)\.(\d+)\.(\d+)(?:-(\d+))?.*$""")
+    private val updateJson = Json {
+      ignoreUnknownKeys = true
+      isLenient = true
+    }
 
     private fun defaultUpdateHttpClient(): OkHttpClient = OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)
@@ -590,31 +600,41 @@ class SafaaUpdateManager(
     }
 
     fun parseVersionJson(jsonText: String): GitHubReleaseInfo? {
-      val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-      val tag = root.optString("tag_name").trim()
-      val apkUrl = root.optString("apk_url").trim()
+      val root = runCatching { updateJson.parseToJsonElement(jsonText) as? JsonObject }.getOrNull()
+        ?: return null
+      val tag = (root["tag_name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+      val apkUrl = (root["apk_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
       if (tag.isBlank() || apkUrl.isBlank() || !isTrustedReleaseDownloadUrl(apkUrl)) return null
+      val displayVersion = (root["version_name"] as? JsonPrimitive)?.contentOrNull?.trim()
+        ?.takeIf { it.isNotBlank() } ?: tag
+      val notes = (root["notes"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+      val apkSize = ((root["apk_size"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L)
+      val publishedAt = (root["published_at"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+      val sha256 = (root["sha256"] as? JsonPrimitive)?.contentOrNull?.trim()
+        ?.takeIf { it.length == 64 }
+      val releasePageUrl = (root["release_url"] as? JsonPrimitive)?.contentOrNull?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?: "https://github.com/ssssshyu53/safaa-youtube/releases/tag/$tag"
       return GitHubReleaseInfo(
         tagName = tag,
-        displayVersion = root.optString("version_name").ifBlank { tag },
-        releaseNotes = root.optString("notes").trim(),
+        displayVersion = displayVersion,
+        releaseNotes = notes,
         apkUrl = apkUrl,
-        apkSizeBytes = root.optLong("apk_size", 0L).coerceAtLeast(0L),
-        publishedAt = root.optString("published_at").trim(),
-        expectedSha256 = root.optString("sha256").trim().takeIf { it.length == 64 },
-        releasePageUrl = root.optString("release_url").ifBlank {
-          "https://github.com/ssssshyu53/safaa-youtube/releases/tag/$tag"
-        },
+        apkSizeBytes = apkSize,
+        publishedAt = publishedAt,
+        expectedSha256 = sha256,
+        releasePageUrl = releasePageUrl,
       )
     }
 
     fun parseReleaseJson(jsonText: String): GitHubReleaseInfo? {
-      val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
-      if (root.optBoolean("draft", false)) return null
-      val tag = root.optString("tag_name").trim()
+      val root = runCatching { updateJson.parseToJsonElement(jsonText) as? JsonObject }.getOrNull()
+        ?: return null
+      if ((root["draft"] as? JsonPrimitive)?.booleanOrNull == true) return null
+      val tag = (root["tag_name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
       if (tag.isBlank()) return null
 
-      val assets = root.optJSONArray("assets") ?: return null
+      val assets = root["assets"] as? JsonArray ?: return null
       var preferredApkUrl = ""
       var preferredSize = 0L
       var preferredDigest: String? = null
@@ -622,14 +642,14 @@ class SafaaUpdateManager(
       var fallbackSize = 0L
       var fallbackDigest: String? = null
 
-      for (i in 0 until assets.length()) {
-        val asset = assets.optJSONObject(i) ?: continue
-        val name = asset.optString("name").trim()
-        val url = asset.optString("browser_download_url").trim()
-        val size = asset.optLong("size", 0L)
-        val sha = asset.optString("digest").trim()
-          .removePrefix("sha256:")
-          .takeIf { it.length == 64 }
+      for (assetElem in assets) {
+        val asset = assetElem as? JsonObject ?: continue
+        val name = (asset["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val url = (asset["browser_download_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val size = (asset["size"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val sha = (asset["digest"] as? JsonPrimitive)?.contentOrNull?.trim()
+          ?.removePrefix("sha256:")
+          ?.takeIf { it.length == 64 }
         if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank()) continue
         if (name.equals("app-release.apk", ignoreCase = true)) {
           preferredApkUrl = url
@@ -648,17 +668,23 @@ class SafaaUpdateManager(
       val finalDigest = if (preferredApkUrl.isNotBlank()) preferredDigest else fallbackDigest
       if (finalUrl.isBlank()) return null
 
+      val displayVersion = (root["name"] as? JsonPrimitive)?.contentOrNull?.trim()
+        ?.takeIf { it.isNotBlank() } ?: tag
+      val notes = (root["body"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+      val publishedAt = (root["published_at"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+      val releasePageUrl = (root["html_url"] as? JsonPrimitive)?.contentOrNull?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?: "https://github.com/ssssshyu53/safaa-youtube/releases/tag/$tag"
+
       return GitHubReleaseInfo(
         tagName = tag,
-        displayVersion = root.optString("name").ifBlank { tag },
-        releaseNotes = root.optString("body").trim(),
+        displayVersion = displayVersion,
+        releaseNotes = notes,
         apkUrl = finalUrl,
         apkSizeBytes = finalSize,
-        publishedAt = root.optString("published_at").trim(),
+        publishedAt = publishedAt,
         expectedSha256 = finalDigest,
-        releasePageUrl = root.optString("html_url").ifBlank {
-          "https://github.com/ssssshyu53/safaa-youtube/releases/tag/$tag"
-        },
+        releasePageUrl = releasePageUrl,
       )
     }
   }

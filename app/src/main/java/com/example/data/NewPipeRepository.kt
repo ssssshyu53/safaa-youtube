@@ -328,8 +328,9 @@ class NewPipeRepository(
           }.getOrNull()
           val combined = page?.videos.orEmpty().filter { it.videoId !in excludeIds }.distinctBy { it.videoId }
           if (combined.isNotEmpty()) {
-            if (!page?.continuationToken.isNullOrBlank()) {
-              homeContinuationTokens[cacheKey] = page!!.continuationToken!!
+            val nextCont = page?.continuationToken
+            if (!nextCont.isNullOrBlank()) {
+              homeContinuationTokens[cacheKey] = nextCont
             } else {
               homeContinuationTokens.remove(cacheKey)
             }
@@ -339,7 +340,7 @@ class NewPipeRepository(
             }
             return@withContext FeedPageResult(
               videos = combined,
-              hasMore = !page?.continuationToken.isNullOrBlank(),
+              hasMore = !nextCont.isNullOrBlank(),
               isPersonalized = true,
             )
           }
