@@ -1230,9 +1230,10 @@ class NewPipeRepository(
     val cursor = channelPaginationCache[cacheKey]
       ?: return@withContext ChannelTabPage(emptyList(), hasMore = false)
 
-    if (cursor.tabHandler != null && Page.isValid(cursor.nextPage)) {
+    val pageCursor = cursor.nextPage
+    if (cursor.tabHandler != null && pageCursor != null && Page.isValid(pageCursor)) {
       val infoPage = runCatching {
-        ChannelTabInfo.getMoreItems(ServiceList.YouTube, cursor.tabHandler, cursor.nextPage)
+        ChannelTabInfo.getMoreItems(ServiceList.YouTube, cursor.tabHandler, pageCursor)
       }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
       if (infoPage != null) {
