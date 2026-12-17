@@ -1395,12 +1395,43 @@ fun PlayerScreen(
 
             val playerErr = snapshot.playerErrorMessage
             if (!playerErr.isNullOrBlank()) {
-              Spacer(modifier = Modifier.height(8.dp))
-              Text(
-                text = playerErr,
-                color = colors.error,
-                style = MaterialTheme.typography.bodySmall,
-              )
+              Spacer(modifier = Modifier.height(10.dp))
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.error.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                  Text(
+                    text = playerErr,
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                  Spacer(modifier = Modifier.height(8.dp))
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                      onClick = { viewModel.retryLoad() },
+                      colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                      ),
+                      contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                      Text("إعادة المحاولة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (isAiMode) {
+                      OutlinedButton(
+                        onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                        border = BorderStroke(1.dp, colors.outline),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                      ) {
+                        Text("الصوت الأصلي", color = colors.onSurface, fontSize = 12.sp)
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
           HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))

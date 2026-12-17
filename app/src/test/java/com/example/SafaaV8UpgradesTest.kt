@@ -358,4 +358,26 @@ class SafaaV8UpgradesTest {
     assertEquals(-1L, SafaaDownloadManager.extractContentLengthFromUrl("https://example.com/no-clen"))
     assertEquals(-1L, SafaaDownloadManager.extractContentLengthFromUrl(null))
   }
+
+  @Test
+  fun playbackController_sanitizesRawJvmExceptionsAndMapsHttpErrors() {
+    val arrayBugMsg = com.example.player.PlaybackController.sanitizePlaybackErrorMessage(
+      httpCode = null,
+      rawMessage = "length=522240; index=522240",
+    )
+    assertFalse(arrayBugMsg.contains("522240"))
+    assertTrue(arrayBugMsg.contains("تعذّر"))
+
+    val stackMsg = com.example.player.PlaybackController.sanitizePlaybackErrorMessage(
+      httpCode = null,
+      rawMessage = "java.lang.ArrayIndexOutOfBoundsException: length=522240; index=522240",
+    )
+    assertFalse(stackMsg.contains("Exception"))
+
+    val http403 = com.example.player.PlaybackController.sanitizePlaybackErrorMessage(
+      httpCode = 403,
+      rawMessage = "Response code: 403",
+    )
+    assertTrue(http403.contains("إعادة المحاولة"))
+  }
 }

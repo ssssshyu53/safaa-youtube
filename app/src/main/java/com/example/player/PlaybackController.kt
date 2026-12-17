@@ -260,12 +260,7 @@ class PlaybackController(
 
       val httpCode = findHttpStatusCode(error)
       val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage
-      val friendlyMessage = when (httpCode) {
-        403, 410 -> "انتهت صلاحية رابط البث مؤقتاً — جاري التحديث أو اضغط إعادة المحاولة"
-        404 -> "المقطع غير متاح حالياً"
-        else -> causeMsg?.takeIf { it.isNotBlank() && !it.contains("ERROR_CODE", ignoreCase = true) }
-          ?: "تعذّر تشغيل الفيديو حالياً، يرجى إعادة المحاولة"
-      }
+      val friendlyMessage = sanitizePlaybackErrorMessage(httpCode, causeMsg)
       _snapshot.update {
         it.copy(
           isBuffering = false,
@@ -471,7 +466,7 @@ class PlaybackController(
       .setConnectTimeoutMs(15_000)
       .setReadTimeoutMs(20_000)
       .setRnParameterEnabled(true)
-      .setRangeParameterEnabled(true)
+      .setRangeParameterEnabled(false)
       .apply {
         if (defaultProps.isNotEmpty()) {
           setDefaultRequestProperties(defaultProps)
@@ -1177,5 +1172,34 @@ class PlaybackController(
   private fun clearSponsorMessages() {
     activeSponsorMessages.forEach { msg -> runCatching { msg.cancel() } }
     activeSponsorMessages.clear()
+  }
+
+  companion object {
+    private val ARABIC_CHAR_REGEX = Regex("[\\u0600-\\u06FF]")
+    private val RAW_TECH_TOKENS = listOf(
+      "ERROR_CODE",
+      "Exception",
+      "length=",
+      "index=",
+      "java.",
+      "kotlin.",
+      "androidx.",
+      "com.",
+      "at ",
+    )
+
+    fun sanitizePlaybackErrorMessage(httpCode: Int?, rawMessage: String?): String {
+      return when (httpCode) {
+        403, 410 -> "انتهت صلاحية رابط البث مؤقتاً — جاري التحديث أو اضغط إعادة المحاولة"
+        404 -> "المقطع غير متاح حالياً"
+        else -> {
+          val candidate = rawMessage?.trim()
+          val isSafeArabic = !candidate.isNullOrBlank() &&
+            ARABIC_CHAR_REGEX.containsMatchIn(candidate) &&
+            RAW_TECH_TOKENS.none { token -> candidate.contains(token, ignoreCase = true) }
+          if (isSafeArabic) candidate!! else "تعذّر تشغيل الفيديو حالياً، يرجى إعادة المحاولة"
+        }
+      }
+    }
   }
 }

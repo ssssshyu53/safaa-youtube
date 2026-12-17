@@ -143,6 +143,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
     private long bytesToRead;
     private long bytesRead;
     private long requestNumber;
+    private boolean effectiveRangeParameterUsed;
 
     private SafaaYoutubeHttpDataSource(
             int connectTimeoutMillis,
@@ -210,6 +211,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
         this.dataSpec = dataSpecParameter;
         bytesRead = 0;
         bytesToRead = 0;
+        effectiveRangeParameterUsed = rangeParameterEnabled;
         transferInitializing(dataSpecParameter);
 
         HttpURLConnection httpURLConnection;
@@ -220,7 +222,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
             responseCode = httpURLConnection.getResponseCode();
             responseMessage = httpURLConnection.getResponseMessage();
             DashRanges.checkResponse(
-                    dataSpecParameter, httpURLConnection, responseCode, rangeParameterEnabled);
+                    dataSpecParameter, httpURLConnection, responseCode, effectiveRangeParameterUsed);
         } catch (IOException e) {
             closeConnectionQuietly();
             throw HttpDataSourceException.createForIOException(
@@ -254,7 +256,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
                     responseCode, responseMessage, cause, headers, dataSpecParameter, errorResponseBody);
         }
 
-        long bytesToSkip = (!rangeParameterEnabled
+        long bytesToSkip = (!effectiveRangeParameterUsed
                 && responseCode == 200 && dataSpecParameter.position != 0)
                 ? dataSpecParameter.position : 0;
 
@@ -356,7 +358,26 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
 
     @NonNull
     private HttpURLConnection makeConnection(@NonNull DataSpec spec) throws IOException {
-        URL url = new URL(spec.uri.toString());
+        URL initialUrl = new URL(spec.uri.toString());
+        HttpURLConnection conn = makeConnectionWithRedirects(
+                spec, initialUrl, rangeParameterEnabled, true);
+        if (conn.getResponseCode() == HttpURLConnection.HTTP_FORBIDDEN && isVideoPlaybackUrl(initialUrl)) {
+            // Some clients (IOS / ANDROID_VR / progressive streams) reject &range= or POST {0x78,0} with 403;
+            // fall back cleanly to standard GET + HTTP Range header from the original URL.
+            conn.disconnect();
+            effectiveRangeParameterUsed = false;
+            conn = makeConnectionWithRedirects(spec, initialUrl, false, false);
+        }
+        return conn;
+    }
+
+    @NonNull
+    private HttpURLConnection makeConnectionWithRedirects(
+            @NonNull DataSpec spec,
+            @NonNull URL initialUrl,
+            boolean useRangeParam,
+            boolean useYoutubePostAndRn) throws IOException {
+        URL url = initialUrl;
         @HttpMethod int httpMethod = spec.httpMethod;
         byte[] httpBody = spec.httpBody;
         long position = spec.position;
@@ -366,7 +387,8 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
         int redirectCount = 0;
         while (redirectCount++ <= MAX_REDIRECTS) {
             HttpURLConnection conn = openSingleConnection(
-                    url, httpMethod, httpBody, position, length, allowGzip, spec.httpRequestHeaders);
+                    url, httpMethod, httpBody, position, length, allowGzip, spec.httpRequestHeaders,
+                    useRangeParam, useYoutubePostAndRn);
             int code = conn.getResponseCode();
             String location = conn.getHeaderField("Location");
             if (code == HttpURLConnection.HTTP_MULT_CHOICE
@@ -400,15 +422,17 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
             long position,
             long length,
             boolean allowGzip,
-            Map<String, String> specHeaders) throws IOException {
+            Map<String, String> specHeaders,
+            boolean useRangeParam,
+            boolean useYoutubePostAndRn) throws IOException {
         String requestUrl = url.toString();
         boolean isVideoPlaybackUrl = isVideoPlaybackUrl(url);
 
-        if (isVideoPlaybackUrl && rnParameterEnabled && !requestUrl.contains(RN_PARAMETER)) {
+        if (useYoutubePostAndRn && isVideoPlaybackUrl && rnParameterEnabled && !requestUrl.contains(RN_PARAMETER)) {
             requestUrl += (requestUrl.contains("?") ? "&" : "?") + "rn=" + requestNumber;
             ++requestNumber;
         }
-        if (rangeParameterEnabled && isVideoPlaybackUrl && !requestUrl.contains("&range=")) {
+        if (useRangeParam && isVideoPlaybackUrl && !requestUrl.contains("&range=")) {
             String rangeParam = buildRangeParameter(position, length);
             if (rangeParam != null) {
                 requestUrl += (requestUrl.contains("?") ? "&" : "?") + rangeParam;
@@ -433,7 +457,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
             conn.setRequestProperty(entry.getKey(), entry.getValue());
         }
 
-        if (!rangeParameterEnabled) {
+        if (!useRangeParam) {
             String rangeHeader = buildRangeRequestHeader(position, length);
             if (rangeHeader != null) {
                 conn.setRequestProperty("Range", rangeHeader);
@@ -456,7 +480,7 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
         conn.setRequestProperty("User-Agent", resolveUserAgentForUrl(requestUrl));
         conn.setRequestProperty("Accept-Encoding", allowGzip ? "gzip" : "identity");
 
-        if (isVideoPlaybackUrl) {
+        if (useYoutubePostAndRn && isVideoPlaybackUrl) {
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(POST_BODY.length);

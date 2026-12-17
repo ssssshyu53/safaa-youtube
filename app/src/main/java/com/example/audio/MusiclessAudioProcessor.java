@@ -28,6 +28,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private static final String TAG = "Musicless";
     static final int FIRST_FRAMES = 64, FIRST_WINDOW = FIRST_FRAMES * MusiclessDsp.HOP;
     static final int FIRST_STRIDE = FIRST_WINDOW - MusiclessDsp.OVERLAP;
+    static final int MAX_INPUT_FRAMES = Math.max(MusiclessDsp.WINDOW, MdxNetDsp.CHUNK_FRAMES);
     private static final AtomicInteger IDS = new AtomicInteger();
 
     private final int id = IDS.incrementAndGet();
@@ -37,7 +38,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private final AtomicInteger generation = new AtomicInteger();
     private AtomicInteger outstanding = new AtomicInteger();
     private final ArrayDeque<float[]> ready = new ArrayDeque<>();
-    private float[] input = new float[MdxNetDsp.CHUNK_FRAMES * 2];
+    private float[] input = new float[MAX_INPUT_FRAMES * 2];
     private int filled, window = FIRST_WINDOW;
     private boolean activeUseMdx;
     private int activeOverlap = MusiclessDsp.OVERLAP;
@@ -144,7 +145,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         float[] block = window == input.length / 2
                 ? input
                 : java.util.Arrays.copyOf(input, window * 2);
-        input = new float[MdxNetDsp.CHUNK_FRAMES * 2];
+        input = new float[MAX_INPUT_FRAMES * 2];
         int copyOverlap = Math.min(curOverlap, block.length / 2);
         if (copyOverlap > 0) {
             System.arraycopy(block, block.length - copyOverlap * 2, input, 0, copyOverlap * 2);
@@ -180,12 +181,14 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                 float[] vocals = target.separate(output, token, outputFrames, curOverlap);
                 queueMs = queuedMs;
                 inferMs = target.pipelineMs;
-                Log.i(TAG, "Window pipeline ms=" + target.pipelineMs + " processor=" + id
-                        + " engine=" + (activeUseMdx ? "mdx" : "spleeter")
-                        + " generation=" + token + " window=" + number
-                        + " frames=" + frames
-                        + " outputStartFrame=" + (endFrame - outputFrames) + " outputFrames=" + outputFrames
-                        + " queueMs=" + queuedMs + " waitModelMs=" + target.modelMs + target.timings);
+                if (context != null) {
+                    Log.i(TAG, "Window pipeline ms=" + target.pipelineMs + " processor=" + id
+                            + " engine=" + (activeUseMdx ? "mdx" : "spleeter")
+                            + " generation=" + token + " window=" + number
+                            + " frames=" + frames
+                            + " outputStartFrame=" + (endFrame - outputFrames) + " outputFrames=" + outputFrames
+                            + " queueMs=" + queuedMs + " waitModelMs=" + target.modelMs + target.timings);
+                }
                 synchronized (ready) {
                     if (generation.get() == token && !failed) {
                         ready.add(vocals);
@@ -235,9 +238,11 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             outstanding.addAndGet(-ready.size());
             ready.clear();
         }
-        Log.e(TAG, waitingForDownload
-                ? "Waiting for voice models; output remains silent"
-                : "Couldn't remove the music; stopping playback", error);
+        if (context != null) {
+            Log.e(TAG, waitingForDownload
+                    ? "Waiting for voice models; output remains silent"
+                    : "Couldn't remove the music; stopping playback", error);
+        }
     }
 
     @Override
@@ -340,6 +345,9 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             return;
         }
         if (executor == null || (worker instanceof MdxWorker) != activeUseMdx) {
+            if (worker != null) {
+                worker.close();
+            }
             worker = activeUseMdx ? new MdxWorker() : new OrtWorker();
             executor = MusiclessModelHolder.get().executor;
         }
