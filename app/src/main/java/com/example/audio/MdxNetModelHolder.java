@@ -52,8 +52,8 @@ public final class MdxNetModelHolder {
             int threads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
             options.setIntraOpNumThreads(threads);
             options.setInterOpNumThreads(1);
-            options.setCPUArenaAllocator(false);
-            options.setMemoryPatternOptimization(false);
+            options.setCPUArenaAllocator(true);
+            options.setMemoryPatternOptimization(true);
             options.addConfigEntry("session.intra_op.allow_spinning", "0");
             options.addConfigEntry("session.set_denormal_as_zero", "1");
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);

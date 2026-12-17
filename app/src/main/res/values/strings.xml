@@ -41,7 +41,7 @@
     <string name="cloud_api_key_label">مفتاح الخادم</string>
     <string name="cloud_api_save_button">حفظ</string>
     <string name="cloud_api_reset_button">استعادة الافتراضي</string>
-    <string name="app_version_label">صفاء — الإصدار 8.1.0</string>
+    <string name="app_version_label">صفاء — الإصدار 8.2.0</string>
     <string name="theme_section_title">المظهر (الوضع الليلي / النهاري)</string>
     <string name="theme_dark_label">ليلي</string>
     <string name="theme_light_label">نهاري</string>

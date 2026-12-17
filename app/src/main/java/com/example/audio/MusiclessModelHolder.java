@@ -37,8 +37,8 @@ public class MusiclessModelHolder {
     /** Controls how aggressively Spleeter music magnitude suppresses vocal energy (2.0 = balanced, 2.6 = strong, 3.2 = maximum). */
     public static volatile float suppressionExponent = 2.6f;
 
-    /** When true (default), prefers UVR MDX-Net 9703 local separation model over Spleeter. */
-    public static volatile boolean preferMdxNet = true;
+    /** When true, prefers UVR MDX-Net 9703; false by default so Spleeter Fast runs at ~41x real-time without buffering stalls. */
+    public static volatile boolean preferMdxNet = false;
 
     public static void setSuppressionExponent(float exponent) {
         if (Float.isFinite(exponent) && exponent >= 1.0f && exponent <= 4.0f) {
@@ -143,8 +143,8 @@ public class MusiclessModelHolder {
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             options.setIntraOpNumThreads(intraOpThreads(Runtime.getRuntime().availableProcessors()));
             options.setInterOpNumThreads(1);
-            options.setCPUArenaAllocator(false);
-            options.setMemoryPatternOptimization(false);
+            options.setCPUArenaAllocator(true);
+            options.setMemoryPatternOptimization(true);
             options.addConfigEntry("session.intra_op.allow_spinning", "0");
             options.addConfigEntry("session.set_denormal_as_zero", "1");
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);

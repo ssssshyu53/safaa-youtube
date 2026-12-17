@@ -60,18 +60,18 @@ enum class LocalVocalModel(
 ) {
   MDX_NET_HQ(
     id = "mdx_net_hq",
-    arabicLabel = "الوضع الاحترافي (أعلى دقة · 28 MB)",
-    arabicDescription = "عزل عميق وفائق النقاء يزيل الموسيقى والإيقاعات الكثيفة بأعلى جودة.",
+    arabicLabel = "الدقة القصوى (أثقل على المعالج)",
+    arabicDescription = "عزل إضافي عميق للأجهزة القوية فقط، قد يستغرق وقتاً أطول في البفرينج.",
   ),
   SPLEETER_FAST(
     id = "spleeter_fast",
-    arabicLabel = "الوضع السريع (أخف على الجهاز · 36 MB)",
-    arabicDescription = "بدء تشغيل أسرع ومناسب للأجهزة الاقتصادية والمتوسطة.",
+    arabicLabel = "الوضع السريع (موصى به · تشغيل فوري)",
+    arabicDescription = "بدء تشغيل فوري بدون تقطيع وبأعلى سرعة للتحميل والعزل.",
   );
 
   companion object {
     fun fromId(id: String?): LocalVocalModel =
-      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MDX_NET_HQ
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: SPLEETER_FAST
   }
 }
 
@@ -195,7 +195,7 @@ enum class VisualShieldStrictness(
 data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.DARK,
   val audioSeparationEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE,
-  val localVocalModel: LocalVocalModel = LocalVocalModel.MDX_NET_HQ,
+  val localVocalModel: LocalVocalModel = LocalVocalModel.SPLEETER_FAST,
   val musicSuppressionStrength: MusicSuppressionStrength = MusicSuppressionStrength.STRONG,
   val aiVocalsByDefault: Boolean = true,
   val disableAutoDubbing: Boolean = true,

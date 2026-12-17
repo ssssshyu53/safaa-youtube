@@ -136,10 +136,10 @@ class PlaybackController(
     .setLoadControl(
       DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-          /* minBufferMs = */ 12_000,
-          /* maxBufferMs = */ 28_000,
-          /* bufferForPlaybackMs = */ 1_000,
-          /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+          /* minBufferMs = */ 15_000,
+          /* maxBufferMs = */ 35_000,
+          /* bufferForPlaybackMs = */ 500,
+          /* bufferForPlaybackAfterRebufferMs = */ 1_000,
         )
         .build()
     )
@@ -471,7 +471,7 @@ class PlaybackController(
       .setConnectTimeoutMs(15_000)
       .setReadTimeoutMs(20_000)
       .setRnParameterEnabled(true)
-      .setRangeParameterEnabled(false)
+      .setRangeParameterEnabled(true)
       .apply {
         if (defaultProps.isNotEmpty()) {
           setDefaultRequestProperties(defaultProps)

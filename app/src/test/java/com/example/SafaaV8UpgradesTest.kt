@@ -1,8 +1,10 @@
 package com.example
 
 import com.example.audio.MdxNetDsp
+import com.example.audio.MusiclessAudioProcessor
 import com.example.data.InnerTubeFallbackExtractor
 import com.example.data.LocalVocalModel
+import com.example.download.SafaaDownloadManager
 import com.example.update.SafaaUpdateManager
 import com.example.update.SafaaUpdateState
 import com.example.vision.modesty.SafaaModelStores
@@ -312,5 +314,48 @@ class SafaaV8UpgradesTest {
     } finally {
       tempDir.deleteRecursively()
     }
+  }
+
+  @Test
+  fun mdxWienerMask_zerosOutSilenceBiasHumAndPreservesVocalBins() {
+    val size = 4 * MdxNetDsp.DIM_F * MdxNetDsp.DIM_T
+    val inTensor = FloatArray(size)
+    // Simulate neural idle buzz/noise (+/- 3.5f) emitted by ONNX on pure silence
+    val outTensor = FloatArray(size) { i -> if (i % 2 == 0) 3.2f else -2.7f }
+
+    // Put real speech energy on bin 61 at frame 10 (Left channel)
+    val planeSize = MdxNetDsp.DIM_F * MdxNetDsp.DIM_T
+    val vocalOffset = 61 * MdxNetDsp.DIM_T + 10
+    inTensor[vocalOffset] = 12.0f
+    inTensor[planeSize + vocalOffset] = 4.0f
+    outTensor[vocalOffset] = 11.8f
+    outTensor[planeSize + vocalOffset] = 3.9f
+
+    // Positional Java args only
+    MusiclessAudioProcessor.applyMdxWienerMask(inTensor, outTensor, 2.6f)
+
+    // Any silent input bin (< 0.05) must become exact 0f even when ONNX emitted large bias
+    assertEquals(0f, outTensor[0], 0f)
+    assertEquals(0f, outTensor[planeSize], 0f)
+    assertEquals(0f, outTensor[2 * planeSize + 100], 0f)
+    // Strong vocal bin must retain > 95% amplitude with input phase intact
+    assertTrue("Expected preserved vocal magnitude", outTensor[vocalOffset] > 11.4f)
+    assertTrue("Expected preserved vocal imag magnitude", outTensor[planeSize + vocalOffset] > 3.8f)
+
+    // Verify smooth Wiener curve preserves monotonic suppression strength
+    val quietVocal = MusiclessAudioProcessor.computeSeparationMask(1e-5f, 0f, 2.6f)
+    assertTrue(quietVocal > 0.95f)
+    val balanced = MusiclessAudioProcessor.computeSeparationMask(1.0f, 3.0f, 2.0f)
+    val strong = MusiclessAudioProcessor.computeSeparationMask(1.0f, 3.0f, 2.6f)
+    val max = MusiclessAudioProcessor.computeSeparationMask(1.0f, 3.0f, 3.2f)
+    assertTrue(max < strong && strong < balanced)
+  }
+
+  @Test
+  fun downloadManager_extractsClenFromVideoplaybackUrlsForParallelChunking() {
+    val ytUrl = "https://rr3---sn-ab5s.googlevideo.com/videoplayback?expire=1700000000&clen=48291044&itag=140"
+    assertEquals(48_291_044L, SafaaDownloadManager.extractContentLengthFromUrl(ytUrl))
+    assertEquals(-1L, SafaaDownloadManager.extractContentLengthFromUrl("https://example.com/no-clen"))
+    assertEquals(-1L, SafaaDownloadManager.extractContentLengthFromUrl(null))
   }
 }

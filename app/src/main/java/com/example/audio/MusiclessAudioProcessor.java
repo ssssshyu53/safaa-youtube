@@ -44,6 +44,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private long sourceFrame, receivedFrames, submittedFrames, emittedFrames;
     private double nextSample;
     private float previousLeft, previousRight;
+    private float dcPrevInL, dcPrevInR, dcPrevOutL, dcPrevOutR;
     private volatile boolean failed;
     private volatile MusiclessSeparationException failure;
     private boolean draining;
@@ -111,7 +112,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         }
         double step = inputAudioFormat.sampleRate / (double) MusiclessDsp.RATE;
         while (buffer.remaining() >= inputAudioFormat.bytesPerFrame) {
-            if (!failed && outstanding.get() >= (export ? 1 : 2)) {
+            if (!failed && outstanding.get() >= (export ? 2 : 3)) {
                 return;
             }
             float left = buffer.getShort() / 32768f;
@@ -252,7 +253,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             return output;
         }
         if (draining && !failed && !passThrough && receivedFrames > submittedFrames
-                && outstanding.get() < (export ? 1 : 2)
+                && outstanding.get() < (export ? 2 : 3)
                 && (!export || !MusiclessModelHolder.get().hasPlaybackWork())) {
             submitWindow((int) (receivedFrames - submittedFrames));
         }
@@ -264,9 +265,22 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                 return output;
             }
             ByteBuffer pcm = replaceOutputBuffer(frames * 4);
-            for (int i = 0; i < frames * 2; i++) {
-                float sample = failed ? 0 : vocals[i];
-                pcm.putShort((short) (Math.max(-1, Math.min(1, sample)) * 32767));
+            for (int i = 0; i < frames * 2; i += 2) {
+                if (failed) {
+                    pcm.putShort((short) 0);
+                    pcm.putShort((short) 0);
+                } else {
+                    float inL = vocals[i];
+                    float inR = vocals[i + 1];
+                    float outL = inL - dcPrevInL + 0.995f * dcPrevOutL;
+                    float outR = inR - dcPrevInR + 0.995f * dcPrevOutR;
+                    dcPrevInL = inL;
+                    dcPrevOutL = outL;
+                    dcPrevInR = inR;
+                    dcPrevOutR = outR;
+                    pcm.putShort((short) (Math.max(-1f, Math.min(1f, outL)) * 32767f));
+                    pcm.putShort((short) (Math.max(-1f, Math.min(1f, outR)) * 32767f));
+                }
             }
             if (!failed) {
                 outstanding.decrementAndGet();
@@ -317,6 +331,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         sourceFrame = receivedFrames = submittedFrames = emittedFrames = 0;
         nextSample = 0;
         previousLeft = previousRight = 0;
+        dcPrevInL = dcPrevInR = dcPrevOutL = dcPrevOutR = 0;
         failed = waitingForDownload = false;
         failure = null;
         draining = false;
@@ -529,7 +544,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
 
     private final class OrtWorker extends DspWorker {
         OrtWorker() {
-            super(export || Runtime.getRuntime().availableProcessors() == 1
+            super(Runtime.getRuntime().availableProcessors() <= 1
                     ? null
                     : Executors.newSingleThreadExecutor(r -> new Thread(r, "Musicless-DSP")));
         }
@@ -571,87 +586,137 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
 
     /**
      * High-accuracy UVR MDX-Net 9703 local separation worker (28.3 MB ONNX, 9.7 dB SDR):
-     * runs mixed-radix 6144 STFT -> [1, 4, 2048, 256] single-pass ONNX -> inverse 6144 STFT.
+     * pipelines mixed-radix 6144 STFT on a parallel worker thread, runs ONNX inference, applies
+     * phase-preserving Wiener masking + silence gate (zero neural bias hum), then synthesizes
+     * via inverse 6144 STFT.
      */
     private final class MdxWorker extends Worker {
-        private final MdxNetDsp dsp = new MdxNetDsp();
+        private final ExecutorService stftExecutor = Runtime.getRuntime().availableProcessors() <= 1
+                ? null
+                : Executors.newSingleThreadExecutor(r -> new Thread(r, "Mdx-STFT"));
+        private final MdxNetDsp[] dsps = new MdxNetDsp[] {new MdxNetDsp(), new MdxNetDsp()};
         private final float[] outTensor = new float[4 * MdxNetDsp.DIM_F * MdxNetDsp.DIM_T];
+        private int nextSlot;
 
         @Override
-        float[] infer(float[] block) throws Exception {
-            long start = System.nanoTime();
-            long stftStart = start;
-            float[] inTensor = dsp.stftToTensor(block);
-            long stftNs = System.nanoTime() - stftStart;
-
-            MdxNetModelHolder holder = MdxNetModelHolder.get();
-            long wait = System.nanoTime();
-            holder.load(SafaaModelStores.mdxNet(context));
-            long loadNs = System.nanoTime() - wait;
-            modelMs = loadNs / 1_000_000L;
-
-            OrtSession session = holder.session;
-            long ortStart = System.nanoTime();
-            try (OnnxTensor tensor = OnnxTensor.createTensor(
-                    OrtEnvironment.getEnvironment(),
-                    FloatBuffer.wrap(inTensor),
-                    new long[] {1, 4, MdxNetDsp.DIM_F, MdxNetDsp.DIM_T});
-                 OrtSession.Result result = session.run(Collections.singletonMap(holder.inputName, tensor))) {
-                ((OnnxTensor) result.get(0)).getFloatBuffer().get(outTensor);
-            }
-            long ortNs = System.nanoTime() - ortStart;
-
-            long istftStart = System.nanoTime();
-            float[] vocals = dsp.tensorToStereo(outTensor, MdxNetDsp.COMPENSATE);
-            if (MusiclessModelHolder.suppressionExponent >= 3.0f) {
-                // Soft residual gate for Maximum suppression setting during music breaks
-                for (int i = 0; i < vocals.length; i++) {
-                    float a = Math.abs(vocals[i]);
-                    if (a < 0.004f) {
-                        vocals[i] *= (a / 0.004f);
-                    }
+        Callable<float[]> prepare(float[] block, BooleanSupplier current) {
+            final int slot = nextSlot;
+            final MdxNetDsp dsp = dsps[slot];
+            FutureTask<float[]> stftFuture = new FutureTask<>(() -> {
+                if (!current.getAsBoolean()) {
+                    return null;
                 }
+                return dsp.stftToTensor(block);
+            });
+            if (stftExecutor != null) {
+                stftExecutor.execute(stftFuture);
+                nextSlot ^= 1;
             }
-            long istftNs = System.nanoTime() - istftStart;
-            pipelineMs = (System.nanoTime() - start - loadNs) / 1_000_000L;
-            timings = " stftMs=" + (stftNs / 1_000_000L)
-                    + " mdxOrtMs=" + (ortNs / 1_000_000L)
-                    + " istftMs=" + (istftNs / 1_000_000L);
-            return vocals;
+            return () -> {
+                long start = System.nanoTime();
+                if (stftExecutor == null) {
+                    stftFuture.run();
+                }
+                float[] inTensor = stftFuture.get();
+                if (inTensor == null || !current.getAsBoolean()) {
+                    return null;
+                }
+                long stftNs = System.nanoTime() - start;
+
+                MdxNetModelHolder holder = MdxNetModelHolder.get();
+                long wait = System.nanoTime();
+                holder.load(SafaaModelStores.mdxNet(context));
+                long loadNs = System.nanoTime() - wait;
+                modelMs = loadNs / 1_000_000L;
+
+                OrtSession session = holder.session;
+                long ortStart = System.nanoTime();
+                try (OnnxTensor tensor = OnnxTensor.createTensor(
+                        OrtEnvironment.getEnvironment(),
+                        FloatBuffer.wrap(inTensor),
+                        new long[] {1, 4, MdxNetDsp.DIM_F, MdxNetDsp.DIM_T});
+                     OrtSession.Result result = session.run(Collections.singletonMap(holder.inputName, tensor))) {
+                    ((OnnxTensor) result.get(0)).getFloatBuffer().get(outTensor);
+                }
+                long ortNs = System.nanoTime() - ortStart;
+                if (!current.getAsBoolean()) {
+                    return null;
+                }
+
+                long istftStart = System.nanoTime();
+                applyMdxWienerMask(inTensor, outTensor, MusiclessModelHolder.suppressionExponent);
+                float[] vocals = dsp.tensorToStereo(outTensor, MdxNetDsp.COMPENSATE);
+                long istftNs = System.nanoTime() - istftStart;
+                pipelineMs = (System.nanoTime() - start - loadNs) / 1_000_000L;
+                timings = " stftMs=" + (stftNs / 1_000_000L)
+                        + " mdxOrtMs=" + (ortNs / 1_000_000L)
+                        + " istftMs=" + (istftNs / 1_000_000L);
+                return vocals;
+            };
+        }
+
+        @Override
+        void close() {
+            if (stftExecutor != null) {
+                stftExecutor.shutdown();
+            }
         }
     }
 
     /**
-     * Computes the Wiener vocal isolation mask with tunable exponent so Strong/Maximum settings
-     * attenuate persistent background music decisively while remaining scale-invariant on quiet speech.
+     * Phase-preserving spectral Wiener masking for MDX-Net output tensors {@code [1, 4, DIM_F, DIM_T]}.
+     * Gates bins with input magnitude below {@code 0.05f} to exact {@code 0f} to eliminate neural
+     * idle hum/buzz without non-linear time-domain distortion.
+     */
+    public static void applyMdxWienerMask(float[] inTensor, float[] outTensor, float exponent) {
+        final int planeSize = MdxNetDsp.DIM_F * MdxNetDsp.DIM_T;
+        for (int ch = 0; ch < 2; ch++) {
+            int base = ch * 2 * planeSize;
+            for (int i = 0; i < planeSize; i++) {
+                float xr = inTensor[base + i];
+                float xi = inTensor[base + planeSize + i];
+                float xMag = (float) Math.hypot(xr, xi);
+                if (xMag < 0.05f) {
+                    outTensor[base + i] = 0f;
+                    outTensor[base + planeSize + i] = 0f;
+                    continue;
+                }
+                float vr = outTensor[base + i];
+                float vi = outTensor[base + planeSize + i];
+                float mr = xr - vr;
+                float mi = xi - vi;
+                float vMag = (float) Math.hypot(vr, vi);
+                float mMag = (float) Math.hypot(mr, mi);
+                float mask = computeSeparationMask(vMag, mMag, exponent);
+                outTensor[base + i] = xr * mask;
+                outTensor[base + planeSize + i] = xi * mask;
+            }
+        }
+    }
+
+    /**
+     * Computes a smooth, continuous Wiener vocal isolation mask with tunable exponent so
+     * Strong/Maximum settings remove background music cleanly with zero discontinuous frame buzz.
      */
     public static float computeSeparationMask(float vocalMag, float musicMag, float exponent) {
-        if (exponent <= 2.05f) {
-            return (vocalMag + 5e-11f) / (vocalMag + 2f * musicMag + 1e-10f);
-        }
         float v = Math.max(0f, vocalMag);
         float a = Math.max(0f, musicMag);
+        if (exponent <= 2.05f) {
+            return (v + 5e-11f) / (v + 2f * a + 1e-10f);
+        }
         float sum = v + a;
         if (sum <= 1e-10f) {
-            return 0.5f;
+            return 1.0f;
         }
-        float vn = v / sum;
-        float an = a / sum;
+        double vn = v / sum;
+        double an = a / sum;
         if (exponent >= 3.0f) {
-            float vp = vn * vn * vn;
-            float ap = an * an * an;
-            float mask = vp / (vp + 2.8f * ap + 1e-12f);
-            if (an > vn * 1.65f) {
-                mask *= 0.20f;
-            }
-            return mask;
+            double vp = vn * vn * vn;
+            double ap = an * an * an;
+            return (float) (vp / (vp + 4.5 * ap + 1e-12));
         }
-        float vp = vn * vn * (float) Math.sqrt(vn);
-        float ap = an * an * (float) Math.sqrt(an);
-        float mask = vp / (vp + 2.4f * ap + 1e-12f);
-        if (an > vn * 1.85f) {
-            mask *= 0.25f;
-        }
-        return mask;
+        double vp = vn * vn * Math.sqrt(vn);
+        double ap = an * an * Math.sqrt(an);
+        return (float) (vp / (vp + 2.8 * ap + 1e-12));
     }
 }

@@ -61,12 +61,16 @@ import com.example.vision.modesty.VerifiedModelStore
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -442,39 +446,179 @@ class SafaaDownloadManager(
     onProgress: (Int) -> Unit,
   ) {
     val factory = SafaaYoutubeHttpDataSource.Factory()
-      .setRangeParameterEnabled(false)
+      .setRangeParameterEnabled(true)
       .setRnParameterEnabled(true)
+      .setConnectTimeoutMs(15_000)
+      .setReadTimeoutMs(20_000)
       .setAllowCrossProtocolRedirects(true)
-    val dataSource = factory.createDataSource()
-    val spec = DataSpec(Uri.parse(url))
-    var opened = false
-    try {
-      val contentLength = dataSource.open(spec)
-      opened = true
-      var totalRead = 0L
+
+    val knownTotal = extractContentLengthFromUrl(url)
+    if (knownTotal > DOWNLOAD_CHUNK_BYTES) {
+      downloadParallelChunks(
+        factory = factory,
+        url = url,
+        destination = destination,
+        totalLength = knownTotal,
+        checkCancelled = checkCancelled,
+        onProgress = onProgress,
+      )
+      return
+    }
+
+    // Sequential 2 MB ranged reads so YouTube never throttles unbounded connections
+    val uri = Uri.parse(url)
+    var offset = 0L
+    val targetTotal = knownTotal
+    destination.outputStream().use { out ->
       val buffer = ByteArray(128 * 1024)
-      destination.outputStream().use { out ->
-        while (true) {
-          checkCancelled()
-          val read = dataSource.read(buffer, 0, buffer.size)
-          if (read == C.RESULT_END_OF_INPUT || read < 0) break
-          if (read > 0) {
-            out.write(buffer, 0, read)
-            totalRead += read
-            if (contentLength > 0L) {
-              val pct = ((totalRead * 100L) / contentLength).toInt().coerceIn(0, 100)
-              onProgress(pct)
+      while (true) {
+        checkCancelled()
+        val requestLen = if (targetTotal > 0L) {
+          minOf(DOWNLOAD_CHUNK_BYTES, targetTotal - offset)
+        } else {
+          DOWNLOAD_CHUNK_BYTES
+        }
+        if (requestLen <= 0L) break
+
+        var chunkRead = 0L
+        val ds = factory.createDataSource()
+        var opened = false
+        try {
+          val spec = DataSpec.Builder()
+            .setUri(uri)
+            .setPosition(offset)
+            .setLength(requestLen)
+            .build()
+          ds.open(spec)
+          opened = true
+          while (true) {
+            checkCancelled()
+            val n = ds.read(buffer, 0, buffer.size)
+            if (n == C.RESULT_END_OF_INPUT || n < 0) break
+            if (n > 0) {
+              out.write(buffer, 0, n)
+              chunkRead += n
+              offset += n
+              if (targetTotal > 0L) {
+                onProgress(((offset * 100L) / targetTotal).toInt().coerceIn(0, 100))
+              }
             }
           }
+        } finally {
+          if (opened) runCatching { ds.close() }
+        }
+        if (chunkRead <= 0L) break
+        if (targetTotal <= 0L && chunkRead < requestLen) break
+      }
+    }
+    if (offset <= 0L) {
+      throw IOException("لم يتم استلام أي بيانات من الخادم")
+    }
+  }
+
+  @OptIn(UnstableApi::class)
+  private fun downloadParallelChunks(
+    factory: SafaaYoutubeHttpDataSource.Factory,
+    url: String,
+    destination: File,
+    totalLength: Long,
+    checkCancelled: () -> Unit,
+    onProgress: (Int) -> Unit,
+  ) {
+    RandomAccessFile(destination, "rw").use { raf ->
+      raf.setLength(totalLength)
+    }
+
+    val chunks = buildList {
+      var off = 0L
+      while (off < totalLength) {
+        val len = minOf(DOWNLOAD_CHUNK_BYTES, totalLength - off)
+        add(off to len)
+        off += len
+      }
+    }
+
+    val workerCount = chunks.size.coerceAtMost(PARALLEL_DOWNLOAD_THREADS)
+    val pool = Executors.newFixedThreadPool(workerCount)
+    val totalRead = AtomicLong(0L)
+    val lastReportedPct = java.util.concurrent.atomic.AtomicInteger(-1)
+    val uri = Uri.parse(url)
+    val futures = mutableListOf<Future<*>>()
+
+    try {
+      for ((chunkOffset, chunkLength) in chunks) {
+        val future = pool.submit {
+          var lastErr: IOException? = null
+          var completed = false
+          val buffer = ByteArray(128 * 1024)
+          for (attempt in 0..2) {
+            checkCancelled()
+            var writtenThisAttempt = 0L
+            val ds = factory.createDataSource()
+            var opened = false
+            try {
+              val spec = DataSpec.Builder()
+                .setUri(uri)
+                .setPosition(chunkOffset)
+                .setLength(chunkLength)
+                .build()
+              ds.open(spec)
+              opened = true
+              RandomAccessFile(destination, "rw").use { raf ->
+                raf.seek(chunkOffset)
+                while (writtenThisAttempt < chunkLength) {
+                  checkCancelled()
+                  val toRead = minOf(buffer.size.toLong(), chunkLength - writtenThisAttempt).toInt()
+                  val n = ds.read(buffer, 0, toRead)
+                  if (n == C.RESULT_END_OF_INPUT || n < 0) break
+                  if (n > 0) {
+                    raf.write(buffer, 0, n)
+                    writtenThisAttempt += n
+                    val nowTotal = totalRead.addAndGet(n.toLong())
+                    val pct = ((nowTotal * 100L) / totalLength).toInt().coerceIn(0, 100)
+                    val prevPct = lastReportedPct.get()
+                    if (pct > prevPct && lastReportedPct.compareAndSet(prevPct, pct)) {
+                      onProgress(pct)
+                    }
+                  }
+                }
+              }
+              if (writtenThisAttempt >= chunkLength) {
+                completed = true
+                break
+              }
+              totalRead.addAndGet(-writtenThisAttempt)
+              lastErr = IOException("نقص في حجم مقطع التحميل ($writtenThisAttempt/$chunkLength)")
+            } catch (io: IOException) {
+              if (writtenThisAttempt > 0L) {
+                totalRead.addAndGet(-writtenThisAttempt)
+              }
+              if (io is InterruptedIOException) throw io
+              lastErr = io
+            } finally {
+              if (opened) runCatching { ds.close() }
+            }
+          }
+          if (!completed) {
+            throw (lastErr ?: IOException("تعذر تنزيل جزء من الملف"))
+          }
+        }
+        futures.add(future)
+      }
+
+      for (future in futures) {
+        checkCancelled()
+        try {
+          future.get()
+        } catch (ce: java.util.concurrent.ExecutionException) {
+          val cause = ce.cause
+          if (cause is InterruptedIOException) throw cause
+          throw (cause ?: ce)
         }
       }
-      if (totalRead <= 0L) {
-        throw IOException("لم يتم استلام أي بيانات من الخادم")
-      }
     } finally {
-      if (opened) {
-        runCatching { dataSource.close() }
-      }
+      futures.forEach { it.cancel(true) }
+      pool.shutdownNow()
     }
   }
 
@@ -903,6 +1047,16 @@ class SafaaDownloadManager(
 
   companion object {
     private const val DOWNLOAD_CHANNEL_ID = "safaa_downloads"
+    private const val DOWNLOAD_CHUNK_BYTES = 2L * 1024L * 1024L // 2 MB chunks bypass YouTube single-stream throttle
+    private const val PARALLEL_DOWNLOAD_THREADS = 4
+    private val CLEN_PARAM_REGEX = Regex("""(?:[?&])clen=(\d+)""", RegexOption.IGNORE_CASE)
+
+    /** Extracts exact `clen` byte size from YouTube `/videoplayback` URLs for instant multi-thread chunking. */
+    fun extractContentLengthFromUrl(url: String?): Long {
+      if (url.isNullOrBlank()) return -1L
+      val raw = CLEN_PARAM_REGEX.find(url)?.groupValues?.getOrNull(1) ?: return -1L
+      return raw.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+    }
 
     /** Sanitizes an Arabic/English video title into a filesystem-safe download filename. */
     fun sanitizeFileName(
