@@ -49,26 +49,26 @@ class SawnMusiclessEngineTest {
     val lead = MusiclessLead()
 
     // Before 1s ready buffer -> stays holding
-    lead.update(availableUs = 500_000L, canStart = true, finishing = false, speed = 1f)
+    lead.update(500_000L, true, false, 1f)
     assertTrue(lead.holding)
 
     // Reaching 1s startup buffer -> releases hold
-    lead.update(availableUs = 1_100_000L, canStart = true, finishing = false, speed = 1f)
+    lead.update(1_100_000L, true, false, 1f)
     assertFalse(lead.holding)
 
     // Dropping below 100ms * speed -> enters underrun hold
-    lead.update(availableUs = 80_000L, canStart = true, finishing = false, speed = 1f)
+    lead.update(80_000L, true, false, 1f)
     assertTrue(lead.holding)
 
     // Underrun hysteresis requires 2.5s before resuming
-    lead.update(availableUs = 1_500_000L, canStart = true, finishing = false, speed = 1f)
+    lead.update(1_500_000L, true, false, 1f)
     assertTrue(lead.holding)
 
-    lead.update(availableUs = 2_600_000L, canStart = true, finishing = false, speed = 1f)
+    lead.update(2_600_000L, true, false, 1f)
     assertFalse(lead.holding)
 
     // Stream finishing always releases hold immediately
-    lead.update(availableUs = 10_000L, canStart = false, finishing = true, speed = 1f)
+    lead.update(10_000L, false, true, 1f)
     assertFalse(lead.holding)
   }
 
@@ -77,7 +77,7 @@ class SawnMusiclessEngineTest {
     val gate = MusiclessDownloadGate()
 
     // Models missing & user wanted playback -> forces actual play = false while keeping intent
-    assertFalse(gate.update(unavailable = true, actualPlay = true))
+    assertFalse(gate.update(true, true))
     assertTrue(gate.isBlocked)
     assertTrue(gate.playIntent(false))
 
@@ -90,7 +90,7 @@ class SawnMusiclessEngineTest {
     assertTrue(gate.playIntent(false))
 
     // Models ready -> automatically resumes because intent was true
-    assertTrue(gate.update(unavailable = false, actualPlay = false))
+    assertTrue(gate.update(false, false))
     assertFalse(gate.isBlocked)
   }
 }
