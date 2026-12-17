@@ -1,10 +1,10 @@
 {
-  "tag_name": "v8.2.0-27",
-  "version_name": "8.2.0",
-  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.0-27/Safaa.apk",
-  "apk_size": 68463939,
-  "sha256": "984f9955aca47b0167ed9dd756ae1fb536d985a62a7d56285c0abae692ac68c1",
-  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.0-27",
-  "published_at": "2026-12-17T12:33:06Z",
-  "notes": "Safaa v8.2.0: تنزيل متوازٍ أسرع بأضعاف، إزالة الزنّة من الصوت المعالج مع ترشيح السكون والتردد المنخفض، وتشغيل وبفرينج أسرع."
+  "tag_name": "v8.2.1-28",
+  "version_name": "8.2.1",
+  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa.apk",
+  "apk_size": 68466463,
+  "sha256": "669d208f185b02cad859e51d6e6b8354e5002a8cdec6dd4621b156596cde16af",
+  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.1-28",
+  "published_at": "2026-12-17T12:54:04Z",
+  "notes": "Safaa v8.2.1: إصلاح توقف الصوت بعد ثوانٍ (تجاوز المخزن)، التبديل التلقائي عند خطأ البث 403، وإضافة زر إعادة المحاولة الفوري."
 }

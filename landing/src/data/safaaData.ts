@@ -3,14 +3,14 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
 
 export const SAFAA_LINKS = {
-  version: "8.2.0",
-  releaseTag: "v8.2.0-27",
+  version: "8.2.1",
+  releaseTag: "v8.2.1-28",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.0-27",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.1-28",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.0-27/Safaa.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.0-27/Safaa-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
