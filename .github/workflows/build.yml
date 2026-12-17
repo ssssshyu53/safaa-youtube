@@ -3,8 +3,16 @@ name: Build & Release Safaa (Cloud BS-RoFormer HLS Vocal Separator)
 on:
   push:
     branches: ["main", "master"]
+    paths-ignore:
+      - "docs/**"
+      - "landing/**"
+      - "README.md"
   pull_request:
     branches: ["main", "master"]
+    paths-ignore:
+      - "docs/**"
+      - "landing/**"
+      - "README.md"
   workflow_dispatch:
 
 permissions:

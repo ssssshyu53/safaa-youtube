@@ -1,0 +1,213 @@
+export type ThemeMode = "dark" | "light";
+export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
+export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
+
+export const SAFAA_LINKS = {
+  version: "6.0.0",
+  releaseTag: "v6.0.0-19",
+  releaseUrl:
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v6.0.0-19",
+  releaseApkUrl:
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v6.0.0-19/app-release.apk",
+  debugApkUrl:
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v6.0.0-19/app-debug.apk",
+  repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
+  modelReleaseUrl:
+    "https://github.com/yshalsager/newtube-musicless/releases/tag/musicless-models-v1",
+} as const;
+
+export const SAFAA_METRICS = [
+  {
+    value: "4096 FFT",
+    label: "تحليل طيفي فوري على المعالج بالزمن الحقيقي",
+  },
+  {
+    value: "5/5 أصوات",
+    label: "إجماع إطارات لرفع التعتيم دون إيجابيات كاذبة",
+  },
+  {
+    value: "64.7 MB",
+    label: "حجم APK موقّع وجاهز لأجهزة 64-bit و 32-bit",
+  },
+  {
+    value: "0 تتبع",
+    label: "خصوصية محلية كاملة داخل noBackupFilesDir",
+  },
+] as const;
+
+export const AUDIO_STAGES: Record<
+  AudioModeId,
+  {
+    title: string;
+    subtitle: string;
+    latencyLabel: string;
+    steps: { code: string; title: string; detail: string }[];
+  }
+> = {
+  ON_DEVICE: {
+    title: "العزل الفوري المحلي (Spleeter\u00A0ONNX)",
+    subtitle:
+      "يعمل الصوت الأصلي منزوع الموسيقى فورياً على هاتفك بدون رفع الصوت لأي خادم وبزمن استقرار محكوم.",
+    latencyLabel: "ONNX Runtime 1.32.0 · محلي 100%",
+    steps: [
+      {
+        code: "01",
+        title: "Media3 AudioSink",
+        detail:
+          "استلام تدفق PCM قبل الإخراج الصوتي عبر MusiclessAudioSink المعزول.",
+      },
+      {
+        code: "02",
+        title: "STFT 4096 + Hann",
+        detail:
+          "تقسيم الإشارة إلى 512 إطاراً (44.1 kHz) مع تداخل متوازن لإعادة بناء نقية.",
+      },
+      {
+        code: "03",
+        title: "Vocals / Accompaniment",
+        detail:
+          "حساب قناع Wiener لطمس الموسيقى وإبقاء الصوت البشري الصافي عبر ONNX.",
+      },
+      {
+        code: "04",
+        title: "MusiclessLead & Gate",
+        detail:
+          "تخزين 1–2.5 ثانية مسبقاً لمنع التقطيع مع الحفاظ التلقائي على وضع التشغيل.",
+      },
+    ],
+  },
+  CLOUD_HLS: {
+    title: "العزل السحابي الاحتياطي (BS-RoFormer\u00A0HLS)",
+    subtitle:
+      "خيار بديل لأجهزة المعالجة المحدودة؛ يرفع أخف مسار صوتي (48–70 kbps) ويستلم بث HLS مخزّن.",
+    latencyLabel: "Cloudflare Worker + ZeroGPU · احتياطي",
+    steps: [
+      {
+        code: "01",
+        title: "فحص الكاش الفوري",
+        detail:
+          "طلب الحالة /status/{videoId} لإعادة بث HLS المجهز مسبقاً في أقل من ثانية.",
+      },
+      {
+        code: "02",
+        title: "رفع متدفق خفيف",
+        detail:
+          "اختيار أخف مسار صوتي فقط (بحد 44 MB) دون استهلاك الذاكرة العشوائية.",
+      },
+      {
+        code: "03",
+        title: "BS-RoFormer 2-Stem",
+        detail:
+          "معالجة عالية الدقة بالذكاء الاصطناعي مع استطلاع دوري مقاوم لانقطاع الشبكة.",
+      },
+      {
+        code: "04",
+        title: "دمج MergingMediaSource",
+        detail:
+          "مزامنة الفيديو عالي الجودة H.264 مع الصوت المعزول في نفس الثانية.",
+      },
+    ],
+  },
+};
+
+export const COVER_STYLES: {
+  id: CoverStyleId;
+  label: string;
+  engineTag: string;
+  description: string;
+}[] = [
+  {
+    id: "OUTLINE",
+    label: "حدود الجسم",
+    engineTag: "YOLO11n-seg Contour Mask",
+    description:
+      "تتبع دقيق لحدود الجسم الفعلية عبر شبكة تجزئة 32x32 دون حجب كامل الشاشة.",
+  },
+  {
+    id: "BODY",
+    label: "كامل الجسم",
+    engineTag: "YOLO Person Box",
+    description:
+      "حجب الصندوق المحيط الكامل للوجه والجسد المرتبط به عند الاشتباه.",
+  },
+  {
+    id: "FACE",
+    label: "الوجه فقط",
+    engineTag: "YuNet Face ROI",
+    description:
+      "تغطية منطقة الوجه المكتشفة مع هامش أمان إضافي %25 عبر YuNet.",
+  },
+  {
+    id: "FRAME",
+    label: "كامل الإطار",
+    engineTag: "Full Scene Fail-Safe",
+    description:
+      "تعتيم الشاشة كاملة فور رصد أي وجه نسائي أو مشهد غير لائق.",
+  },
+];
+
+export const MODESTY_PIPELINE_STEPS = [
+  {
+    code: "01",
+    title: "قراءة مسبقة لـ DASH Index",
+    detail:
+      "فك مقاطع الفيديو القادمة (sidx + moov) قبل وصول مؤشر التشغيل بـ 3–10 ثوانٍ.",
+  },
+  {
+    code: "02",
+    title: "YuNet + 5-Vote InsightFace",
+    detail:
+      "رصد الوجوه ثم اشتراط 5 أصوات متطابقة لكون الشخص ذكراً قبل السماح بالظهور.",
+  },
+  {
+    code: "03",
+    title: "YOLO11n-seg + NSFW",
+    detail:
+      "عزل حدود الجسم مع كاشف MobileNetV2 الذي يغطي نافذة زمنية قبل وبعد اللقطة.",
+  },
+  {
+    code: "04",
+    title: "OpenGL ES 2.0 CensorRenderer",
+    detail:
+      "تطبيق التعتيم على بطاقة الرسوميات مباشرة قبل عرض أي إطار (Fail-Closed).",
+  },
+] as const;
+
+export const VERIFIED_MODELS = [
+  {
+    name: "vocals.onnx",
+    role: "عزل الصوت البشري",
+    shaPrefix: "f6fce89a06c9",
+    group: "audio",
+  },
+  {
+    name: "accompaniment.onnx",
+    role: "حساب قناع الموسيقى",
+    shaPrefix: "5e3f3048bf29",
+    group: "audio",
+  },
+  {
+    name: "yunet.onnx",
+    role: "كشف الوجوه السريع",
+    shaPrefix: "8f2383e4dd3c",
+    group: "vision",
+  },
+  {
+    name: "genderage.onnx",
+    role: "تصنيف الجنس 5/5 (مدمج مسبقاً)",
+    shaPrefix: "4fde69b1c810",
+    group: "vision",
+  },
+  {
+    name: "yolo11n-seg.onnx",
+    role: "تحديد حدود الجسم",
+    shaPrefix: "868986795800",
+    group: "vision",
+  },
+  {
+    name: "nsfw_mnv2_140_int8.onnx",
+    role: "فلتر المحتوى غير اللائق",
+    shaPrefix: "6070dd6da875",
+    group: "vision",
+  },
+] as const;
