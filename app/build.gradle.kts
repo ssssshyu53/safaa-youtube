@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.safaavocal.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "8.0.0"
+    versionCode = 9
+    versionName = "8.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

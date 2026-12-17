@@ -347,6 +347,7 @@ fun HybridMainScreen(
                 settings = settings,
                 isDarkTheme = isDarkTheme,
                 activeDownloadsCount = activeDownloadsCount,
+                totalDownloadsCount = downloadTasks.size,
                 onToggleTheme = {
                   settingsViewModel.setThemeMode(
                     if (isDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK,

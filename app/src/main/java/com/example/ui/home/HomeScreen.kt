@@ -95,6 +95,7 @@ fun HomeScreen(
   settings: AppSettings,
   isDarkTheme: Boolean = true,
   activeDownloadsCount: Int = 0,
+  totalDownloadsCount: Int = 0,
   onToggleTheme: (() -> Unit)? = null,
   onOpenDownloads: (() -> Unit)? = null,
   onOpenVideo: (videoUrl: String) -> Unit,
@@ -320,6 +321,7 @@ fun HomeScreen(
           }
 
           if (onOpenDownloads != null) {
+            val badgeCount = if (activeDownloadsCount > 0) activeDownloadsCount else totalDownloadsCount
             Box {
               IconButton(
                 onClick = onOpenDownloads,
@@ -330,13 +332,13 @@ fun HomeScreen(
                 Icon(
                   imageVector = Icons.Filled.Download,
                   contentDescription = "التحميلات",
-                  tint = if (activeDownloadsCount > 0) colors.primary else colors.onSurfaceVariant,
+                  tint = if (activeDownloadsCount > 0) colors.primary else if (totalDownloadsCount > 0) colors.onBackground else colors.onSurfaceVariant,
                   modifier = Modifier.size(20.dp),
                 )
               }
-              if (activeDownloadsCount > 0) {
+              if (badgeCount > 0) {
                 Surface(
-                  color = colors.primary,
+                  color = if (activeDownloadsCount > 0) colors.primary else colors.secondaryContainer,
                   shape = CircleShape,
                   modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -345,8 +347,8 @@ fun HomeScreen(
                 ) {
                   Box(contentAlignment = Alignment.Center) {
                     Text(
-                      text = activeDownloadsCount.coerceAtMost(9).toString(),
-                      color = colors.onPrimary,
+                      text = badgeCount.coerceAtMost(9).toString(),
+                      color = if (activeDownloadsCount > 0) colors.onPrimary else colors.onSecondaryContainer,
                       fontSize = 9.sp,
                       fontWeight = FontWeight.Bold,
                     )

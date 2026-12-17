@@ -259,26 +259,22 @@ class PlaybackController(
       }
 
       val httpCode = findHttpStatusCode(error)
-      val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "تعذّر تشغيل الفيديو"
-      val detailedMessage = buildString {
-        append("خطأ المشغل (")
-        append(error.errorCodeName)
-        if (httpCode != null) {
-          append(" · HTTP ")
-          append(httpCode)
-        }
-        append("): ")
-        append(causeMsg)
+      val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage
+      val friendlyMessage = when (httpCode) {
+        403, 410 -> "انتهت صلاحية رابط البث مؤقتاً — جاري التحديث أو اضغط إعادة المحاولة"
+        404 -> "المقطع غير متاح حالياً"
+        else -> causeMsg?.takeIf { it.isNotBlank() && !it.contains("ERROR_CODE", ignoreCase = true) }
+          ?: "تعذّر تشغيل الفيديو حالياً، يرجى إعادة المحاولة"
       }
       _snapshot.update {
         it.copy(
           isBuffering = false,
-          playerErrorMessage = detailedMessage,
+          playerErrorMessage = friendlyMessage,
         )
       }
       if (videoId != null) {
         mainHandler.post {
-          onPlaybackSourceError?.invoke(videoId, httpCode, causeMsg)
+          onPlaybackSourceError?.invoke(videoId, httpCode, causeMsg ?: friendlyMessage)
         }
       }
     }

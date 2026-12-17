@@ -283,19 +283,29 @@ class SafaaUpdateManager(
         extractTagFromLatestRedirectUrl(resp.header("Location"))
       } ?: return@runCatching null
 
-      val apkUrl = "https://github.com/ssssshyu53/safaa-youtube/releases/download/$tag/app-release.apk"
-      val size = httpClient.newCall(
+      var apkUrl = "https://github.com/ssssshyu53/safaa-youtube/releases/download/$tag/Safaa.apk"
+      var size = httpClient.newCall(
         Request.Builder().url(apkUrl).head()
           .header("User-Agent", "Safaa-Android/${BuildConfig.VERSION_NAME}")
           .build(),
       ).execute().use { headResp ->
-        if (!headResp.isSuccessful) return@runCatching null
-        headResp.header("Content-Length")?.toLongOrNull() ?: 0L
+        if (headResp.isSuccessful) headResp.header("Content-Length")?.toLongOrNull() ?: 0L else -1L
+      }
+      if (size < 0L) {
+        apkUrl = "https://github.com/ssssshyu53/safaa-youtube/releases/download/$tag/app-release.apk"
+        size = httpClient.newCall(
+          Request.Builder().url(apkUrl).head()
+            .header("User-Agent", "Safaa-Android/${BuildConfig.VERSION_NAME}")
+            .build(),
+        ).execute().use { headResp ->
+          if (!headResp.isSuccessful) return@runCatching null
+          headResp.header("Content-Length")?.toLongOrNull() ?: 0L
+        }
       }
       GitHubReleaseInfo(
         tagName = tag,
         displayVersion = "Safaa $tag",
-        releaseNotes = "إصدار رسمي محدّث من GitHub Releases ($tag).",
+        releaseNotes = "إصدار صفاء الرسمي ($tag).",
         apkUrl = apkUrl,
         apkSizeBytes = size,
         releasePageUrl = "https://github.com/ssssshyu53/safaa-youtube/releases/tag/$tag",
@@ -329,8 +339,8 @@ class SafaaUpdateManager(
   private fun downloadAndInstallInternal(release: GitHubReleaseInfo, mandatory: Boolean) {
     val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
     val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-    val finalApk = File(updatesDir, "safaa-$safeTag.apk")
-    val partApk = File(updatesDir, "safaa-$safeTag.apk.part")
+    val finalApk = File(updatesDir, "Safaa-$safeTag.apk")
+    val partApk = File(updatesDir, "Safaa-$safeTag.apk.part")
 
     val alreadyValid = finalApk.exists() &&
       verifyDownloadedApk(finalApk, release).isSuccess &&
@@ -651,11 +661,13 @@ class SafaaUpdateManager(
           ?.removePrefix("sha256:")
           ?.takeIf { it.length == 64 }
         if (!name.endsWith(".apk", ignoreCase = true) || url.isBlank()) continue
-        if (name.equals("app-release.apk", ignoreCase = true)) {
-          preferredApkUrl = url
-          preferredSize = size
-          preferredDigest = sha
-          break
+        if (name.equals("Safaa.apk", ignoreCase = true) || name.equals("app-release.apk", ignoreCase = true)) {
+          if (name.equals("Safaa.apk", ignoreCase = true) || preferredApkUrl.isBlank()) {
+            preferredApkUrl = url
+            preferredSize = size
+            preferredDigest = sha
+          }
+          if (name.equals("Safaa.apk", ignoreCase = true)) break
         } else if (!name.contains("debug", ignoreCase = true) && fallbackApkUrl.isBlank()) {
           fallbackApkUrl = url
           fallbackSize = size

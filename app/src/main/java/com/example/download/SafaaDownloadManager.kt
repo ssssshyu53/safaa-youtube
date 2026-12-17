@@ -1,8 +1,13 @@
 package com.example.download
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -71,7 +76,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
+@Serializable
 enum class DownloadStatus {
   QUEUED,
   DOWNLOADING,
@@ -82,6 +91,7 @@ enum class DownloadStatus {
   CANCELLED,
 }
 
+@Serializable
 data class SafaaDownloadTask(
   val id: String,
   val videoId: String,
@@ -98,19 +108,64 @@ data class SafaaDownloadTask(
 )
 
 /**
- * Multi-format offline downloader supporting selectable video MP4 resolutions and M4A/AAC audio-only
- * downloads, with optional on-device Spleeter AI music removal powered by Media3 Transformer and
- * Safaa's anti-403 {@link SafaaYoutubeHttpDataSource}.
+ * Multi-format offline downloader supporting video resolutions and audio-only downloads
+ * saved to the public Downloads/Safaa folder, with optional on-device AI music removal,
+ * system progress notifications, and persistent download history.
  */
 class SafaaDownloadManager(
   private val appContext: Context,
 ) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val historyLock = Any()
+  private val historyJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+  }
+  private val historyFile: File?
+    get() = runCatching { File(appContext.filesDir, "safaa_downloads_history.json") }.getOrNull()
+
   private val _tasksFlow = MutableStateFlow<List<SafaaDownloadTask>>(emptyList())
   val tasksFlow: StateFlow<List<SafaaDownloadTask>> = _tasksFlow.asStateFlow()
 
   private val cancelFlags = ConcurrentHashMap<String, AtomicBoolean>()
+  private val lastNotifiedState = ConcurrentHashMap<String, Pair<DownloadStatus, Int>>()
+
+  init {
+    loadHistoryFromDisk()
+  }
+
+  private fun loadHistoryFromDisk() {
+    val file = historyFile ?: return
+    if (!file.exists()) return
+    runCatching {
+      val text = file.readText()
+      if (text.isBlank()) return
+      val loaded = historyJson.decodeFromString<List<SafaaDownloadTask>>(text)
+      if (loaded.isNotEmpty()) {
+        _tasksFlow.value = loaded.take(50)
+      }
+    }
+  }
+
+  private fun persistHistoryToDisk() {
+    val file = historyFile ?: return
+    synchronized(historyLock) {
+      runCatching {
+        val snapshot = _tasksFlow.value
+          .filter {
+            it.status == DownloadStatus.COMPLETED ||
+              it.status == DownloadStatus.FAILED ||
+              it.status == DownloadStatus.CANCELLED
+          }
+          .take(50)
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(historyJson.encodeToString(snapshot))
+        if (file.exists()) file.delete()
+        tmp.renameTo(file)
+      }
+    }
+  }
 
   fun enqueueDownload(
     bundle: ExtractedStreamBundle,
@@ -124,9 +179,9 @@ class SafaaDownloadManager(
     val audioUrl = selectedAudio?.url?.takeIf { it.isNotBlank() } ?: bundle.audioStreamUrl
     val formatLabel = buildString {
       if (audioOnly) {
-        append("صوت M4A • ${bundle.audioBitrateKbps.coerceAtLeast(96)}kbps")
+        append("صوت عالي الجودة")
       } else {
-        append(videoOption?.label ?: "فيديو MP4")
+        append(videoOption?.label?.let { "فيديو $it" } ?: "فيديو")
       }
       if (selectedAudio != null && selectedAudio.displayName.isNotBlank()) {
         append(" • ${selectedAudio.displayName}")
@@ -146,6 +201,7 @@ class SafaaDownloadManager(
     )
     cancelFlags[taskId] = AtomicBoolean(false)
     _tasksFlow.update { current -> listOf(initialTask) + current }
+    postOrUpdateNotification(initialTask)
 
     scope.launch {
       runDownloadTask(
@@ -173,7 +229,10 @@ class SafaaDownloadManager(
 
   fun removeTask(taskId: String) {
     cancelFlags.remove(taskId)?.set(true)
+    lastNotifiedState.remove(taskId)
+    runCatching { NotificationManagerCompat.from(appContext).cancel(notificationIdFor(taskId)) }
     _tasksFlow.update { list -> list.filterNot { it.id == taskId } }
+    persistHistoryToDisk()
   }
 
   fun openDownloadedFile(context: Context, task: SafaaDownloadTask): Boolean {
@@ -662,14 +721,10 @@ class SafaaDownloadManager(
     checkCancelled: () -> Unit,
   ): Uri {
     val mime = if (audioOnly) "audio/mp4" else "video/mp4"
-    val folder = if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+    val folder = Environment.DIRECTORY_DOWNLOADS
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      val collection = if (audioOnly) {
-        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-      } else {
-        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-      }
+      val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
       val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
         put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -720,12 +775,135 @@ class SafaaDownloadManager(
   }
 
   private fun updateTask(taskId: String, transform: (SafaaDownloadTask) -> SafaaDownloadTask) {
+    var updatedTask: SafaaDownloadTask? = null
     _tasksFlow.update { list ->
-      list.map { item -> if (item.id == taskId) transform(item) else item }
+      list.map { item ->
+        if (item.id == taskId) {
+          transform(item).also { updatedTask = it }
+        } else {
+          item
+        }
+      }
+    }
+    val task = updatedTask ?: return
+    postOrUpdateNotification(task)
+    if (task.status == DownloadStatus.COMPLETED ||
+      task.status == DownloadStatus.FAILED ||
+      task.status == DownloadStatus.CANCELLED
+    ) {
+      persistHistoryToDisk()
+    }
+  }
+
+  private fun notificationIdFor(taskId: String): Int =
+    (taskId.hashCode() and 0x0FFFFFFF) + 20_000
+
+  private fun ensureNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      runCatching {
+        val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+          ?: return
+        if (manager.getNotificationChannel(DOWNLOAD_CHANNEL_ID) == null) {
+          val channel = NotificationChannel(
+            DOWNLOAD_CHANNEL_ID,
+            "التحميلات",
+            NotificationManager.IMPORTANCE_LOW,
+          ).apply {
+            description = "عرض تقدم تنزيل المقاطع والصوتيات وحالة اكتمالها"
+            setShowBadge(false)
+          }
+          manager.createNotificationChannel(channel)
+        }
+      }
+    }
+  }
+
+  private fun postOrUpdateNotification(task: SafaaDownloadTask) {
+    val prev = lastNotifiedState[task.id]
+    val isTerminal = task.status == DownloadStatus.COMPLETED ||
+      task.status == DownloadStatus.FAILED ||
+      task.status == DownloadStatus.CANCELLED
+    if (!isTerminal && prev != null && prev.first == task.status &&
+      kotlin.math.abs(task.progressPercent - prev.second) < 5
+    ) {
+      return
+    }
+    lastNotifiedState[task.id] = task.status to task.progressPercent
+
+    runCatching {
+      ensureNotificationChannel()
+      val manager = NotificationManagerCompat.from(appContext)
+      val notifId = notificationIdFor(task.id)
+      if (task.status == DownloadStatus.CANCELLED) {
+        manager.cancel(notifId)
+        lastNotifiedState.remove(task.id)
+        return
+      }
+
+      val builder = NotificationCompat.Builder(appContext, DOWNLOAD_CHANNEL_ID)
+        .setContentTitle(task.title)
+        .setOnlyAlertOnce(true)
+        .setPriority(NotificationCompat.PRIORITY_LOW)
+
+      when (task.status) {
+        DownloadStatus.COMPLETED -> {
+          lastNotifiedState.remove(task.id)
+          val viewIntent = task.savedUri?.let { uriStr ->
+            Intent(Intent.ACTION_VIEW).apply {
+              setDataAndType(Uri.parse(uriStr), if (task.isAudioOnly) "audio/mp4" else "video/mp4")
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          } ?: appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+          val openPending = viewIntent?.let {
+            PendingIntent.getActivity(
+              appContext,
+              notifId,
+              it,
+              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+          }
+          builder
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentText("اكتمل التحميل — محفوظ في التنزيلات (Downloads/Safaa)")
+            .setProgress(0, 0, false)
+            .setOngoing(false)
+            .setAutoCancel(true)
+          if (openPending != null) {
+            builder.setContentIntent(openPending)
+          }
+        }
+        DownloadStatus.FAILED -> {
+          lastNotifiedState.remove(task.id)
+          builder
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentText(task.errorMessage ?: "تعذّر إكمال التحميل")
+            .setProgress(0, 0, false)
+            .setOngoing(false)
+            .setAutoCancel(true)
+        }
+        else -> {
+          val stageLabel = when (task.status) {
+            DownloadStatus.QUEUED -> "في انتظار بدء التحميل..."
+            DownloadStatus.DOWNLOADING -> "جاري التحميل... ${task.progressPercent}%"
+            DownloadStatus.SEPARATING_MUSIC -> "جاري عزل الموسيقى... ${task.progressPercent}%"
+            DownloadStatus.MUXING -> "جاري تجهيز الملف... ${task.progressPercent}%"
+            else -> "جاري التحميل..."
+          }
+          builder
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentText(stageLabel)
+            .setProgress(100, task.progressPercent.coerceIn(0, 100), task.status == DownloadStatus.QUEUED)
+            .setOngoing(true)
+            .setSilent(true)
+        }
+      }
+      manager.notify(notifId, builder.build())
     }
   }
 
   companion object {
+    private const val DOWNLOAD_CHANNEL_ID = "safaa_downloads"
+
     /** Sanitizes an Arabic/English video title into a filesystem-safe download filename. */
     fun sanitizeFileName(
       baseTitle: String,

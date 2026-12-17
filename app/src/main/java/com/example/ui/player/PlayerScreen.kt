@@ -1,10 +1,16 @@
 package com.example.ui.player
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -103,8 +109,11 @@ import com.example.data.AudioSeparationEngine
 import com.example.data.AudioTrackOption
 import com.example.data.CloudVocalState
 import com.example.data.NewPipeRepository
+import com.example.download.DownloadStatus
 import com.example.download.SafaaDownloadManager
+import com.example.download.SafaaDownloadTask
 import com.example.ui.downloads.DownloadOptionsSheet
+import com.example.ui.downloads.DownloadsManagerSheet
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldCoverStyle
@@ -124,6 +133,7 @@ import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.ShieldTriggerReason
 import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -150,8 +160,22 @@ fun PlayerScreen(
   var showControls by remember { mutableStateOf(true) }
   var showQualitySheet by remember { mutableStateOf(false) }
   var showDownloadSheet by remember { mutableStateOf(false) }
+  var showDownloadsManagerSheet by remember { mutableStateOf(false) }
   var showAudioTracksSheet by remember { mutableStateOf(false) }
   var doubleTapSeekBadge by remember { mutableStateOf<String?>(null) }
+
+  val emptyDownloadsFlow = remember { MutableStateFlow(emptyList<SafaaDownloadTask>()) }
+  val downloadTasks by (downloadManager?.tasksFlow ?: emptyDownloadsFlow).collectAsStateWithLifecycle()
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { _ -> }
+  fun requestNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
 
   val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
   val currentVideoId = activeBundle?.videoId
@@ -360,9 +384,9 @@ fun PlayerScreen(
         val statusMsg = when {
           isOnDeviceWaiting -> when (val ds = onDeviceVocalState) {
             is OnDeviceVocalState.DownloadingModels ->
-              "جاري تحميل نماذج عزل الموسيقى المحلية (${ds.progressPercent}%)..."
+              "جاري تحميل ملفات عزل الموسيقى (${ds.progressPercent}%)..."
             is OnDeviceVocalState.PreparingAudio ->
-              "جاري عزل الموسيقى فورياً على جهازك (صَون AI)..."
+              "جاري عزل الموسيقى فورياً على جهازك..."
             else -> ""
           }
           else -> when (val cs = cloudVocalState) {
@@ -518,7 +542,7 @@ fun PlayerScreen(
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-              text = "صَون البصري",
+              text = "صفاء البصري",
               color = Color.White,
               fontSize = 10.sp,
               fontWeight = FontWeight.Bold,
@@ -623,7 +647,7 @@ fun PlayerScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                      text = "صَون البصري",
+                      text = "صفاء البصري",
                       color = Color.White,
                       fontSize = 10.sp,
                       fontWeight = FontWeight.Bold,
@@ -882,8 +906,8 @@ fun PlayerScreen(
                     text = when {
                       !isAiMode -> "الصوت الأصلي نشط · بدون إعلانات"
                       activeEngine == AudioSeparationEngine.ON_DEVICE ->
-                        "عزل محلي فوري نشط (صَون AI) · بدون إعلانات"
-                      else -> "وضع صفاء السحابي نشط · بدون إعلانات"
+                        "عزل موسيقى فوري نشط · بدون إعلانات"
+                      else -> "عزل سحابي نشط · بدون إعلانات"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isAiMode) colors.primary else colors.onSurfaceVariant,
@@ -1113,37 +1137,82 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Row 2: Download (Video MP4 / Audio M4A Music-Free) + Audio Track / Auto-Dubbing Control
+            // Row 2: Download + Downloads Manager Pill + Audio Track / Auto-Dubbing Control
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              if (downloadManager != null && activeBundle != null) {
+              if (downloadManager != null) {
                 Surface(
-                  onClick = { showDownloadSheet = true },
+                  onClick = { if (activeBundle != null) showDownloadSheet = true },
+                  enabled = activeBundle != null,
                   shape = RoundedCornerShape(999.dp),
                   color = colors.primaryContainer,
-                  border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.55f)),
+                  border = BorderStroke(1.dp, colors.primary.copy(alpha = if (activeBundle != null) 0.55f else 0.25f)),
                   modifier = Modifier
                     .weight(1f)
                     .height(42.dp)
                     .testTag("watch_download_button"),
                 ) {
                   Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                    Icon(
+                      Icons.Filled.Download,
+                      contentDescription = null,
+                      tint = if (activeBundle != null) colors.primary else colors.onSurfaceVariant,
+                      modifier = Modifier.size(18.dp),
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                      text = "تحميل بدون موسيقى",
-                      color = colors.primary,
+                      text = if (activeBundle != null) "تحميل بدون موسيقى" else "جاري التحضير...",
+                      color = if (activeBundle != null) colors.primary else colors.onSurfaceVariant,
                       fontSize = 12.sp,
                       fontWeight = FontWeight.Bold,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
+                  }
+                }
+
+                if (downloadTasks.isNotEmpty()) {
+                  val activeCount = downloadTasks.count {
+                    it.status == DownloadStatus.QUEUED ||
+                      it.status == DownloadStatus.DOWNLOADING ||
+                      it.status == DownloadStatus.SEPARATING_MUSIC ||
+                      it.status == DownloadStatus.MUXING
+                  }
+                  Surface(
+                    onClick = { showDownloadsManagerSheet = true },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (activeCount > 0) colors.primary else colors.surfaceVariant,
+                    border = BorderStroke(1.dp, if (activeCount > 0) colors.primary else colors.outline),
+                    modifier = Modifier
+                      .height(42.dp)
+                      .testTag("watch_open_downloads_button"),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 12.dp),
+                      horizontalArrangement = Arrangement.Center,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      Icon(
+                        Icons.Filled.Download,
+                        contentDescription = "التحميلات",
+                        tint = if (activeCount > 0) colors.onPrimary else colors.primary,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Spacer(modifier = Modifier.width(4.dp))
+                      Text(
+                        text = "التحميلات (${if (activeCount > 0) activeCount else downloadTasks.size})",
+                        color = if (activeCount > 0) colors.onPrimary else colors.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                      )
+                    }
                   }
                 }
               }
@@ -1175,6 +1244,83 @@ fun PlayerScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
+                }
+              }
+            }
+
+            // Live Download Progress Card right below Row 2 so progress is never invisible
+            val highlightedDownload = remember(downloadTasks, currentVideoId) {
+              downloadTasks.firstOrNull { task ->
+                task.videoId == currentVideoId ||
+                  task.status == DownloadStatus.QUEUED ||
+                  task.status == DownloadStatus.DOWNLOADING ||
+                  task.status == DownloadStatus.SEPARATING_MUSIC ||
+                  task.status == DownloadStatus.MUXING
+              }
+            }
+            if (highlightedDownload != null && downloadManager != null) {
+              Spacer(modifier = Modifier.height(8.dp))
+              Surface(
+                onClick = {
+                  if (highlightedDownload.status == DownloadStatus.COMPLETED) {
+                    downloadManager.openDownloadedFile(context, highlightedDownload)
+                  } else {
+                    showDownloadsManagerSheet = true
+                  }
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("watch_live_download_card"),
+              ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = highlightedDownload.title,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.Bold,
+                      color = colors.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                      text = when (highlightedDownload.status) {
+                        DownloadStatus.QUEUED -> "في الانتظار..."
+                        DownloadStatus.DOWNLOADING -> "جاري التحميل ${highlightedDownload.progressPercent}%"
+                        DownloadStatus.SEPARATING_MUSIC -> "عزل الموسيقى ${highlightedDownload.progressPercent}%"
+                        DownloadStatus.MUXING -> "تجهيز الملف ${highlightedDownload.progressPercent}%"
+                        DownloadStatus.COMPLETED -> "افتح الملف ✓"
+                        DownloadStatus.FAILED -> "فشل التحميل"
+                        DownloadStatus.CANCELLED -> "ملغي"
+                      },
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.Bold,
+                      color = if (highlightedDownload.status == DownloadStatus.FAILED) colors.error else colors.primary,
+                    )
+                  }
+                  if (highlightedDownload.status != DownloadStatus.COMPLETED &&
+                    highlightedDownload.status != DownloadStatus.FAILED &&
+                    highlightedDownload.status != DownloadStatus.CANCELLED
+                  ) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                      progress = { (highlightedDownload.progressPercent / 100f).coerceIn(0f, 1f) },
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                      color = colors.primary,
+                      trackColor = colors.background,
+                    )
+                  }
                 }
               }
             }
@@ -1231,7 +1377,7 @@ fun PlayerScreen(
             ) {
               Spacer(modifier = Modifier.height(8.dp))
               Text(
-                text = "✨ عزل محلي فوري نشط (صَون Spleeter ONNX)",
+                text = "✨ عزل الموسيقى نشط على جهازك",
                 color = colors.primary,
                 style = MaterialTheme.typography.labelSmall,
               )
@@ -1241,7 +1387,7 @@ fun PlayerScreen(
               val readyState = cloudVocalState as CloudVocalState.Ready
               Spacer(modifier = Modifier.height(8.dp))
               Text(
-                text = if (readyState.fromCache) "✨ تم التشغيل الفوري من الكاش السحابي (صفاء V4)" else "✨ تم العزل السحابي بنجاح (صفاء V4)",
+                text = if (readyState.fromCache) "✨ تم التشغيل الفوري بدون موسيقى" else "✨ تم عزل الموسيقى بنجاح",
                 color = colors.primary,
                 style = MaterialTheme.typography.labelSmall,
               )
@@ -1312,6 +1458,7 @@ fun PlayerScreen(
       bundle = activeBundle,
       initialRemoveMusic = isAiMode,
       onStartDownload = { chosenVideo, chosenAudio, audioOnly, removeMusic ->
+        requestNotificationPermissionIfNeeded()
         downloadManager.enqueueDownload(
           bundle = activeBundle,
           selectedVideo = chosenVideo,
@@ -1319,6 +1466,7 @@ fun PlayerScreen(
           audioOnly = audioOnly,
           removeMusic = removeMusic,
         )
+        showDownloadsManagerSheet = true
         android.widget.Toast.makeText(
           context,
           if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
@@ -1326,6 +1474,16 @@ fun PlayerScreen(
         ).show()
       },
       onDismiss = { showDownloadSheet = false },
+    )
+  }
+
+  if (showDownloadsManagerSheet && downloadManager != null) {
+    DownloadsManagerSheet(
+      tasks = downloadTasks,
+      onCancel = { downloadManager.cancelDownload(it) },
+      onRemove = { downloadManager.removeTask(it) },
+      onOpen = { downloadManager.openDownloadedFile(context, it) },
+      onDismiss = { showDownloadsManagerSheet = false },
     )
   }
 

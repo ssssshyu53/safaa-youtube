@@ -38,13 +38,13 @@ enum class AudioSeparationEngine(
 ) {
   ON_DEVICE(
     id = "on_device",
-    arabicTitle = "عزل محلي فوري (صَون ONNX - بدون سيرفر)",
-    arabicDescription = "يعزل الموسيقى محلياً 100% على جهازك باستخدام Spleeter ONNX أثناء التشغيل الفوري (يتطلب ~36 MB عند أول تشغيل).",
+    arabicTitle = "عزل محلي فوري (على الجهاز)",
+    arabicDescription = "يعزل الموسيقى مباشرة على هاتفك أثناء التشغيل بدون خادم خارجي.",
   ),
   CLOUD_HLS(
     id = "cloud_hls",
-    arabicTitle = "عزل سحابي (BS-RoFormer HLS)",
-    arabicDescription = "يعتمد على الخادم السحابي لعزل الصوت وإرسال بث صوتي نقي عبر HLS بدون معالجة على المعالج.",
+    arabicTitle = "عزل سحابي (أخف على البطارية)",
+    arabicDescription = "يعالج الصوت عبر السحابة ويرسل صوتاً نقياً بدون إجهاد معالج الهاتف.",
   );
 
   companion object {
@@ -60,13 +60,13 @@ enum class LocalVocalModel(
 ) {
   MDX_NET_HQ(
     id = "mdx_net_hq",
-    arabicLabel = "UVR MDX-Net 9703 (الأقوى · 28 MB)",
-    arabicDescription = "عزل محلي فائق النقاء (9.7 dB SDR) يزيل الإيقاعات والموسيقى الكثيفة بوضوح عالٍ.",
+    arabicLabel = "الوضع الاحترافي (أعلى دقة · 28 MB)",
+    arabicDescription = "عزل عميق وفائق النقاء يزيل الموسيقى والإيقاعات الكثيفة بأعلى جودة.",
   ),
   SPLEETER_FAST(
     id = "spleeter_fast",
-    arabicLabel = "Spleeter السريع (خفيف · 36 MB)",
-    arabicDescription = "الأسرع على الأجهزة الاقتصادية والمتوسطة مع بدء تشغيل شبه فوري.",
+    arabicLabel = "الوضع السريع (أخف على الجهاز · 36 MB)",
+    arabicDescription = "بدء تشغيل أسرع ومناسب للأجهزة الاقتصادية والمتوسطة.",
   );
 
   companion object {
@@ -114,7 +114,7 @@ enum class VisualShieldCoverStyle(
   OUTLINE(
     id = "outline",
     arabicLabel = "شكل الشخص",
-    arabicDescription = "يُظلّل حدود وجسم المرأة بدقة عبر YOLO11n-seg مع بقاء الخلفية واضحة.",
+    arabicDescription = "يُظلّل حدود الجسم بدقة مع بقاء الخلفية واضحة.",
   ),
   BODY(
     id = "body",
@@ -145,8 +145,8 @@ enum class VisualShieldMode(
 ) {
   WOMEN_ONLY(
     id = "women_only",
-    arabicTitle = "حجب النساء والمشاهد غير اللائقة (ذكاء اصطناعي)",
-    arabicDescription = "يموّه صور ومقاطع النساء والمشاهد غير اللائقة تلقائياً 100% محلياً عبر NudeNet v3 + InsightFace + ML Kit، مع إبقاء وجوه الرجال والمشايخ واضحة.",
+    arabicTitle = "حجب النساء والمشاهد غير اللائقة",
+    arabicDescription = "يموّه صور ومقاطع النساء والمشاهد غير اللائقة تلقائياً على جهازك، مع إبقاء وجوه الرجال والمشايخ واضحة.",
   ),
   ALL_FACES(
     id = "all_faces",
@@ -177,7 +177,7 @@ enum class VisualShieldStrictness(
   ),
   STRICT(
     id = "strict",
-    arabicLabel = "صارم (HaramBlur)",
+    arabicLabel = "صارم (موصى به)",
     arabicDescription = "حجب فوري للنساء من الوجه أو الجسم مع حماية قوية للصور والفيديو",
   ),
   ULTRA(

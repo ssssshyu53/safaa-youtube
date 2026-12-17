@@ -245,6 +245,36 @@ class SafaaV8UpgradesTest {
 
     val err = SafaaUpdateState.Error(message = "offline", mandatory = true)
     assertFalse("Check errors default to non-blocking", err.isBlocking)
+
+    val releaseWithNamedApk = """
+      {
+        "tag_name": "v8.1.0-26",
+        "name": "Safaa v8.1.0",
+        "assets": [
+          {
+            "name": "Safaa-debug.apk",
+            "size": 124000000,
+            "browser_download_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa-debug.apk"
+          },
+          {
+            "name": "Safaa.apk",
+            "size": 68500000,
+            "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "browser_download_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+    val parsedRel = SafaaUpdateManager.parseReleaseJson(releaseWithNamedApk)
+    assertNotNull(parsedRel)
+    assertEquals(
+      "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa.apk",
+      parsedRel!!.apkUrl,
+    )
+    assertEquals(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      parsedRel.expectedSha256,
+    )
   }
 
   @Test

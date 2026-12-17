@@ -1,7 +1,13 @@
 package com.example.ui.shorts
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -84,6 +90,7 @@ import com.example.data.CloudVocalState
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldMode
+import com.example.download.DownloadStatus
 import com.example.download.SafaaDownloadManager
 import com.example.player.AudioMode
 import com.example.player.OnDeviceVocalState
@@ -94,10 +101,12 @@ import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.downloads.DownloadOptionsSheet
+import com.example.ui.downloads.DownloadsManagerSheet
 import com.example.vision.ShieldTriggerReason
 import com.example.vision.modesty.ModelStoreState
 import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -124,6 +133,27 @@ fun ShortsScreen(
 
   var showQualitySheet by remember { mutableStateOf(false) }
   var showDownloadSheet by remember { mutableStateOf(false) }
+  var showDownloadsManagerSheet by remember { mutableStateOf(false) }
+  val emptyDownloadsFlow = remember { MutableStateFlow(emptyList<com.example.download.SafaaDownloadTask>()) }
+  val downloadTasks by (downloadManager?.tasksFlow ?: emptyDownloadsFlow).collectAsStateWithLifecycle()
+  val activeDownloadTasks = remember(downloadTasks) {
+    downloadTasks.filter {
+      it.status == DownloadStatus.QUEUED ||
+        it.status == DownloadStatus.DOWNLOADING ||
+        it.status == DownloadStatus.SEPARATING_MUSIC ||
+        it.status == DownloadStatus.MUXING
+    }
+  }
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { _ -> }
+  fun requestNotificationPermissionIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -296,6 +326,40 @@ fun ShortsScreen(
           }
         }
       }
+
+      if (downloadTasks.isNotEmpty() && downloadManager != null) {
+        val activeTask = activeDownloadTasks.firstOrNull()
+        Surface(
+          onClick = { showDownloadsManagerSheet = true },
+          shape = RoundedCornerShape(999.dp),
+          color = if (activeTask != null) colors.primary.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.52f),
+          border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.7f)),
+          modifier = Modifier.testTag("shorts_downloads_manager_pill"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Download,
+              contentDescription = "التحميلات",
+              tint = if (activeTask != null) colors.onPrimary else Color.White,
+              modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+              text = if (activeTask != null) {
+                "جاري التحميل ${activeTask.progressPercent}%"
+              } else {
+                "التحميلات (${downloadTasks.size})"
+              },
+              color = if (activeTask != null) colors.onPrimary else Color.White,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
     }
   }
 
@@ -317,6 +381,7 @@ fun ShortsScreen(
       bundle = activeBundle,
       initialRemoveMusic = playbackSnapshot.audioMode == AudioMode.AI_VOCALS,
       onStartDownload = { chosenVideo, chosenAudio, audioOnly, removeMusic ->
+        requestNotificationPermissionIfNeeded()
         downloadManager.enqueueDownload(
           bundle = activeBundle,
           selectedVideo = chosenVideo,
@@ -324,6 +389,7 @@ fun ShortsScreen(
           audioOnly = audioOnly,
           removeMusic = removeMusic,
         )
+        showDownloadsManagerSheet = true
         android.widget.Toast.makeText(
           context,
           if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
@@ -331,6 +397,16 @@ fun ShortsScreen(
         ).show()
       },
       onDismiss = { showDownloadSheet = false },
+    )
+  }
+
+  if (showDownloadsManagerSheet && downloadManager != null) {
+    DownloadsManagerSheet(
+      tasks = downloadTasks,
+      onCancel = { downloadManager.cancelDownload(it) },
+      onRemove = { downloadManager.removeTask(it) },
+      onOpen = { downloadManager.openDownloadedFile(context, it) },
+      onDismiss = { showDownloadsManagerSheet = false },
     )
   }
 }
@@ -538,7 +614,7 @@ private fun ShortsPageItem(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = if (isAiMode) "صفاء AI" else "أصلي",
+          text = if (isAiMode) "بدون موسيقى" else "أصلي",
           color = if (isAiMode) colors.primary else Color.White,
           fontSize = 11.sp,
           fontWeight = FontWeight.Bold,
@@ -753,10 +829,10 @@ private fun ShortsPageItem(
         Text(
           text = when {
             !isAiMode -> "♪ الصوت الأصلي"
-            activeEngine == AudioSeparationEngine.ON_DEVICE -> "✨ صَون AI · عزل محلي فوري"
-            cloudVocalState is CloudVocalState.Ready && cloudVocalState.fromCache -> "✨ صفاء AI · تشغيل فوري من الكاش"
-            cloudVocalState is CloudVocalState.Ready -> "✨ صفاء AI · بدون موسيقى"
-            else -> "✨ صفاء AI · عزل سحابي نشط"
+            activeEngine == AudioSeparationEngine.ON_DEVICE -> "✨ عزل موسيقى فوري نشط"
+            cloudVocalState is CloudVocalState.Ready && cloudVocalState.fromCache -> "✨ بدون موسيقى · جاهز فوراً"
+            cloudVocalState is CloudVocalState.Ready -> "✨ بدون موسيقى"
+            else -> "✨ جاري عزل الموسيقى..."
           },
           color = if (isAiMode) colors.primary else Color.White,
           fontSize = 11.sp,

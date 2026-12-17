@@ -188,7 +188,7 @@ fun MandatoryUpdateOverlay(
                 trackColor = colors.surfaceVariant,
               )
               Text(
-                text = "جاري تنزيل الإصدار الجديد من GitHub... ${state.progressPercent}%",
+                text = "جاري تنزيل التحديث الجديد... ${state.progressPercent}%",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant,
               )
@@ -253,7 +253,7 @@ fun MandatoryUpdateOverlay(
               Text("إعادة المحاولة الآن", fontWeight = FontWeight.Bold)
             }
             TextButton(onClick = { updateManager.openReleaseInBrowser(context) }) {
-              Text("التحميل اليدوي من GitHub", color = colors.primary)
+              Text("التحميل عبر المتصفح", color = colors.primary)
             }
           }
 

@@ -138,13 +138,13 @@ fun DownloadOptionsSheet(
           Spacer(Modifier.width(10.dp))
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = "تحميل بدون موسيقى (صفاء AI)",
+              text = "تحميل بدون موسيقى",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
               color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-              text = "عزل الموسيقى محلياً بالذكاء الاصطناعي قبل حفظ الملف",
+              text = "عزل الموسيقى تلقائياً قبل حفظ الملف في التنزيلات",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -164,14 +164,14 @@ fun DownloadOptionsSheet(
       ) {
         FormatTypeChip(
           selected = !audioOnly,
-          label = "فيديو (MP4)",
+          label = "فيديو",
           icon = Icons.Rounded.VideoFile,
           modifier = Modifier.weight(1f),
           onClick = { audioOnly = false },
         )
         FormatTypeChip(
           selected = audioOnly,
-          label = "صوت فقط (M4A)",
+          label = "صوت فقط",
           icon = Icons.Rounded.AudioFile,
           modifier = Modifier.weight(1f),
           onClick = { audioOnly = true },
@@ -204,7 +204,7 @@ fun DownloadOptionsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
                 Text(
-                  text = "${option.label} • MP4",
+                  text = option.label,
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                   color = MaterialTheme.colorScheme.onSurface,
@@ -226,13 +226,13 @@ fun DownloadOptionsSheet(
         ) {
           Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-              text = "صيغة M4A / AAC • ${bundle.audioBitrateKbps.coerceAtLeast(96)} kbps",
+              text = "صوت عالي الجودة",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
             )
             Text(
-              text = if (removeMusic) "سيتم استخراج صوت الكلام فقط وحفظه في مجلد Music/Safaa"
-              else "سيتم حفظ المسار الصوتي الأصلي في مجلد Music/Safaa",
+              text = if (removeMusic) "سيتم استخراج الصوت بدون موسيقى وحفظه في مجلد التنزيلات (Downloads/Safaa)"
+              else "سيتم حفظ المسار الصوتي الأصلي في مجلد التنزيلات (Downloads/Safaa)",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -369,6 +369,11 @@ fun DownloadsManagerSheet(
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
       )
+      Text(
+        text = "تُحفظ الملفات مباشرة في مجلد التنزيلات (Downloads/Safaa)",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
       if (tasks.isEmpty()) {
         Box(
           modifier = Modifier
@@ -465,7 +470,7 @@ fun DownloadsManagerSheet(
                 val statusLabel = when (task.status) {
                   DownloadStatus.QUEUED -> "في الانتظار..."
                   DownloadStatus.DOWNLOADING -> "جاري التحميل... ${task.progressPercent}%"
-                  DownloadStatus.SEPARATING_MUSIC -> "جاري عزل الموسيقى بالذكاء الاصطناعي... ${task.progressPercent}%"
+                  DownloadStatus.SEPARATING_MUSIC -> "جاري عزل الموسيقى... ${task.progressPercent}%"
                   DownloadStatus.MUXING -> "جاري تجهيز ودمج الملف... ${task.progressPercent}%"
                   DownloadStatus.COMPLETED -> "تم الحفظ: ${task.savedFileName ?: "جاهز للتشغيل"}"
                   DownloadStatus.FAILED -> task.errorMessage ?: "فشل التحميل"

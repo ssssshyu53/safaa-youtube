@@ -70,30 +70,15 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Ensure Stable Debug & Release Keystores Exist
+      - name: Ensure Stable Release & Debug Keystores Exist
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          fi
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          if [ ! -f "my-upload-key.jks" ] && [ -n "$RELEASE_KEYSTORE_B64" ]; then
+          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
             echo "$RELEASE_KEYSTORE_B64" | base64 -d > my-upload-key.jks
-          fi
-          if [ ! -f "my-upload-key.jks" ] && [ -f "debug.keystore" ]; then
-            keytool -importkeystore \
-              -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
-              -destkeystore my-upload-key.jks -deststorepass "$STORE_PASSWORD" -destalias upload -destkeypass "$KEY_PASSWORD" \
-              -deststoretype PKCS12 -noprompt
+          elif [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "ERROR: RELEASE_KEYSTORE_BASE64 secret is required for consistent release signing!" >&2
+            exit 1
           fi
           if [ ! -f "my-upload-key.jks" ]; then
             keytool -genkeypair -v \
@@ -102,8 +87,13 @@ jobs:
               -alias upload \
               -keypass "$KEY_PASSWORD" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Safaa Release,O=SafaaAudio,C=US"
+              -dname "CN=Safaa Release,O=Safaa,C=SA"
           fi
+          rm -f debug.keystore
+          keytool -importkeystore \
+            -srckeystore my-upload-key.jks -srcstorepass "$STORE_PASSWORD" -srcalias upload -srckeypass "$KEY_PASSWORD" \
+            -destkeystore debug.keystore -deststorepass android -destalias androiddebugkey -destkeypass android \
+            -deststoretype PKCS12 -noprompt
 
       - name: Verify Bundled ONNX Visual Shield Models (NudeNet v3 + InsightFace)
         run: |
@@ -122,16 +112,24 @@ jobs:
           gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
           BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
           mkdir -p release-apks
-          find app/build/outputs/apk/release -name "*.apk" -exec cp {} release-apks/ \;
-          find app/build/outputs/apk/debug -name "*.apk" -exec cp {} release-apks/ \;
+          REL_APK="$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)"
+          DBG_APK="$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)"
+          if [ -z "$REL_APK" ]; then
+            echo "ERROR: No release APK produced" >&2
+            exit 1
+          fi
+          cp "$REL_APK" release-apks/Safaa.apk
+          if [ -n "$DBG_APK" ]; then
+            cp "$DBG_APK" release-apks/Safaa-debug.apk
+          fi
           for apk in release-apks/*.apk; do
             echo "Verifying $apk..."
             "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
           done
           python3 - <<'PYEOF'
           import glob, zipfile, struct, sys
-          release_apks = glob.glob("release-apks/*release*.apk")
-          assert release_apks, "No release APK found"
+          release_apks = ["release-apks/Safaa.apk"]
+          assert all(glob.glob(p) for p in release_apks), "release-apks/Safaa.apk not found"
           for apk_path in release_apks:
               print(f"Checking 16KB ELF alignment inside {apk_path}...")
               with zipfile.ZipFile(apk_path) as zf:
@@ -156,7 +154,7 @@ jobs:
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: safaa-cloud-hls-apks
+          name: safaa-apks
           path: |
             release-apks/*.apk
 
@@ -164,14 +162,13 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v8.0.0-${{ github.run_number }}
-          name: "Safaa v8.0.0 MDX-Net HQ + Reliable Updater + Endless Channels & Shorts + Account Feeds (Build #${{ github.run_number }})"
+          tag_name: v8.1.0-${{ github.run_number }}
+          name: "Safaa v8.1.0 (Build #${{ github.run_number }})"
           body: |
-            ## Safaa v8.0.0 — Precision Audio, Resilient Auto-Updater & Personalized YouTube
-            - **Stronger & Lightweight Vocal Separation (`UVR_MDXNET_1_9703`):** Added on-device 28.3 MB UVR MDX-Net HQ model (`MDX_NET_HQ`, default) with exact mixed-radix `6144` FFT/IFFT Java DSP alongside `Spleeter Fast` (`SPLEETER_FAST`), switchable in Settings and supported in offline music-free downloads.
-            - **Resilient 3-Tier Auto-Updater:** Eliminates CGNAT GitHub API rate-limit failures using GitHub Pages `version.json` CDN -> raw GitHub -> `releases/latest` HTTP redirect -> API fallback, resumable `.part` downloads, SHA-256 + signing certificate verification, and non-blocking offline checks.
-            - **Unlimited Channel Browsing + Real Shorts Tab:** Full `ChannelTabInfo.getMoreItems` & InnerTube (`Videos` / `Shorts`) endless pagination plus modern `shortsLockupViewModel` & `lockupViewModel` parsing—no longer truncated to 30 videos.
-            - **Signed-In Account Personalization & Non-Repeating Feeds:** Uses embedded browser `SAPISIDHASH` sessions for real YouTube Home (`FEwhat_to_watch`), Subscriptions (`FEsubscriptions`), History (`FEhistory`), and `reel_watch_sequence`, plus pull-to-refresh and shuffled multi-topic guest discovery.
+            ## صفاء — الإصدار 8.1.0
+            - **تثبيت وتحديث متوافق دائماً:** توحيد شهادة توقيع التطبيق الدائمة لحل مشكلة اختلاف الحزمة أثناء التحديث التلقائي أو اليدوي (للمستخدمين على إصدارات سابقة: يلزم إلغاء تثبيت النسخة الأقدم لمرة واحدة فقط ثم تثبيت `Safaa.apk`).
+            - **تنزيلات واضحة ومستمرة:** حفظ الفيديوهات والصوتيات مباشرة داخل مجلد `Downloads/Safaa` مع إشعار شريط التقدم بالنظام وبطاقة متابعة حيّة داخل المشغّل والريلز.
+            - **تسمية رسمية واضحة:** حزمة الإصدار تحمل اسم `Safaa.apk` وتجربة عربية مبسطة خالية من المصطلحات التقنية المربكة.
           files: |
             release-apks/*.apk
           make_latest: true

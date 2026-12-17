@@ -340,7 +340,7 @@ class VerifiedModelStore(
       }
       val actualHash = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
       if (actualHash != hashes[index]) {
-        throw IOException("فشل التحقق الأمني SHA-256 للنموذج ($name)")
+        throw IOException("فشل التحقق من سلامة الملف ($name)")
       }
       val target = modelFile(index)
       if (target.exists()) target.delete()
@@ -465,7 +465,7 @@ object SafaaModelStores {
         baseUrl = MDX_PRIMARY_URL,
         names = MDX_NAMES,
         hashes = MDX_HASHES,
-        label = "نموذج عزل الموسيقى الاحترافي (MDX-Net)",
+        label = "ملف عزل الموسيقى الاحترافي",
         isGzipped = false,
         fallbackBaseUrls = MDX_FALLBACK_URLS,
       ).also { mdxNetInstance = it }
@@ -495,7 +495,7 @@ object SafaaModelStores {
         baseUrl = MODEL_BASE_URL,
         names = MODESTY_NAMES,
         hashes = MODESTY_HASHES,
-        label = "نماذج صَون البصري",
+        label = "ملفات الحجب البصري",
         seedAssets = mapOf("genderage.onnx" to "genderage.onnx"),
       ).also { modestyInstance = it }
     }

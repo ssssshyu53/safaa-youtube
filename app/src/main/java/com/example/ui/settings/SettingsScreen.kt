@@ -170,9 +170,9 @@ fun SettingsScreen(
           title = stringResource(R.string.visual_shield_section_title),
         ) {
           ModelStatusBanner(
-            readyTitle = "صَون البصري جاهز (YuNet + YOLO11n-seg + InsightFace + NSFW)",
-            downloadingPrefix = "جاري تجهيز نماذج التظليل الدقيق",
-            notDownloadedText = "يُظلّل النساء تلقائياً (أو استخدام المحرك المدمج حالاً)",
+            readyTitle = "الحجب البصري الدقيق جاهز على جهازك ✓",
+            downloadingPrefix = "جاري تجهيز ملفات التظليل الدقيق",
+            notDownloadedText = "يُظلّل النساء تلقائياً (أو استخدام الحماية الأساسية حالاً)",
             state = modestyModelState,
             fallbackReady = viewModel.isDualAiVisualShieldReady,
             onDownloadOrRetry = { viewModel.retryModestyModelsDownload() },
@@ -448,18 +448,18 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
             if (settings.localVocalModel == LocalVocalModel.MDX_NET_HQ) {
               ModelStatusBanner(
-                readyTitle = "نموذج UVR MDX-Net 9703 جاهز محلياً (عزل احترافي)",
-                downloadingPrefix = "جاري تحميل نموذج MDX-Net (~28 MB)",
-                notDownloadedText = "جاهز لتحميل نموذج MDX-Net الاحترافي (~28 MB)",
+                readyTitle = "محرك العزل الاحترافي جاهز على جهازك ✓",
+                downloadingPrefix = "جاري تجهيز محرك العزل الاحترافي (~28 MB)",
+                notDownloadedText = "جاهز لتحميل محرك العزل الاحترافي (~28 MB)",
                 state = mdxNetModelState,
                 fallbackReady = false,
                 onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
               )
             } else {
               ModelStatusBanner(
-                readyTitle = "نماذج Spleeter ONNX جاهزة محلياً (عزل سريع)",
-                downloadingPrefix = "جاري تحميل نماذج Spleeter (~36 MB)",
-                notDownloadedText = "جاهز لتحميل نماذج Spleeter السريعة (~36 MB)",
+                readyTitle = "محرك العزل السريع جاهز على جهازك ✓",
+                downloadingPrefix = "جاري تجهيز محرك العزل السريع (~36 MB)",
+                notDownloadedText = "جاهز لتحميل محرك العزل السريع (~36 MB)",
                 state = musiclessModelState,
                 fallbackReady = false,
                 onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
@@ -469,7 +469,7 @@ fun SettingsScreen(
 
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           Text(
-            text = "قوة عزل الموسيقى (Spleeter AI)",
+            text = "قوة عزل الموسيقى",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurface,
@@ -693,11 +693,11 @@ fun SettingsScreen(
       item(key = "section_updates") {
         SettingsSectionCard(
           icon = Icons.Filled.SystemUpdate,
-          title = "التحديثات التلقائية (GitHub Releases)",
+          title = "التحديثات التلقائية",
         ) {
           SettingsToggleRow(
             title = "التحقق والتنزيل التلقائي للتحديثات",
-            description = "يفحص أحدث إصدار رسمي على GitHub عند تشغيل التطبيق ويُنزّله تلقائياً.",
+            description = "يفحص أحدث إصدار رسمي عند تشغيل التطبيق ويُنزّله تلقائياً.",
             checked = settings.autoUpdateEnabled,
             onCheckedChange = viewModel::setAutoUpdateEnabled,
             testTag = "toggle_auto_update",
@@ -705,7 +705,7 @@ fun SettingsScreen(
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = "التحديث الإجباري عند توفر نسخة أحدث",
-            description = "يُلزم بتثبيت النسخة الأحدث لضمان عمل محركات يوتيوب والعزل دون أعطال.",
+            description = "يُلزم بتثبيت النسخة الأحدث لضمان عمل التشغيل والعزل دون أعطال.",
             checked = settings.mandatoryUpdateEnforced,
             onCheckedChange = viewModel::setMandatoryUpdateEnforced,
             testTag = "toggle_mandatory_update",
@@ -1046,7 +1046,7 @@ private fun ModelStatusBanner(
         ) {
           Text(
             text = if (fallbackReady) {
-              "المحرك الاحتياطي المدمج نشط (NudeNet v3) — اضغط لتحميل التظليل الدقيق"
+              "الحماية الأساسية نشطة — اضغط لتحميل التظليل الدقيق"
             } else {
               notDownloadedText
             },
