@@ -414,8 +414,7 @@ class NewPipeRepository(
     }.getOrDefault(emptyList())
     val channelUrl = runCatching { streamInfo.uploaderUrl.orEmpty() }.getOrDefault("")
     val channelAvatar = runCatching {
-      streamInfo.uploaderAvatars.maxByOrNull { it.width }?.url
-        ?: streamInfo.uploaderAvatarUrl.orEmpty()
+      streamInfo.uploaderAvatars.maxByOrNull { it.width }?.url.orEmpty()
     }.getOrDefault("")
 
     return ExtractedStreamBundle(
@@ -748,17 +747,24 @@ class NewPipeRepository(
         }
 
         val avatar = runCatching {
-          info.avatars.maxByOrNull { it.width }?.url ?: info.avatarUrl.orEmpty()
+          info.avatars.maxByOrNull { it.width }?.url.orEmpty()
         }.getOrDefault("")
         val banner = runCatching {
-          info.banners.maxByOrNull { it.width }?.url ?: info.bannerUrl.orEmpty()
+          info.banners.maxByOrNull { it.width }?.url.orEmpty()
         }.getOrDefault("")
+        val resolvedUrl = info.url.orEmpty().ifBlank { normalizedUrl }
+        val resolvedHandle = resolvedUrl
+          .substringAfter("youtube.com/", "")
+          .substringBefore('/')
+          .substringBefore('?')
+          .takeIf { it.startsWith("@") }
+          .orEmpty()
 
         if (videos.isNotEmpty() || shorts.isNotEmpty()) {
           return@withContext ChannelDetails(
-            channelUrl = info.url.orEmpty().ifBlank { normalizedUrl },
+            channelUrl = resolvedUrl,
             name = info.name.orEmpty().ifBlank { channelName },
-            handle = runCatching { info.handle.orEmpty() }.getOrDefault(""),
+            handle = resolvedHandle,
             avatarUrl = avatar,
             bannerUrl = banner,
             subscriberCount = info.subscriberCount,

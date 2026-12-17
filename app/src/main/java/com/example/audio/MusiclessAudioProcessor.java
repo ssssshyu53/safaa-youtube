@@ -61,7 +61,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         this(context, false);
     }
 
-    MusiclessAudioProcessor(Context context, boolean export) {
+    public MusiclessAudioProcessor(Context context, boolean export) {
         this.context = context.getApplicationContext();
         this.export = export;
     }

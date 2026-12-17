@@ -45,14 +45,14 @@ class ChannelViewModel(
   fun loadChannel() {
     _uiState.value = ChannelUiState.Loading
     viewModelScope.launch {
-      val result = repository.fetchChannelDetails(channelUrl, initialChannelName)
-      result.fold(
-        onSuccess = { details -> _uiState.value = ChannelUiState.Ready(details) },
-        onFailure = { error ->
-          if (error is CancellationException) throw error
-          _uiState.value = ChannelUiState.Error(error.message ?: "تعذر تحميل بيانات القناة")
-        },
-      )
+      try {
+        val details = repository.fetchChannelDetails(channelUrl, initialChannelName)
+        _uiState.value = ChannelUiState.Ready(details)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (error: Throwable) {
+        _uiState.value = ChannelUiState.Error(error.message ?: "تعذر تحميل بيانات القناة")
+      }
     }
   }
 
