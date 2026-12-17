@@ -42,8 +42,9 @@
 -dontwarn okio.**
 -keep class androidx.webkit.** { *; }
 
-# 5. On-Device Visual Shield (ML Kit Face Detection + ONNX Runtime + Media3)
+# 5. On-Device Visual Shield + On-Device Musicless Audio Separation
 -keep class com.example.vision.** { *; }
+-keep class com.example.audio.** { *; }
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -keep class ai.onnxruntime.** { *; }

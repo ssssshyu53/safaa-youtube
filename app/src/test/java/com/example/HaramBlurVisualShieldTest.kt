@@ -1,6 +1,10 @@
 package com.example
 
+import com.example.data.AppSettings
+import com.example.data.AppThemeMode
+import com.example.data.AudioSeparationEngine
 import com.example.data.OkHttpDownloader
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.vision.AssetOnnxGenderModelEngine
@@ -225,5 +229,16 @@ class HaramBlurVisualShieldTest {
   @Test
   fun okHttpDownloader_disablesAccountCookiesByDefault() {
     assertFalse(OkHttpDownloader.getInstance().enableAccountCookies)
+  }
+
+  @Test
+  fun appSettings_defaultsToOnDeviceMusiclessOutlineShieldAndDarkWithLightOptionAvailable() {
+    val defaults = AppSettings()
+    assertEquals(AppThemeMode.DARK, defaults.themeMode)
+    assertEquals(AudioSeparationEngine.ON_DEVICE, defaults.audioSeparationEngine)
+    assertEquals(VisualShieldMode.WOMEN_ONLY, defaults.visualShieldMode)
+    assertEquals(VisualShieldCoverStyle.OUTLINE, defaults.visualShieldCoverStyle)
+    assertTrue(defaults.modestyNsfwEnabled)
+    assertEquals(AppThemeMode.LIGHT, AppThemeMode.fromId("light"))
   }
 }

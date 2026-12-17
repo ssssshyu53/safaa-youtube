@@ -29,8 +29,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -71,19 +73,10 @@ import com.example.R
 import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.data.VideoSearchResult
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.ui.components.VisualShieldThumbnail
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
 
 @Composable
@@ -91,6 +84,8 @@ fun HomeScreen(
   viewModel: HomeViewModel,
   visualShieldEngine: SafaaVisualShieldEngine,
   settings: AppSettings,
+  isDarkTheme: Boolean = true,
+  onToggleTheme: (() -> Unit)? = null,
   onOpenVideo: (videoUrl: String) -> Unit,
   onOpenShorts: (videoId: String) -> Unit,
   onShowToast: (String) -> Unit = {},
@@ -105,6 +100,7 @@ fun HomeScreen(
   val clipboardManager = LocalClipboardManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
   val invalidClipboardText = stringResource(R.string.quick_paste_invalid)
+  val colors = MaterialTheme.colorScheme
 
   var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -119,11 +115,11 @@ fun HomeScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .background(ObsidianBackground)
+      .background(colors.background)
       .statusBarsPadding()
       .testTag("home_screen_root"),
   ) {
-    // 1. Official YouTube Dark Top App Bar (Logo + Search + Paste Link)
+    // 1. Official YouTube Top App Bar (Logo + Paste Link + Theme Quick-Toggle + Search)
     if (isSearchExpanded) {
       Row(
         modifier = Modifier
@@ -144,7 +140,7 @@ fun HomeScreen(
           Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = stringResource(R.string.back_content_desc),
-            tint = TextPrimary,
+            tint = colors.onBackground,
           )
         }
         OutlinedTextField(
@@ -153,7 +149,7 @@ fun HomeScreen(
           placeholder = {
             Text(
               text = stringResource(R.string.search_placeholder),
-              color = TextSecondary,
+              color = colors.onSurfaceVariant,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
@@ -161,13 +157,13 @@ fun HomeScreen(
           singleLine = true,
           shape = RoundedCornerShape(999.dp),
           colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = AcousticEmerald,
-            unfocusedBorderColor = ObsidianBorder,
-            focusedContainerColor = ObsidianSurfaceElevated,
-            unfocusedContainerColor = ObsidianSurfaceElevated,
-            focusedTextColor = TextPrimary,
-            unfocusedTextColor = TextPrimary,
-            cursorColor = AcousticEmerald,
+            focusedBorderColor = colors.primary,
+            unfocusedBorderColor = colors.outline,
+            focusedContainerColor = colors.surfaceVariant,
+            unfocusedContainerColor = colors.surfaceVariant,
+            focusedTextColor = colors.onSurface,
+            unfocusedTextColor = colors.onSurface,
+            cursorColor = colors.primary,
           ),
           trailingIcon = {
             if (query.isNotEmpty()) {
@@ -178,7 +174,7 @@ fun HomeScreen(
                 Icon(
                   imageVector = Icons.Filled.Close,
                   contentDescription = stringResource(R.string.clear_search_desc),
-                  tint = TextSecondary,
+                  tint = colors.onSurfaceVariant,
                 )
               }
             }
@@ -219,7 +215,7 @@ fun HomeScreen(
           Icon(
             imageVector = Icons.Filled.Search,
             contentDescription = stringResource(R.string.search_action),
-            tint = AcousticEmerald,
+            tint = colors.primary,
           )
         }
       }
@@ -235,14 +231,14 @@ fun HomeScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
           Surface(
             shape = RoundedCornerShape(10.dp),
-            color = AcousticEmerald,
+            color = colors.primary,
             modifier = Modifier.size(32.dp),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(
                 imageVector = Icons.Filled.GraphicEq,
                 contentDescription = null,
-                tint = AcousticEmeraldDark,
+                tint = colors.onPrimary,
                 modifier = Modifier.size(20.dp),
               )
             }
@@ -252,16 +248,16 @@ fun HomeScreen(
             text = stringResource(R.string.app_name),
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.ExtraBold,
-            color = TextPrimary,
+            color = colors.onBackground,
           )
           Spacer(modifier = Modifier.width(6.dp))
           Surface(
             shape = RoundedCornerShape(6.dp),
-            color = AcousticEmerald.copy(alpha = 0.16f),
+            color = colors.primary.copy(alpha = 0.16f),
           ) {
             Text(
               text = "AI",
-              color = AcousticEmerald,
+              color = colors.primary,
               fontSize = 10.sp,
               fontWeight = FontWeight.Bold,
               modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -269,7 +265,7 @@ fun HomeScreen(
           }
         }
 
-        // Right actions: Paste Link + Search
+        // Right actions: Paste Link + Theme Quick Toggle + Search
         Row(verticalAlignment = Alignment.CenterVertically) {
           Surface(
             onClick = {
@@ -285,8 +281,8 @@ fun HomeScreen(
               }
             },
             shape = RoundedCornerShape(999.dp),
-            color = ObsidianSurfaceElevated,
-            border = BorderStroke(1.dp, ObsidianBorder),
+            color = colors.surfaceVariant,
+            border = BorderStroke(1.dp, colors.outline),
             modifier = Modifier.testTag("paste_link_button"),
           ) {
             Row(
@@ -296,45 +292,59 @@ fun HomeScreen(
               Icon(
                 imageVector = Icons.Filled.ContentPaste,
                 contentDescription = stringResource(R.string.paste_link_action),
-                tint = AcousticEmerald,
+                tint = colors.primary,
                 modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
               Text(
                 text = stringResource(R.string.paste_link_action),
-                color = TextPrimary,
+                color = colors.onSurface,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
               )
             }
           }
 
-          Spacer(modifier = Modifier.width(4.dp))
+          if (onToggleTheme != null) {
+            IconButton(
+              onClick = onToggleTheme,
+              modifier = Modifier
+                .size(44.dp)
+                .testTag("home_theme_toggle_button"),
+            ) {
+              Icon(
+                imageVector = if (isDarkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                contentDescription = if (isDarkTheme) "الوضع النهاري" else "الوضع الليلي",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
 
           IconButton(
             onClick = { isSearchExpanded = true },
             modifier = Modifier
-              .size(48.dp)
+              .size(44.dp)
               .testTag("home_open_search_button"),
           ) {
             Icon(
               imageVector = Icons.Filled.Search,
               contentDescription = stringResource(R.string.search_action),
-              tint = TextPrimary,
+              tint = colors.onBackground,
             )
           }
         }
       }
     }
 
-    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.65f))
+    HorizontalDivider(color = colors.outline.copy(alpha = 0.65f))
 
     // 2. Active Search State vs Native YouTube Home Feed
     if (isSearchExpanded && searchState !is SearchUiState.Idle) {
       when (val s = searchState) {
         SearchUiState.Loading -> {
           Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AcousticEmerald)
+            CircularProgressIndicator(color = colors.primary)
           }
         }
 
@@ -366,6 +376,8 @@ fun HomeScreen(
                 visualShieldEngine = visualShieldEngine,
                 visualShieldMode = settings.visualShieldMode,
                 visualShieldStrictness = settings.visualShieldStrictness,
+                coverStyle = settings.visualShieldCoverStyle,
+                nsfwEnabled = settings.modestyNsfwEnabled,
                 channelWhitelisted = settings.isChannelWhitelisted(item.uploaderName),
                 onClick = { dispatchResultClick(item) },
               )
@@ -400,13 +412,13 @@ fun HomeScreen(
             Icon(
               imageVector = Icons.Filled.History,
               contentDescription = null,
-              tint = TextSecondary,
+              tint = colors.onSurfaceVariant,
               modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(14.dp))
             Text(
               text = recent,
-              color = TextPrimary,
+              color = colors.onBackground,
               style = MaterialTheme.typography.bodyLarge,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
@@ -428,12 +440,12 @@ fun HomeScreen(
           Surface(
             onClick = { viewModel.selectCategory(chip) },
             shape = RoundedCornerShape(10.dp),
-            color = if (selected) TextPrimary else ObsidianSurfaceElevated,
+            color = if (selected) colors.onBackground else colors.surfaceVariant,
             modifier = Modifier.testTag("category_chip_${chip.id}"),
           ) {
             Text(
               text = chip.label,
-              color = if (selected) ObsidianBackground else TextPrimary,
+              color = if (selected) colors.background else colors.onSurface,
               style = MaterialTheme.typography.labelLarge,
               fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
               modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -447,11 +459,11 @@ fun HomeScreen(
         HomeFeedState.Loading -> {
           Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              CircularProgressIndicator(color = AcousticEmerald)
+              CircularProgressIndicator(color = colors.primary)
               Spacer(modifier = Modifier.height(12.dp))
               Text(
                 text = "جاري تحميل الفيديوهات...",
-                color = TextSecondary,
+                color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
               )
             }
@@ -478,6 +490,8 @@ fun HomeScreen(
                 visualShieldEngine = visualShieldEngine,
                 visualShieldMode = settings.visualShieldMode,
                 visualShieldStrictness = settings.visualShieldStrictness,
+                coverStyle = settings.visualShieldCoverStyle,
+                nsfwEnabled = settings.modestyNsfwEnabled,
                 channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
                 onClick = { dispatchResultClick(video) },
               )
@@ -495,10 +509,13 @@ fun YouTubeFeedVideoCard(
   visualShieldEngine: SafaaVisualShieldEngine,
   visualShieldMode: VisualShieldMode,
   visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+  coverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
+  nsfwEnabled: Boolean = true,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.colorScheme
   Column(
     modifier = modifier
       .fillMaxWidth()
@@ -507,12 +524,12 @@ fun YouTubeFeedVideoCard(
       .padding(bottom = 18.dp)
       .testTag("video_card_${video.videoId}"),
   ) {
-    // 16:9 Blur-First Thumbnail with Duration / Shorts Badge
+    // 16:9 Modesty / Blur-First Thumbnail with Duration / Shorts Badge
     Box(
       modifier = Modifier
         .fillMaxWidth()
         .aspectRatio(16f / 9f)
-        .background(ObsidianSurface),
+        .background(colors.surface),
     ) {
       VisualShieldThumbnail(
         imageUrl = video.thumbnailUrl,
@@ -520,6 +537,8 @@ fun YouTubeFeedVideoCard(
         engine = visualShieldEngine,
         mode = visualShieldMode,
         strictness = visualShieldStrictness,
+        coverStyle = coverStyle,
+        nsfwEnabled = nsfwEnabled,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -528,7 +547,7 @@ fun YouTubeFeedVideoCard(
       if (video.isShort) {
         Surface(
           shape = RoundedCornerShape(6.dp),
-          color = StudioCoral.copy(alpha = 0.92f),
+          color = colors.error.copy(alpha = 0.92f),
           modifier = Modifier
             .align(Alignment.BottomEnd)
             .padding(8.dp),
@@ -582,12 +601,12 @@ fun YouTubeFeedVideoCard(
         modifier = Modifier
           .size(38.dp)
           .clip(CircleShape)
-          .background(ObsidianSurfaceElevated),
+          .background(colors.surfaceVariant),
         contentAlignment = Alignment.Center,
       ) {
         Text(
           text = video.uploaderName.firstOrNull()?.toString() ?: "ص",
-          color = AcousticEmerald,
+          color = colors.primary,
           fontWeight = FontWeight.Bold,
           fontSize = 15.sp,
         )
@@ -598,7 +617,7 @@ fun YouTubeFeedVideoCard(
           text = video.title,
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.SemiBold,
-          color = TextPrimary,
+          color = colors.onBackground,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )
@@ -614,7 +633,7 @@ fun YouTubeFeedVideoCard(
           Text(
             text = metaText,
             style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
+            color = colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -629,6 +648,7 @@ private fun EmptyErrorState(
   message: String,
   onRetry: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -639,22 +659,22 @@ private fun EmptyErrorState(
     Icon(
       imageVector = Icons.Filled.Warning,
       contentDescription = null,
-      tint = StudioCoral,
+      tint = colors.error,
       modifier = Modifier.size(44.dp),
     )
     Spacer(modifier = Modifier.height(12.dp))
     Text(
       text = message,
       style = MaterialTheme.typography.bodyMedium,
-      color = TextPrimary,
+      color = colors.onBackground,
       textAlign = TextAlign.Center,
     )
     Spacer(modifier = Modifier.height(16.dp))
     Button(
       onClick = onRetry,
       colors = ButtonDefaults.buttonColors(
-        containerColor = AcousticEmerald,
-        contentColor = AcousticEmeraldDark,
+        containerColor = colors.primary,
+        contentColor = colors.onPrimary,
       ),
     ) {
       Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))

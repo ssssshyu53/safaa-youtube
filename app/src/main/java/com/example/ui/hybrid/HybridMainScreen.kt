@@ -77,7 +77,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.SafaaContainer
 import com.example.data.AppSettings
+import com.example.data.AppThemeMode
 import com.example.data.NewPipeRepository
+import com.example.data.VisualShieldCoverStyle
+import com.example.data.VisualShieldMode
+import com.example.data.VisualShieldStrictness
 import com.example.player.AudioMode
 import com.example.player.PlaybackUiSnapshot
 import com.example.ui.components.VisualShieldThumbnail
@@ -87,14 +91,7 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.shorts.ShortsScreen
 import com.example.ui.shorts.ShortsViewModel
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.SponsorAmber
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.resolveIsDarkTheme
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.web.HybridWebViewController
 import com.example.web.WebViewUserAgentMode
@@ -114,12 +111,12 @@ enum class SafaaBottomTab(
 }
 
 /**
- * V4 4-Tab Root Shell:
+ * 4-Tab Root Shell:
  * - Preserves WebView live in memory (with Bundle + scrollY snapshot backup) across tab switches
- *   and Watch/Shorts transitions so `m.youtube.com` NEVER reloads or loses channel/search scroll!
+ *   and Watch/Shorts transitions so `m.youtube.com` never reloads or loses scroll!
  * - Kills WebView HTML5 media + calls `webView.onPause()` whenever switching away or opening
- *   native ExoPlayer so Chromium releases MediaCodec decoders immediately.
- * - Integrates Safaa Visual Shield (On-Device Blur-First) across Home, Web, Mini-Player & Shorts.
+ *   native ExoPlayer.
+ * - Adapts seamlessly between Dark ("الوضع الليلي") and Light ("الوضع النهاري") themes.
  */
 @Composable
 fun HybridMainScreen(
@@ -135,6 +132,8 @@ fun HybridMainScreen(
   val scope = rememberCoroutineScope()
 
   val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+  val isDarkTheme = resolveIsDarkTheme(settings.themeMode)
+  val colors = MaterialTheme.colorScheme
   val playbackSnapshot by container.playbackController.snapshot.collectAsStateWithLifecycle()
   val webController = remember(container.webSessionPersistence) {
     HybridWebViewController(container.webSessionPersistence)
@@ -147,7 +146,6 @@ fun HybridMainScreen(
     }
   }
 
-  // Mount Web tab lazily on first visit, and pause/resume WebView cleanly across tab switches
   LaunchedEffect(selectedTab) {
     if (selectedTab == SafaaBottomTab.WEB) {
       hasMountedWebTab = true
@@ -157,7 +155,6 @@ fun HybridMainScreen(
     }
   }
 
-  // Also resume WebView cleanly when returning from PlayerScreen/ShortsScreen back to WEB tab
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner, selectedTab, hasMountedWebTab) {
     val observer = LifecycleEventObserver { _, event ->
@@ -181,7 +178,6 @@ fun HybridMainScreen(
     }
   }
 
-  // Back button: navigate back inside WebView history first without reloading home
   BackHandler(enabled = selectedTab == SafaaBottomTab.WEB && webController.canGoBack) {
     webController.goBack()
   }
@@ -195,14 +191,14 @@ fun HybridMainScreen(
     !playbackSnapshot.isShortsMode
 
   Scaffold(
-    containerColor = ObsidianBackground,
+    containerColor = colors.background,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     bottomBar = {
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .background(ObsidianBackground),
+          .background(colors.background),
       ) {
         if (showMiniPlayer) {
           SafaaMiniPlayerBar(
@@ -219,11 +215,11 @@ fun HybridMainScreen(
           )
         }
 
-        HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.7f))
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
 
         NavigationBar(
-          containerColor = ObsidianBackground,
-          contentColor = TextPrimary,
+          containerColor = colors.background,
+          contentColor = colors.onBackground,
           windowInsets = WindowInsets.navigationBars,
           tonalElevation = 0.dp,
           modifier = Modifier.testTag("safaa_bottom_nav_bar"),
@@ -248,11 +244,11 @@ fun HybridMainScreen(
                 )
               },
               colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = AcousticEmerald,
-                selectedTextColor = AcousticEmerald,
-                indicatorColor = AcousticEmerald.copy(alpha = 0.14f),
-                unselectedIconColor = TextSecondary,
-                unselectedTextColor = TextSecondary,
+                selectedIconColor = colors.primary,
+                selectedTextColor = colors.primary,
+                indicatorColor = colors.primary.copy(alpha = 0.14f),
+                unselectedIconColor = colors.onSurfaceVariant,
+                unselectedTextColor = colors.onSurfaceVariant,
               ),
               modifier = Modifier.testTag("bottom_tab_${tab.routeTag}"),
             )
@@ -265,9 +261,8 @@ fun HybridMainScreen(
       modifier = Modifier
         .fillMaxSize()
         .padding(innerPadding)
-        .background(ObsidianBackground),
+        .background(colors.background),
     ) {
-      // Keep WebView mounted once visited so switching tabs NEVER reloads m.youtube.com or loses scroll!
       if (hasMountedWebTab) {
         val isWebActive = selectedTab == SafaaBottomTab.WEB
         val activeChannelLabel = webController.activeChannelName.ifBlank { webController.activeChannelHandle }
@@ -287,6 +282,9 @@ fun HybridMainScreen(
             userAgentMode = settings.userAgentMode,
             visualShieldMode = settings.visualShieldMode,
             visualShieldStrictness = settings.visualShieldStrictness,
+            coverStyle = settings.visualShieldCoverStyle,
+            nsfwEnabled = settings.modestyNsfwEnabled,
+            isDarkTheme = isDarkTheme,
             visualShieldEngine = container.visualShieldEngine,
             activeChannelLabel = activeChannelLabel,
             isCurrentChannelWhitelisted = isChannelWhitelisted,
@@ -324,7 +322,7 @@ fun HybridMainScreen(
           modifier = Modifier
             .fillMaxSize()
             .zIndex(2f)
-            .background(ObsidianBackground),
+            .background(colors.background),
         ) {
           when (selectedTab) {
             SafaaBottomTab.HOME -> {
@@ -332,6 +330,12 @@ fun HybridMainScreen(
                 viewModel = homeViewModel,
                 visualShieldEngine = container.visualShieldEngine,
                 settings = settings,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = {
+                  settingsViewModel.setThemeMode(
+                    if (isDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK,
+                  )
+                },
                 onOpenVideo = onOpenWatchScreen,
                 onOpenShorts = onOpenStandaloneShorts,
                 onShowToast = ::showToast,
@@ -376,8 +380,11 @@ fun HybridMainScreen(
 private fun WebBrowseTabContent(
   controller: HybridWebViewController,
   userAgentMode: WebViewUserAgentMode,
-  visualShieldMode: com.example.data.VisualShieldMode,
-  visualShieldStrictness: com.example.data.VisualShieldStrictness,
+  visualShieldMode: VisualShieldMode,
+  visualShieldStrictness: VisualShieldStrictness,
+  coverStyle: VisualShieldCoverStyle,
+  nsfwEnabled: Boolean,
+  isDarkTheme: Boolean,
   visualShieldEngine: SafaaVisualShieldEngine,
   activeChannelLabel: String,
   isCurrentChannelWhitelisted: Boolean,
@@ -386,10 +393,11 @@ private fun WebBrowseTabContent(
   onVideoIntercepted: (String) -> Unit,
   onShortsIntercepted: (String) -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBackground)
+      .background(colors.background)
       .statusBarsPadding()
       .testTag("web_browse_tab_root"),
   ) {
@@ -404,7 +412,7 @@ private fun WebBrowseTabContent(
         text = if (activeChannelLabel.isNotBlank()) activeChannelLabel else "تصفح يوتيوب بدون إعلانات",
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Bold,
-        color = TextPrimary,
+        color = colors.onBackground,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
@@ -415,8 +423,8 @@ private fun WebBrowseTabContent(
           Surface(
             onClick = { onToggleWhitelistChannel(activeChannelLabel) },
             shape = RoundedCornerShape(999.dp),
-            color = if (isCurrentChannelWhitelisted) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
-            border = BorderStroke(1.dp, if (isCurrentChannelWhitelisted) AcousticEmerald else ObsidianBorder),
+            color = if (isCurrentChannelWhitelisted) colors.primary.copy(alpha = 0.18f) else colors.surfaceVariant,
+            border = BorderStroke(1.dp, if (isCurrentChannelWhitelisted) colors.primary else colors.outline),
             modifier = Modifier.testTag("web_whitelist_channel_button"),
           ) {
             Row(
@@ -426,13 +434,13 @@ private fun WebBrowseTabContent(
               Icon(
                 imageVector = Icons.Filled.VerifiedUser,
                 contentDescription = null,
-                tint = if (isCurrentChannelWhitelisted) AcousticEmerald else TextSecondary,
+                tint = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
                 text = if (isCurrentChannelWhitelisted) "موثوقة ✓" else "توثيق القناة",
-                color = if (isCurrentChannelWhitelisted) AcousticEmerald else TextPrimary,
+                color = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurface,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
               )
@@ -450,7 +458,7 @@ private fun WebBrowseTabContent(
           Icon(
             imageVector = Icons.Filled.Refresh,
             contentDescription = stringResource(R.string.reload_webview_desc),
-            tint = TextPrimary,
+            tint = colors.onBackground,
           )
         }
       }
@@ -458,8 +466,8 @@ private fun WebBrowseTabContent(
 
     if (controller.isOnGoogleAuthPage) {
       Surface(
-        color = ObsidianSurfaceElevated,
-        border = BorderStroke(1.dp, SponsorAmber.copy(alpha = 0.5f)),
+        color = colors.surfaceVariant,
+        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.5f)),
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -473,7 +481,7 @@ private fun WebBrowseTabContent(
           Text(
             text = "في حال ظهور خطأ 403 أثناء تسجيل الدخول:",
             style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+            color = colors.onSurface,
             modifier = Modifier.weight(1f),
           )
           TextButton(onClick = onToggleUserAgent) {
@@ -483,7 +491,7 @@ private fun WebBrowseTabContent(
               } else {
                 stringResource(R.string.switch_to_chrome_ua)
               },
-              color = AcousticEmerald,
+              color = colors.primary,
               fontWeight = FontWeight.Bold,
               fontSize = 12.sp,
             )
@@ -492,13 +500,16 @@ private fun WebBrowseTabContent(
       }
     }
 
-    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+    HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
 
     YouTubeHybridWebView(
       controller = controller,
       userAgentMode = userAgentMode,
       visualShieldMode = visualShieldMode,
       visualShieldStrictness = visualShieldStrictness,
+      coverStyle = coverStyle,
+      nsfwEnabled = nsfwEnabled,
+      isDarkTheme = isDarkTheme,
       visualShieldEngine = visualShieldEngine,
       isCurrentChannelWhitelisted = isCurrentChannelWhitelisted,
       onVideoSelected = onVideoIntercepted,
@@ -521,8 +532,9 @@ private fun SafaaMiniPlayerBar(
   onClose: () -> Unit,
 ) {
   val bundle = snapshot.currentBundle ?: return
+  val colors = MaterialTheme.colorScheme
   Surface(
-    color = ObsidianSurface,
+    color = colors.surface,
     tonalElevation = 4.dp,
     modifier = Modifier
       .fillMaxWidth()
@@ -530,7 +542,7 @@ private fun SafaaMiniPlayerBar(
       .testTag("safaa_mini_player_bar"),
   ) {
     Column {
-      HorizontalDivider(color = ObsidianBorder)
+      HorizontalDivider(color = colors.outline)
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -543,6 +555,8 @@ private fun SafaaMiniPlayerBar(
           engine = visualShieldEngine,
           mode = settings.visualShieldMode,
           strictness = settings.visualShieldStrictness,
+          coverStyle = settings.visualShieldCoverStyle,
+          nsfwEnabled = settings.modestyNsfwEnabled,
           channelWhitelisted = settings.isChannelWhitelisted(bundle.uploaderName),
           contentScale = ContentScale.Crop,
           modifier = Modifier
@@ -557,7 +571,7 @@ private fun SafaaMiniPlayerBar(
             text = bundle.title,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
-            color = TextPrimary,
+            color = colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -568,7 +582,7 @@ private fun SafaaMiniPlayerBar(
               "♪ الأصلي · ${bundle.uploaderName}"
             },
             style = MaterialTheme.typography.labelSmall,
-            color = if (snapshot.audioMode == AudioMode.AI_VOCALS) AcousticEmerald else TextSecondary,
+            color = if (snapshot.audioMode == AudioMode.AI_VOCALS) colors.primary else colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -582,7 +596,7 @@ private fun SafaaMiniPlayerBar(
           Icon(
             imageVector = if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
             contentDescription = stringResource(R.string.play_pause_desc),
-            tint = TextPrimary,
+            tint = colors.onSurface,
           )
         }
         IconButton(
@@ -594,7 +608,7 @@ private fun SafaaMiniPlayerBar(
           Icon(
             imageVector = Icons.Filled.Close,
             contentDescription = stringResource(R.string.close_mini_player_desc),
-            tint = TextSecondary,
+            tint = colors.onSurfaceVariant,
           )
         }
       }

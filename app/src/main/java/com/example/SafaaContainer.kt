@@ -9,6 +9,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.example.audio.MusiclessModelHolder
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
 import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
@@ -16,6 +18,8 @@ import com.example.data.SettingsRepository
 import com.example.data.SponsorBlockManager
 import com.example.player.PlaybackController
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.modesty.SafaaModelStores
+import com.example.vision.modesty.SafaaModestyManager
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,9 +40,9 @@ class WebSessionPersistence {
 }
 
 /**
- * Lightweight Constructor-Injection App Container sharing extraction, Cloud HLS vocal separation,
- * 150 MB Media3 SimpleCache, On-Device Safaa Visual Shield, SponsorBlock, settings, WebView state,
- * and single shared ExoPlayer across Compose ViewModels and [com.example.player.SafaaPlaybackService].
+ * Lightweight Constructor-Injection App Container sharing extraction, Sawn On-Device Spleeter
+ * real-time audio isolation, Cloud HLS fallback, 150 MB Media3 SimpleCache, Sawn Surgical Modesty
+ * Shield + HaramBlur fallback, SponsorBlock, settings, WebView state, and single shared ExoPlayer.
  */
 @OptIn(UnstableApi::class)
 class SafaaContainer private constructor(appContext: Context) {
@@ -58,7 +62,8 @@ class SafaaContainer private constructor(appContext: Context) {
 
   val settingsRepository: SettingsRepository = SettingsRepository(appContext)
 
-  /** Returns true when the active network is metered (cellular / mobile hotspot). */
+  val modestyManager: SafaaModestyManager = SafaaModestyManager(appContext)
+
   fun isOnMeteredMobileNetwork(): Boolean {
     return runCatching {
       val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -79,6 +84,17 @@ class SafaaContainer private constructor(appContext: Context) {
           downloader.enableAccountCookies = enabled
         }
     }
+    containerScope.launch {
+      settingsRepository.settingsFlow.collect { settings ->
+        if (settings.aiVocalsByDefault && settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
+          SafaaModelStores.musicless(applicationContext).start()
+          MusiclessModelHolder.preload(applicationContext)
+        }
+        if (settings.isAutoVisualShieldActive) {
+          SafaaModelStores.modesty(applicationContext).start()
+        }
+      }
+    }
   }
 
   val cloudVocalRepository: CloudVocalRepository = CloudVocalRepository(
@@ -97,6 +113,7 @@ class SafaaContainer private constructor(appContext: Context) {
     context = appContext,
     cloudVocalRepository = cloudVocalRepository,
     settingsRepository = settingsRepository,
+    modestyManager = modestyManager,
     mediaCache = mediaCache,
   )
 

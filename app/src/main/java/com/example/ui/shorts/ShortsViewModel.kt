@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettings
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
 import com.example.data.CloudVocalState
 import com.example.data.ExtractedStreamBundle
@@ -12,9 +13,11 @@ import com.example.data.SettingsRepository
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
+import com.example.player.OnDeviceVocalState
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.modesty.ModelStoreState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -69,6 +72,8 @@ class ShortsViewModel(
 
   val playbackSnapshot: StateFlow<PlaybackUiSnapshot> = playbackController.snapshot
   val cloudVocalState: StateFlow<CloudVocalState> = playbackController.cloudVocalState
+  val onDeviceVocalState: StateFlow<OnDeviceVocalState> = playbackController.onDeviceVocalState
+  val modestyModelState: StateFlow<ModelStoreState> = playbackController.modestyModelState
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -233,18 +238,19 @@ class ShortsViewModel(
         return@launch
       }
 
-      // Sequentially pre-extract H.264 stream (for <1s swipe start) and upload tiny Opus audio
-      // (~200-450 KB) via multipart POST /prefetch for the next 1-2 Shorts max.
-      // Cancelling prefetchDebounceJob on fast swipe aborts extraction, download, and upload immediately.
+      // Sequentially pre-extract H.264 stream (for <1s swipe start) and, in Cloud HLS mode only,
+      // upload tiny Opus audio via POST /prefetch for the next 1-2 Shorts.
       for (nextId in upcomingIds) {
         currentCoroutineContext().ensureActive()
         val bundle = newPipeRepository.prefetchAndReturnStreamBundle(nextId) ?: continue
         currentCoroutineContext().ensureActive()
-        cloudVocalRepository.prefetchVideoWithClientAudio(
-          bundle = bundle,
-          baseUrl = currentSettings.cloudApiBaseUrl,
-          apiKey = currentSettings.cloudApiKey,
-        )
+        if (currentSettings.audioSeparationEngine == AudioSeparationEngine.CLOUD_HLS) {
+          cloudVocalRepository.prefetchVideoWithClientAudio(
+            bundle = bundle,
+            baseUrl = currentSettings.cloudApiBaseUrl,
+            apiKey = currentSettings.cloudApiKey,
+          )
+        }
       }
     }
   }
@@ -307,6 +313,10 @@ class ShortsViewModel(
 
   fun retryCloudVocalSeparation() {
     playbackController.retryCloudVocalSeparation()
+  }
+
+  fun retryOnDeviceVocalModels() {
+    playbackController.retryOnDeviceVocalModels()
   }
 
   fun confirmLargeFallbackUpload() {

@@ -7,12 +7,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppSettings
 import com.example.data.NewPipeRepository
 import com.example.ui.navigation.SafaaNavHost
 import com.example.ui.theme.SafaaTheme
+import com.example.ui.theme.resolveIsDarkTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -29,7 +33,26 @@ class MainActivity : ComponentActivity() {
     val container = SafaaContainer.get(applicationContext)
 
     setContent {
-      SafaaTheme {
+      val settings by container.settingsRepository.settingsFlow
+        .collectAsStateWithLifecycle(initialValue = AppSettings())
+      val isDarkTheme = resolveIsDarkTheme(settings.themeMode)
+
+      LaunchedEffect(isDarkTheme) {
+        enableEdgeToEdge(
+          statusBarStyle = if (isDarkTheme) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+          },
+          navigationBarStyle = if (isDarkTheme) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+          },
+        )
+      }
+
+      SafaaTheme(themeMode = settings.themeMode) {
         SafaaNavHost(
           container = container,
           sharedYouTubeUrl = pendingExternalYouTubeUrl,

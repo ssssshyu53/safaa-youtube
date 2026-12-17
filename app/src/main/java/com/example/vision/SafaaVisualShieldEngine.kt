@@ -10,8 +10,11 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.data.OkHttpDownloader
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
+import com.example.vision.modesty.SafaaModelStores
+import com.example.vision.modesty.SafaaThumbnailsCensor
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -82,9 +85,11 @@ class SafaaVisualShieldEngine(
     url: String,
     mode: VisualShieldMode,
     strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+    coverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
+    nsfwEnabled: Boolean = true,
   ): Boolean? {
     if (mode == VisualShieldMode.MANUAL_ONLY) return false
-    return thumbnailDecisionCache.get(cacheKey(url, mode, strictness))
+    return thumbnailDecisionCache.get(cacheKey(url, mode, strictness, coverStyle, nsfwEnabled))
   }
 
   fun clearThumbnailCache() {
@@ -95,19 +100,22 @@ class SafaaVisualShieldEngine(
    * Scans a YouTube thumbnail or channel avatar URL on the 3-worker pool with `LruCache(600)` and
    * in-flight request deduplication.
    *
-   * Shares Coil's memory/disk image pipeline first to eliminate duplicate network downloads, falling
-   * back to direct OkHttp download only if Coil fails. Never recycles Coil-owned bitmaps!
+   * Uses Sawn's ensemble (`YuNet + GenderVoter(0.90) + YOLO11n-seg + NSFW`) whenever Modesty
+   * models are ready, plus bundled `NudeNet v3 + InsightFace + ML Kit` for instant zero-download
+   * protection. Never recycles Coil-owned bitmaps!
    */
   suspend fun shouldBlurThumbnailUrl(
     url: String,
     mode: VisualShieldMode,
     strictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+    coverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
+    nsfwEnabled: Boolean = true,
   ): Boolean {
     if (mode == VisualShieldMode.MANUAL_ONLY) return false
     val cleanUrl = url.trim()
     if (!isAllowedThumbnailHost(cleanUrl)) return false
 
-    val key = cacheKey(cleanUrl, mode, strictness)
+    val key = cacheKey(cleanUrl, mode, strictness, coverStyle, nsfwEnabled)
     thumbnailDecisionCache.get(key)?.let { return it }
 
     inFlightThumbnailScans[key]?.let { existing ->
@@ -126,7 +134,19 @@ class SafaaVisualShieldEngine(
 
         val loaded = loadBitmapPreferringCoil(cleanUrl) ?: return@withContext false
         try {
-          analyzeBitmapInternal(loaded.bitmap, mode, strictness).shouldBlur
+          val sawnBlocked = if (SafaaModelStores.modesty(appContext).isReady) {
+            SafaaThumbnailsCensor.shouldBlockStill(
+              context = appContext,
+              bitmap = loaded.bitmap,
+              mode = mode,
+              coverStyle = coverStyle,
+              strictness = strictness,
+              nsfwEnabled = nsfwEnabled,
+            )
+          } else {
+            false
+          }
+          sawnBlocked || analyzeBitmapInternal(loaded.bitmap, mode, strictness).shouldBlur
         } finally {
           if (loaded.ownsBitmap && !loaded.bitmap.isRecycled) {
             loaded.bitmap.recycle()
@@ -390,7 +410,9 @@ class SafaaVisualShieldEngine(
     url: String,
     mode: VisualShieldMode,
     strictness: VisualShieldStrictness,
-  ): String = "${mode.id}|${strictness.id}|$url"
+    coverStyle: VisualShieldCoverStyle,
+    nsfwEnabled: Boolean,
+  ): String = "${mode.id}|${strictness.id}|${coverStyle.id}|$nsfwEnabled|$url"
 
   fun close() {
     runCatching { faceDetector.close() }

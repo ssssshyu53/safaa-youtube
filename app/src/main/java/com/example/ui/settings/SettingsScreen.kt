@@ -21,7 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
@@ -35,6 +37,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,20 +69,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.AppThemeMode
+import com.example.data.AudioSeparationEngine
 import com.example.data.SponsorCategory
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.SponsorAmber
-import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.vision.modesty.ModelStoreState
+import com.example.vision.modesty.VerifiedModelStore
 import com.example.web.WebViewUserAgentMode
 
 @Composable
@@ -90,8 +87,10 @@ fun SettingsScreen(
 ) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
+  val musiclessModelState by viewModel.musiclessModelState.collectAsStateWithLifecycle()
+  val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
+  val colors = MaterialTheme.colorScheme
 
-  // Hidden developer server dialog triggered ONLY after 7 consecutive taps on version footer
   var versionTapCount by remember { mutableIntStateOf(0) }
   var showDeveloperDialog by remember { mutableStateOf(false) }
   var showAddChannelDialog by remember { mutableStateOf(false) }
@@ -109,11 +108,10 @@ fun SettingsScreen(
   Column(
     modifier = modifier
       .fillMaxSize()
-      .background(ObsidianBackground)
+      .background(colors.background)
       .statusBarsPadding()
       .testTag("settings_screen_root"),
   ) {
-    // Clean YouTube Dark Header
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -124,52 +122,55 @@ fun SettingsScreen(
         text = stringResource(R.string.settings_title),
         style = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.Bold,
-        color = TextPrimary,
+        color = colors.onBackground,
       )
     }
 
-    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.65f))
+    HorizontalDivider(color = colors.outline.copy(alpha = 0.65f))
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
       contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // 1. Safaa Visual Shield ("صفاء البصري" — HaramBlur Dual ONNX + ML Kit)
+      // 0. App Appearance ("المظهر: الوضع الليلي / النهاري / التلقائي")
+      item(key = "section_theme_mode") {
+        SettingsSectionCard(
+          icon = Icons.Filled.DarkMode,
+          title = stringResource(R.string.theme_section_title),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            AppThemeMode.entries.forEach { mode ->
+              QualityChip(
+                label = mode.arabicLabel,
+                selected = settings.themeMode == mode,
+                onClick = { viewModel.setThemeMode(mode) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("theme_mode_${mode.id}"),
+              )
+            }
+          }
+        }
+      }
+
+      // 1. Safaa Visual Shield ("صفاء البصري" — Sawn Surgical Modesty + HaramBlur Fallback)
       item(key = "section_visual_shield") {
         SettingsSectionCard(
           icon = Icons.Filled.VisibilityOff,
           title = stringResource(R.string.visual_shield_section_title),
         ) {
-          if (viewModel.isDualAiVisualShieldReady) {
-            Surface(
-              shape = RoundedCornerShape(10.dp),
-              color = AcousticEmerald.copy(alpha = 0.14f),
-              border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.45f)),
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector = Icons.Filled.Shield,
-                  contentDescription = null,
-                  tint = AcousticEmerald,
-                  modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                  text = "محرك الذكاء الاصطناعي المحلي جاهز (NudeNet v3 + InsightFace + ML Kit)",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = AcousticEmerald,
-                  fontWeight = FontWeight.Bold,
-                )
-              }
-            }
-          }
+          ModelStatusBanner(
+            readyTitle = "صَون البصري جاهز (YuNet + YOLO11n-seg + InsightFace + NSFW)",
+            downloadingPrefix = "جاري تجهيز نماذج التظليل الدقيق",
+            notDownloadedText = "يُظلّل النساء تلقائياً (أو استخدام المحرك المدمج حالاً)",
+            state = modestyModelState,
+            fallbackReady = viewModel.isDualAiVisualShieldReady,
+            onDownloadOrRetry = { viewModel.retryModestyModelsDownload() },
+          )
 
           VisualShieldMode.entries.forEachIndexed { index, mode ->
             UserAgentRadioRow(
@@ -180,20 +181,85 @@ fun SettingsScreen(
               testTag = "visual_shield_mode_${mode.id}",
             )
             if (index < VisualShieldMode.entries.lastIndex) {
-              HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.5f))
+              HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
             }
           }
 
           if (settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY) {
             HorizontalDivider(
-              color = ObsidianBorder.copy(alpha = 0.6f),
+              color = colors.outline.copy(alpha = 0.6f),
               modifier = Modifier.padding(vertical = 10.dp),
             )
+
+            // Cover Style ("شكل الشخص / كامل الجسم / الوجه فقط / الشاشة كاملة")
+            Text(
+              text = stringResource(R.string.cover_style_title),
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = colors.onSurface,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VisualShieldCoverStyle.entries.take(2).forEach { style ->
+                QualityChip(
+                  label = style.arabicLabel,
+                  selected = settings.visualShieldCoverStyle == style,
+                  onClick = { viewModel.setVisualShieldCoverStyle(style) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("visual_cover_style_${style.id}"),
+                )
+              }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VisualShieldCoverStyle.entries.drop(2).forEach { style ->
+                QualityChip(
+                  label = style.arabicLabel,
+                  selected = settings.visualShieldCoverStyle == style,
+                  onClick = { viewModel.setVisualShieldCoverStyle(style) },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("visual_cover_style_${style.id}"),
+                )
+              }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = settings.visualShieldCoverStyle.arabicDescription,
+              style = MaterialTheme.typography.bodySmall,
+              color = colors.onSurfaceVariant,
+            )
+
+            HorizontalDivider(
+              color = colors.outline.copy(alpha = 0.6f),
+              modifier = Modifier.padding(vertical = 10.dp),
+            )
+
+            SettingsToggleRow(
+              title = stringResource(R.string.modesty_nsfw_toggle_title),
+              description = stringResource(R.string.modesty_nsfw_toggle_desc),
+              checked = settings.modestyNsfwEnabled,
+              onCheckedChange = viewModel::setModestyNsfwEnabled,
+              testTag = "toggle_modesty_nsfw",
+            )
+
+            HorizontalDivider(
+              color = colors.outline.copy(alpha = 0.6f),
+              modifier = Modifier.padding(vertical = 10.dp),
+            )
+
             Text(
               text = stringResource(R.string.visual_strictness_title),
               style = MaterialTheme.typography.bodyMedium,
               fontWeight = FontWeight.SemiBold,
-              color = TextPrimary,
+              color = colors.onSurface,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -215,12 +281,12 @@ fun SettingsScreen(
             Text(
               text = settings.visualShieldStrictness.arabicDescription,
               style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
+              color = colors.onSurfaceVariant,
             )
           }
 
           HorizontalDivider(
-            color = ObsidianBorder.copy(alpha = 0.6f),
+            color = colors.outline.copy(alpha = 0.6f),
             modifier = Modifier.padding(top = 10.dp),
           )
           SettingsToggleRow(
@@ -247,19 +313,19 @@ fun SettingsScreen(
             Text(
               text = stringResource(R.string.whitelist_channels_desc),
               style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
+              color = colors.onSurfaceVariant,
               modifier = Modifier.weight(1f),
             )
             Spacer(modifier = Modifier.width(8.dp))
             OutlinedButton(
               onClick = { showAddChannelDialog = true },
-              border = BorderStroke(1.dp, AcousticEmerald.copy(alpha = 0.65f)),
+              border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)),
               contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
               modifier = Modifier.testTag("add_whitelist_channel_button"),
             ) {
-              Icon(Icons.Filled.Add, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+              Icon(Icons.Filled.Add, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
               Spacer(modifier = Modifier.width(4.dp))
-              Text("إضافة قناة", color = AcousticEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+              Text("إضافة قناة", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
           }
 
@@ -268,7 +334,7 @@ fun SettingsScreen(
             Text(
               text = stringResource(R.string.whitelist_channels_empty),
               style = MaterialTheme.typography.bodySmall,
-              color = TextMuted,
+              color = colors.onSurfaceVariant.copy(alpha = 0.7f),
             )
           } else {
             Spacer(modifier = Modifier.height(10.dp))
@@ -276,8 +342,8 @@ fun SettingsScreen(
               settings.whitelistedChannels.sorted().forEach { channel ->
                 Surface(
                   shape = RoundedCornerShape(10.dp),
-                  color = ObsidianSurfaceElevated,
-                  border = BorderStroke(1.dp, ObsidianBorder),
+                  color = colors.surfaceVariant,
+                  border = BorderStroke(1.dp, colors.outline),
                   modifier = Modifier.fillMaxWidth(),
                 ) {
                   Row(
@@ -294,14 +360,14 @@ fun SettingsScreen(
                       Icon(
                         imageVector = Icons.Filled.VerifiedUser,
                         contentDescription = null,
-                        tint = AcousticEmerald,
+                        tint = colors.primary,
                         modifier = Modifier.size(16.dp),
                       )
                       Spacer(modifier = Modifier.width(8.dp))
                       Text(
                         text = channel,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary,
+                        color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                       )
@@ -313,7 +379,7 @@ fun SettingsScreen(
                       Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "إزالة القناة",
-                        tint = StudioCoral,
+                        tint = colors.error,
                         modifier = Modifier.size(18.dp),
                       )
                     }
@@ -325,12 +391,45 @@ fun SettingsScreen(
         }
       }
 
-      // 3. Audio & AI Isolation Preferences
+      // 3. Audio & AI Isolation Preferences (On-Device Spleeter Primary + Cloud Fallback)
       item(key = "section_ai_audio") {
         SettingsSectionCard(
           icon = Icons.Filled.GraphicEq,
           title = stringResource(R.string.audio_preferences_section_title),
         ) {
+          Text(
+            text = stringResource(R.string.separation_engine_title),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          AudioSeparationEngine.entries.forEachIndexed { index, engine ->
+            UserAgentRadioRow(
+              title = engine.arabicTitle,
+              description = engine.arabicDescription,
+              selected = settings.audioSeparationEngine == engine,
+              onClick = { viewModel.setAudioSeparationEngine(engine) },
+              testTag = "audio_engine_${engine.id}",
+            )
+            if (index < AudioSeparationEngine.entries.lastIndex) {
+              HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
+            }
+          }
+
+          if (settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ModelStatusBanner(
+              readyTitle = "نماذج عزل الموسيقى الفورية جاهزة محلياً (Spleeter ONNX)",
+              downloadingPrefix = "جاري تحميل نماذج عزل الموسيقى (~36 MB)",
+              notDownloadedText = "جاهز لتحميل نماذج عزل الموسيقى المحلية (~36 MB)",
+              state = musiclessModelState,
+              fallbackReady = false,
+              onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
+            )
+          }
+
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.ai_default_toggle_title),
             description = stringResource(R.string.ai_default_toggle_desc),
@@ -338,7 +437,7 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setAiVocalsByDefault,
             testTag = "toggle_ai_vocals_default",
           )
-          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.prefetch_shorts_toggle_title),
             description = stringResource(R.string.prefetch_shorts_toggle_desc),
@@ -346,7 +445,7 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setPrefetchShortsEnabled,
             testTag = "toggle_prefetch_shorts",
           )
-          HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.data_saver_toggle_title),
             description = stringResource(R.string.data_saver_toggle_desc),
@@ -417,14 +516,14 @@ fun SettingsScreen(
             onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SPONSOR, it) },
             testTag = "toggle_sponsorblock_sponsor",
           )
-          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.sponsorblock_selfpromo),
             checked = settings.skipSelfPromo,
             onCheckedChange = { viewModel.setSponsorCategory(SponsorCategory.SELF_PROMO, it) },
             testTag = "toggle_sponsorblock_selfpromo",
           )
-          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.sponsorblock_interaction),
             checked = settings.skipInteraction,
@@ -450,31 +549,31 @@ fun SettingsScreen(
               Text(
                 text = "المساحة المستخدمة حالياً: %.1f MB / 150 MB".format(java.util.Locale.US, cacheMb),
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
+                color = colors.onSurface,
                 fontWeight = FontWeight.Medium,
               )
               Text(
                 text = "تُسرّع تشغيل الفيديوهات ومقاطع الريلز وتُقلّل استهلاك البيانات.",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
+                color = colors.onSurfaceVariant,
               )
             }
             Spacer(modifier = Modifier.width(12.dp))
             OutlinedButton(
               onClick = { viewModel.clearLocalCache() },
-              border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.6f)),
+              border = BorderStroke(1.dp, colors.error.copy(alpha = 0.6f)),
               modifier = Modifier.testTag("clear_local_cache_button"),
             ) {
               Icon(
                 imageVector = Icons.Filled.DeleteSweep,
                 contentDescription = null,
-                tint = StudioCoral,
+                tint = colors.error,
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
               Text(
                 text = "تفريغ",
-                color = StudioCoral,
+                color = colors.error,
                 fontWeight = FontWeight.Bold,
               )
             }
@@ -502,7 +601,7 @@ fun SettingsScreen(
             onClick = { viewModel.setUserAgentMode(WebViewUserAgentMode.FIREFOX_ANDROID) },
             testTag = "ua_firefox_option",
           )
-          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.6f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.pass_cookies_title),
             description = stringResource(R.string.pass_cookies_desc),
@@ -517,8 +616,8 @@ fun SettingsScreen(
       item(key = "version_footer") {
         Surface(
           shape = RoundedCornerShape(14.dp),
-          color = ObsidianSurface,
-          border = BorderStroke(1.dp, ObsidianBorder.copy(alpha = 0.6f)),
+          color = colors.surface,
+          border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.6f)),
           modifier = Modifier
             .fillMaxWidth()
             .clickable {
@@ -541,21 +640,21 @@ fun SettingsScreen(
               Icon(
                 imageVector = Icons.Filled.Security,
                 contentDescription = null,
-                tint = AcousticEmerald,
+                tint = colors.primary,
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(10.dp))
               Text(
                 text = stringResource(R.string.app_version_label),
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
+                color = colors.onSurfaceVariant,
                 fontWeight = FontWeight.Medium,
               )
             }
             Text(
               text = if (settings.hasDeveloperServerOverride) "مخصص" else "جاهز",
               style = MaterialTheme.typography.labelSmall,
-              color = TextMuted,
+              color = colors.onSurfaceVariant.copy(alpha = 0.7f),
             )
           }
         }
@@ -568,9 +667,9 @@ fun SettingsScreen(
     var draftChannel by remember { mutableStateOf("") }
     AlertDialog(
       onDismissRequest = { showAddChannelDialog = false },
-      containerColor = ObsidianSurface,
-      titleContentColor = TextPrimary,
-      textContentColor = TextSecondary,
+      containerColor = colors.surface,
+      titleContentColor = colors.onSurface,
+      textContentColor = colors.onSurfaceVariant,
       title = { Text("إضافة قناة موثوقة", fontWeight = FontWeight.Bold) },
       text = {
         OutlinedTextField(
@@ -579,10 +678,10 @@ fun SettingsScreen(
           label = { Text("اسم القناة أو المعرّف (@handle)") },
           singleLine = true,
           colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = AcousticEmerald,
-            unfocusedBorderColor = ObsidianBorder,
-            focusedTextColor = TextPrimary,
-            unfocusedTextColor = TextPrimary,
+            focusedBorderColor = colors.primary,
+            unfocusedBorderColor = colors.outline,
+            focusedTextColor = colors.onSurface,
+            unfocusedTextColor = colors.onSurface,
           ),
           modifier = Modifier.fillMaxWidth(),
         )
@@ -596,8 +695,8 @@ fun SettingsScreen(
             }
           },
           colors = ButtonDefaults.buttonColors(
-            containerColor = AcousticEmerald,
-            contentColor = AcousticEmeraldDark,
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
           ),
         ) {
           Text("إضافة", fontWeight = FontWeight.Bold)
@@ -605,22 +704,22 @@ fun SettingsScreen(
       },
       dismissButton = {
         TextButton(onClick = { showAddChannelDialog = false }) {
-          Text("إلغاء", color = TextSecondary)
+          Text("إلغاء", color = colors.onSurfaceVariant)
         }
       },
     )
   }
 
-  // Hidden 7-tap Developer Server Override Dialog (never visible to normal users)
+  // Hidden 7-tap Developer Server Override Dialog
   if (showDeveloperDialog) {
     var draftUrl by remember(settings.cloudApiBaseUrl) { mutableStateOf(settings.cloudApiBaseUrl) }
     var draftKey by remember(settings.cloudApiKey) { mutableStateOf(settings.cloudApiKey) }
 
     AlertDialog(
       onDismissRequest = { showDeveloperDialog = false },
-      containerColor = ObsidianSurface,
-      titleContentColor = TextPrimary,
-      textContentColor = TextSecondary,
+      containerColor = colors.surface,
+      titleContentColor = colors.onSurface,
+      textContentColor = colors.onSurfaceVariant,
       title = {
         Text(
           text = stringResource(R.string.developer_server_title),
@@ -635,10 +734,10 @@ fun SettingsScreen(
             label = { Text(stringResource(R.string.cloud_api_url_label)) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = AcousticEmerald,
-              unfocusedBorderColor = ObsidianBorder,
-              focusedTextColor = TextPrimary,
-              unfocusedTextColor = TextPrimary,
+              focusedBorderColor = colors.primary,
+              unfocusedBorderColor = colors.outline,
+              focusedTextColor = colors.onSurface,
+              unfocusedTextColor = colors.onSurface,
             ),
             modifier = Modifier
               .fillMaxWidth()
@@ -651,10 +750,10 @@ fun SettingsScreen(
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = AcousticEmerald,
-              unfocusedBorderColor = ObsidianBorder,
-              focusedTextColor = TextPrimary,
-              unfocusedTextColor = TextPrimary,
+              focusedBorderColor = colors.primary,
+              unfocusedBorderColor = colors.outline,
+              focusedTextColor = colors.onSurface,
+              unfocusedTextColor = colors.onSurface,
             ),
             modifier = Modifier
               .fillMaxWidth()
@@ -669,8 +768,8 @@ fun SettingsScreen(
             showDeveloperDialog = false
           },
           colors = ButtonDefaults.buttonColors(
-            containerColor = AcousticEmerald,
-            contentColor = AcousticEmeraldDark,
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
           ),
           modifier = Modifier.testTag("dev_server_save_button"),
         ) {
@@ -685,14 +784,153 @@ fun SettingsScreen(
               showDeveloperDialog = false
             },
           ) {
-            Text(stringResource(R.string.cloud_api_reset_button), color = StudioCoral)
+            Text(stringResource(R.string.cloud_api_reset_button), color = colors.error)
           }
           TextButton(onClick = { showDeveloperDialog = false }) {
-            Text("إغلاق", color = TextSecondary)
+            Text("إغلاق", color = colors.onSurfaceVariant)
           }
         }
       },
     )
+  }
+}
+
+@Composable
+private fun ModelStatusBanner(
+  readyTitle: String,
+  downloadingPrefix: String,
+  notDownloadedText: String,
+  state: ModelStoreState,
+  fallbackReady: Boolean,
+  onDownloadOrRetry: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  when (state.status) {
+    VerifiedModelStore.Status.READY -> {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.primary.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 10.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Shield,
+            contentDescription = null,
+            tint = colors.primary,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = readyTitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      }
+    }
+
+    VerifiedModelStore.Status.DOWNLOADING -> {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.primary.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 10.dp),
+      ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+          Text(
+            text = "$downloadingPrefix (${state.progressPercent}%)",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.primary,
+            fontWeight = FontWeight.Bold,
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          LinearProgressIndicator(
+            progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(4.dp)
+              .clip(RoundedCornerShape(999.dp)),
+            color = colors.primary,
+            trackColor = colors.surfaceVariant,
+          )
+        }
+      }
+    }
+
+    VerifiedModelStore.Status.FAILED -> {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.error.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 10.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = state.error ?: "تعذّر تحميل النماذج المحلية",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.error,
+            modifier = Modifier.weight(1f),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          TextButton(onClick = onDownloadOrRetry) {
+            Text(stringResource(R.string.retry_download_models), color = colors.primary, fontSize = 11.sp)
+          }
+        }
+      }
+    }
+
+    VerifiedModelStore.Status.NOT_DOWNLOADED -> {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceVariant,
+        border = BorderStroke(1.dp, colors.outline),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 10.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = if (fallbackReady) {
+              "المحرك الاحتياطي المدمج نشط (NudeNet v3) — اضغط لتحميل التظليل الدقيق"
+            } else {
+              notDownloadedText
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          OutlinedButton(
+            onClick = onDownloadOrRetry,
+            border = BorderStroke(1.dp, colors.primary),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+          ) {
+            Icon(Icons.Filled.Download, contentDescription = null, tint = colors.primary, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("تحميل", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
   }
 }
 
@@ -702,10 +940,11 @@ private fun SettingsSectionCard(
   title: String,
   content: @Composable () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   Surface(
     shape = RoundedCornerShape(16.dp),
-    color = ObsidianSurface,
-    border = BorderStroke(1.dp, ObsidianBorder),
+    color = colors.surface,
+    border = BorderStroke(1.dp, colors.outline),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
@@ -713,7 +952,7 @@ private fun SettingsSectionCard(
         Icon(
           imageVector = icon,
           contentDescription = null,
-          tint = AcousticEmerald,
+          tint = colors.primary,
           modifier = Modifier.size(20.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
@@ -721,7 +960,7 @@ private fun SettingsSectionCard(
           text = title,
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
-          color = TextPrimary,
+          color = colors.onSurface,
         )
       }
       Spacer(modifier = Modifier.height(12.dp))
@@ -738,6 +977,7 @@ private fun SettingsToggleRow(
   onCheckedChange: (Boolean) -> Unit,
   testTag: String,
 ) {
+  val colors = MaterialTheme.colorScheme
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -751,7 +991,7 @@ private fun SettingsToggleRow(
       Text(
         text = title,
         style = MaterialTheme.typography.bodyMedium,
-        color = TextPrimary,
+        color = colors.onSurface,
         fontWeight = FontWeight.Medium,
       )
       if (!description.isNullOrBlank()) {
@@ -759,7 +999,7 @@ private fun SettingsToggleRow(
         Text(
           text = description,
           style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
+          color = colors.onSurfaceVariant,
         )
       }
     }
@@ -768,9 +1008,9 @@ private fun SettingsToggleRow(
       checked = checked,
       onCheckedChange = onCheckedChange,
       colors = SwitchDefaults.colors(
-        checkedThumbColor = AcousticEmeraldDark,
-        checkedTrackColor = AcousticEmerald,
-        uncheckedTrackColor = ObsidianSurfaceElevated,
+        checkedThumbColor = colors.onPrimary,
+        checkedTrackColor = colors.primary,
+        uncheckedTrackColor = colors.surfaceVariant,
       ),
     )
   }
@@ -783,11 +1023,12 @@ private fun QualityChip(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.colorScheme
   Surface(
     onClick = onClick,
     shape = RoundedCornerShape(10.dp),
-    color = if (selected) AcousticEmerald.copy(alpha = 0.16f) else ObsidianSurfaceElevated,
-    border = BorderStroke(1.dp, if (selected) AcousticEmerald else ObsidianBorder),
+    color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+    border = BorderStroke(1.dp, if (selected) colors.primary else colors.outline),
     modifier = modifier.height(44.dp),
   ) {
     Row(
@@ -799,7 +1040,7 @@ private fun QualityChip(
     ) {
       Text(
         text = label,
-        color = if (selected) AcousticEmerald else TextPrimary,
+        color = if (selected) colors.primary else colors.onSurface,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         maxLines = 1,
@@ -817,6 +1058,7 @@ private fun UserAgentRadioRow(
   onClick: () -> Unit,
   testTag: String,
 ) {
+  val colors = MaterialTheme.colorScheme
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -829,8 +1071,8 @@ private fun UserAgentRadioRow(
       selected = selected,
       onClick = onClick,
       colors = RadioButtonDefaults.colors(
-        selectedColor = AcousticEmerald,
-        unselectedColor = TextSecondary,
+        selectedColor = colors.primary,
+        unselectedColor = colors.onSurfaceVariant,
       ),
     )
     Spacer(modifier = Modifier.width(6.dp))
@@ -839,12 +1081,12 @@ private fun UserAgentRadioRow(
         text = title,
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.SemiBold,
-        color = TextPrimary,
+        color = colors.onSurface,
       )
       Text(
         text = description,
         style = MaterialTheme.typography.bodySmall,
-        color = TextSecondary,
+        color = colors.onSurfaceVariant,
       )
     }
   }

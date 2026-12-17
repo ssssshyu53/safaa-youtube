@@ -4,14 +4,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettings
+import com.example.data.AppThemeMode
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.player.PlaybackController
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.modesty.ModelStoreState
 import com.example.web.WebViewUserAgentMode
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +42,9 @@ class SettingsViewModel(
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
+  val musiclessModelState: StateFlow<ModelStoreState> = playbackController.musiclessModelState
+  val modestyModelState: StateFlow<ModelStoreState> = playbackController.modestyModelState
+
   private val _feedback = MutableStateFlow(SettingsFeedbackState())
   val feedback: StateFlow<SettingsFeedbackState> = _feedback.asStateFlow()
 
@@ -57,6 +64,29 @@ class SettingsViewModel(
     }
   }
 
+  fun setThemeMode(mode: AppThemeMode) {
+    viewModelScope.launch {
+      settingsRepository.setThemeMode(mode)
+    }
+  }
+
+  fun setAudioSeparationEngine(engine: AudioSeparationEngine) {
+    viewModelScope.launch {
+      settingsRepository.setAudioSeparationEngine(engine)
+      if (engine == AudioSeparationEngine.ON_DEVICE) {
+        playbackController.retryOnDeviceVocalModels()
+      }
+    }
+  }
+
+  fun retryMusiclessModelsDownload() {
+    playbackController.retryOnDeviceVocalModels()
+  }
+
+  fun retryModestyModelsDownload() {
+    playbackController.retryModestyModels()
+  }
+
   fun setVisualShieldMode(mode: VisualShieldMode) {
     viewModelScope.launch {
       visualShieldEngine.clearThumbnailCache()
@@ -68,6 +98,20 @@ class SettingsViewModel(
     viewModelScope.launch {
       visualShieldEngine.clearThumbnailCache()
       settingsRepository.setVisualShieldStrictness(strictness)
+    }
+  }
+
+  fun setVisualShieldCoverStyle(style: VisualShieldCoverStyle) {
+    viewModelScope.launch {
+      visualShieldEngine.clearThumbnailCache()
+      settingsRepository.setVisualShieldCoverStyle(style)
+    }
+  }
+
+  fun setModestyNsfwEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      visualShieldEngine.clearThumbnailCache()
+      settingsRepository.setModestyNsfwEnabled(enabled)
     }
   }
 

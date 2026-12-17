@@ -3,8 +3,6 @@ package com.example.ui.player
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.os.Build
-import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -48,6 +46,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -89,41 +88,34 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalState
 import com.example.data.NewPipeRepository
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.player.AudioMode
+import com.example.player.OnDeviceVocalState
 import com.example.ui.components.ManualVisualOverride
+import com.example.ui.components.SafaaVideoViewport
 import com.example.ui.components.SponsorSeekBar
 import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.home.formatDurationSeconds
 import com.example.ui.home.formatViewsCount
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.SponsorAmber
-import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.ShieldTriggerReason
+import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -135,10 +127,13 @@ fun PlayerScreen(
 ) {
   val context = LocalContext.current
   val activity = context as? Activity
+  val colors = MaterialTheme.colorScheme
 
   val loadState by viewModel.loadState.collectAsStateWithLifecycle()
   val snapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
+  val onDeviceVocalState by viewModel.onDeviceVocalState.collectAsStateWithLifecycle()
+  val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
   val relatedVideos by viewModel.relatedVideos.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
 
@@ -147,7 +142,6 @@ fun PlayerScreen(
   var showQualitySheet by remember { mutableStateOf(false) }
   var doubleTapSeekBadge by remember { mutableStateOf<String?>(null) }
 
-  // Real-time Safaa Visual Shield state (TextureView ref + manual Eye override)
   val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
   val currentVideoId = activeBundle?.videoId
   var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -157,8 +151,15 @@ fun PlayerScreen(
 
   val isChannelWhitelisted = settings.isChannelWhitelisted(activeBundle?.uploaderName)
   val isAiMode = snapshot.audioMode == AudioMode.AI_VOCALS
+  val activeEngine = snapshot.audioEngine
 
-  // Attach real-time 250ms TextureView Dual-Model HaramBlur scanner + hysteresis + API 31+ RenderEffect blur
+  val useSawnCensorSurface = snapshot.hasDashModestyAnalysis &&
+    modestyModelState.status == VerifiedModelStore.Status.READY &&
+    settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY &&
+    !isChannelWhitelisted &&
+    manualVisualOverride != ManualVisualOverride.FORCE_SHOW
+
+  // Fallback TextureView dual-ONNX scanner (for HLS / progressive streams or manual blur)
   VideoVisualShieldEffect(
     playerViewRef = playerViewRef,
     isPlaying = snapshot.isPlaying,
@@ -168,6 +169,7 @@ fun PlayerScreen(
     manualOverride = manualVisualOverride,
     engine = viewModel.visualShieldEngine,
     videoKey = currentVideoId,
+    disabledBySawnSurface = useSawnCensorSurface,
     onShieldActiveChanged = { isVisualShieldActive = it },
     onTriggerReasonChanged = { shieldTriggerReason = it },
   )
@@ -217,11 +219,11 @@ fun PlayerScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBackground)
+      .background(colors.background)
       .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
       .testTag("watch_screen_root"),
   ) {
-    // 1. 16:9 Native TextureView Video Player (fills entire screen in fullscreen landscape)
+    // 1. 16:9 Video Canvas (Sawn EGL Surgical Censor Surface OR Fallback TextureView)
     Box(
       modifier = Modifier
         .fillMaxWidth()
@@ -244,39 +246,24 @@ fun PlayerScreen(
         },
     ) {
       if (loadState is StreamLoadState.Ready || snapshot.currentBundle != null) {
-        AndroidView(
-          factory = { ctx ->
-            val pv = LayoutInflater.from(ctx)
-              .inflate(R.layout.view_safaa_player, null, false) as PlayerView
-            pv.apply {
-              useController = false
-              keepScreenOn = true
-              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-              player = viewModel.playbackController.player
-            }.also { playerViewRef = it }
-          },
-          update = { pv ->
-            if (playerViewRef !== pv) playerViewRef = pv
-            if (pv.player !== viewModel.playbackController.player) {
-              pv.player = viewModel.playbackController.player
-            }
-          },
-          onRelease = { pv ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-              runCatching { pv.setRenderEffect(null) }
-            }
-            pv.player = null
-            if (playerViewRef === pv) playerViewRef = null
-          },
-          modifier = Modifier
-            .fillMaxSize()
-            .testTag("watch_texture_player_view"),
+        SafaaVideoViewport(
+          playbackController = viewModel.playbackController,
+          useSawnCensorSurface = useSawnCensorSurface,
+          videoWidth = snapshot.videoWidth,
+          videoHeight = snapshot.videoHeight,
+          fillCropMode = false,
+          onPlayerViewChanged = { pv -> playerViewRef = pv },
+          modifier = Modifier.fillMaxSize(),
         )
       }
 
-      // Real-Time Visual Shield Veil (audio keeps playing seamlessly underneath!)
+      val showFullVeil = loadState is StreamLoadState.Ready && (
+        manualVisualOverride == ManualVisualOverride.FORCE_BLUR ||
+          (!useSawnCensorSurface && isVisualShieldActive)
+        )
+
       VideoVisualShieldVeil(
-        visible = isVisualShieldActive && loadState is StreamLoadState.Ready,
+        visible = showFullVeil,
         isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
         triggerReason = shieldTriggerReason,
         onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
@@ -293,11 +280,11 @@ fun PlayerScreen(
             contentAlignment = Alignment.Center,
           ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              CircularProgressIndicator(color = AcousticEmerald)
+              CircularProgressIndicator(color = colors.primary)
               Spacer(modifier = Modifier.height(10.dp))
               Text(
                 text = "جاري تجهيز الفيديو...",
-                color = TextPrimary,
+                color = Color.White,
                 style = MaterialTheme.typography.bodySmall,
               )
             }
@@ -313,11 +300,11 @@ fun PlayerScreen(
             contentAlignment = Alignment.Center,
           ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              Icon(Icons.Filled.Warning, contentDescription = null, tint = StudioCoral, modifier = Modifier.size(34.dp))
+              Icon(Icons.Filled.Warning, contentDescription = null, tint = colors.error, modifier = Modifier.size(34.dp))
               Spacer(modifier = Modifier.height(8.dp))
               Text(
                 text = s.message,
-                color = TextPrimary,
+                color = Color.White,
                 style = MaterialTheme.typography.bodySmall,
                 textAlign = TextAlign.Center,
               )
@@ -325,8 +312,8 @@ fun PlayerScreen(
               Button(
                 onClick = { viewModel.retryLoad() },
                 colors = ButtonDefaults.buttonColors(
-                  containerColor = AcousticEmerald,
-                  contentColor = AcousticEmeraldDark,
+                  containerColor = colors.primary,
+                  contentColor = colors.onPrimary,
                 ),
                 modifier = Modifier.testTag("watch_retry_button"),
               ) {
@@ -341,41 +328,57 @@ fun PlayerScreen(
         is StreamLoadState.Ready -> Unit
       }
 
-      // Cloud AI Waiting / Fallback Upload Prompt Overlay inside Player
-      val currentCloudState = cloudVocalState
-      val isCloudWaiting = isAiMode && (
-        currentCloudState is CloudVocalState.CheckingCache ||
-          currentCloudState is CloudVocalState.ServerProcessing ||
-          currentCloudState is CloudVocalState.QueuedLongVideo ||
-          currentCloudState is CloudVocalState.FallbackUploadRequired ||
-          currentCloudState is CloudVocalState.FallbackUploading
-        )
-      if (isCloudWaiting && loadState is StreamLoadState.Ready) {
-        val statusMsg = when (currentCloudState) {
-          is CloudVocalState.CheckingCache -> currentCloudState.message
-          is CloudVocalState.ServerProcessing -> currentCloudState.message
-          is CloudVocalState.QueuedLongVideo -> currentCloudState.message
-          is CloudVocalState.FallbackUploadRequired -> currentCloudState.message
-          is CloudVocalState.FallbackUploading -> currentCloudState.message
-          else -> ""
+      // On-Device Spleeter OR Cloud Vocal Waiting Overlay
+      val isCloudWaiting = isAiMode &&
+        activeEngine == AudioSeparationEngine.CLOUD_HLS &&
+        (
+          cloudVocalState is CloudVocalState.CheckingCache ||
+            cloudVocalState is CloudVocalState.ServerProcessing ||
+            cloudVocalState is CloudVocalState.QueuedLongVideo ||
+            cloudVocalState is CloudVocalState.FallbackUploadRequired ||
+            cloudVocalState is CloudVocalState.FallbackUploading
+          )
+      val isOnDeviceWaiting = isAiMode &&
+        activeEngine == AudioSeparationEngine.ON_DEVICE &&
+        (
+          onDeviceVocalState is OnDeviceVocalState.DownloadingModels ||
+            onDeviceVocalState is OnDeviceVocalState.PreparingAudio
+          )
+
+      if ((isCloudWaiting || isOnDeviceWaiting) && loadState is StreamLoadState.Ready) {
+        val statusMsg = when {
+          isOnDeviceWaiting -> when (val ds = onDeviceVocalState) {
+            is OnDeviceVocalState.DownloadingModels ->
+              "جاري تحميل نماذج عزل الموسيقى المحلية (${ds.progressPercent}%)..."
+            is OnDeviceVocalState.PreparingAudio ->
+              "جاري عزل الموسيقى فورياً على جهازك (صَون AI)..."
+            else -> ""
+          }
+          else -> when (val cs = cloudVocalState) {
+            is CloudVocalState.CheckingCache -> cs.message
+            is CloudVocalState.ServerProcessing -> cs.message
+            is CloudVocalState.QueuedLongVideo -> cs.message
+            is CloudVocalState.FallbackUploadRequired -> cs.message
+            is CloudVocalState.FallbackUploading -> cs.message
+            else -> ""
+          }
         }
-        val colorScheme = MaterialTheme.colorScheme
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .background(colorScheme.background.copy(alpha = 0.80f))
+            .background(Color.Black.copy(alpha = 0.78f))
             .padding(horizontal = 16.dp),
           contentAlignment = Alignment.Center,
         ) {
           Surface(
             shape = RoundedCornerShape(16.dp),
-            color = colorScheme.surface.copy(alpha = 0.94f),
+            color = colors.surface.copy(alpha = 0.95f),
             border = BorderStroke(
               width = 1.dp,
-              color = if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
-                colorScheme.tertiary.copy(alpha = 0.55f)
+              color = if (isCloudWaiting && cloudVocalState is CloudVocalState.FallbackUploadRequired) {
+                colors.tertiary.copy(alpha = 0.55f)
               } else {
-                colorScheme.primary.copy(alpha = 0.40f)
+                colors.primary.copy(alpha = 0.45f)
               },
             ),
             modifier = Modifier.fillMaxWidth(0.92f),
@@ -388,13 +391,14 @@ fun PlayerScreen(
             ) {
               Text(
                 text = statusMsg,
-                color = colorScheme.onSurface,
+                color = colors.onSurface,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
               )
               Spacer(modifier = Modifier.height(10.dp))
-              if (currentCloudState is CloudVocalState.FallbackUploadRequired) {
+              val fallbackUploadRequired = cloudVocalState as? CloudVocalState.FallbackUploadRequired
+              if (isCloudWaiting && fallbackUploadRequired != null) {
                 Row(
                   horizontalArrangement = Arrangement.spacedBy(8.dp),
                   verticalAlignment = Alignment.CenterVertically,
@@ -402,8 +406,8 @@ fun PlayerScreen(
                   Button(
                     onClick = { viewModel.confirmLargeFallbackUpload() },
                     colors = ButtonDefaults.buttonColors(
-                      containerColor = colorScheme.primary,
-                      contentColor = colorScheme.onPrimary,
+                      containerColor = colors.primary,
+                      contentColor = colors.onPrimary,
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("watch_confirm_fallback_upload_button"),
@@ -411,34 +415,41 @@ fun PlayerScreen(
                     Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                      text = "رفع الصوت (~${currentCloudState.estimatedSizeMb} MB)",
+                      text = "رفع الصوت (~${fallbackUploadRequired.estimatedSizeMb} MB)",
                       fontSize = 12.sp,
                       fontWeight = FontWeight.Bold,
                     )
                   }
                   OutlinedButton(
                     onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                    border = BorderStroke(1.dp, colorScheme.outline),
+                    border = BorderStroke(1.dp, colors.outline),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                   ) {
-                    Text("الصوت الأصلي", color = colorScheme.onSurface, fontSize = 12.sp)
+                    Text("الصوت الأصلي", color = colors.onSurface, fontSize = 12.sp)
                   }
                 }
               } else {
-                if (currentCloudState is CloudVocalState.FallbackUploading) {
+                val explicitPercent: Int? = when {
+                  isOnDeviceWaiting && onDeviceVocalState is OnDeviceVocalState.DownloadingModels ->
+                    (onDeviceVocalState as OnDeviceVocalState.DownloadingModels).progressPercent
+                  isCloudWaiting && cloudVocalState is CloudVocalState.FallbackUploading ->
+                    (cloudVocalState as CloudVocalState.FallbackUploading).progressPercent
+                  else -> null
+                }
+                if (explicitPercent != null) {
                   LinearProgressIndicator(
-                    progress = { (currentCloudState.progressPercent / 100f).coerceIn(0f, 1f) },
+                    progress = { (explicitPercent / 100f).coerceIn(0f, 1f) },
                     modifier = Modifier
                       .fillMaxWidth()
                       .height(4.dp)
                       .clip(RoundedCornerShape(999.dp)),
-                    color = colorScheme.primary,
-                    trackColor = colorScheme.surfaceVariant,
+                    color = colors.primary,
+                    trackColor = colors.surfaceVariant,
                   )
                   Spacer(modifier = Modifier.height(4.dp))
                   Text(
-                    text = "${currentCloudState.progressPercent}%",
-                    color = colorScheme.onSurfaceVariant,
+                    text = "$explicitPercent%",
+                    color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                   )
@@ -448,22 +459,22 @@ fun PlayerScreen(
                       .fillMaxWidth()
                       .height(4.dp)
                       .clip(RoundedCornerShape(999.dp)),
-                    color = colorScheme.primary,
-                    trackColor = colorScheme.surfaceVariant,
+                    color = colors.primary,
+                    trackColor = colors.surfaceVariant,
                   )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                   onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                  border = BorderStroke(1.dp, colorScheme.outline),
+                  border = BorderStroke(1.dp, colors.outline),
                   contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                   modifier = Modifier.testTag("watch_play_original_now_button"),
                 ) {
-                  Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                  Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(16.dp))
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(
                     text = stringResource(R.string.play_original_now),
-                    color = colorScheme.onSurface,
+                    color = colors.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -474,8 +485,39 @@ fun PlayerScreen(
         }
       }
 
-      // Double-tap ±10s seek visual badge
-      androidx.compose.animation.AnimatedVisibility(
+      // Active Sawn Surgical Shield subtle pill indicator
+      if (useSawnCensorSurface && !showFullVeil && loadState is StreamLoadState.Ready) {
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = Color.Black.copy(alpha = 0.62f),
+          border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(start = 10.dp, top = 10.dp),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Shield,
+              contentDescription = null,
+              tint = colors.primary,
+              modifier = Modifier.size(13.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = "صَون البصري",
+              color = Color.White,
+              fontSize = 10.sp,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+
+      // Double-tap ±10s seek badge
+      AnimatedVisibility(
         visible = doubleTapSeekBadge != null,
         enter = fadeIn(),
         exit = fadeOut(),
@@ -495,9 +537,9 @@ fun PlayerScreen(
       }
 
       // Buffering Spinner
-      if (snapshot.isBuffering && !isCloudWaiting && loadState is StreamLoadState.Ready) {
+      if (snapshot.isBuffering && !isCloudWaiting && !isOnDeviceWaiting && loadState is StreamLoadState.Ready) {
         CircularProgressIndicator(
-          color = AcousticEmerald,
+          color = colors.primary,
           strokeWidth = 3.dp,
           modifier = Modifier
             .size(36.dp)
@@ -506,8 +548,8 @@ fun PlayerScreen(
       }
 
       // Transport Controls Overlay
-      androidx.compose.animation.AnimatedVisibility(
-        visible = showControls && !isCloudWaiting && loadState is StreamLoadState.Ready,
+      AnimatedVisibility(
+        visible = showControls && !isCloudWaiting && !isOnDeviceWaiting && loadState is StreamLoadState.Ready,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize(),
@@ -525,7 +567,6 @@ fun PlayerScreen(
               )
             ),
         ) {
-          // Top bar inside player: Minimize / Back + Quick-Touch Visual Shield Eye + Quality
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -553,23 +594,18 @@ fun PlayerScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              // Quick-Touch Manual Blur/Reveal Eye Button (Obsidian Dark + Emerald Theme)
-              val overlayScheme = MaterialTheme.colorScheme
+              val isProtectedNow = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
               Surface(
-                onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+                onClick = { manualVisualOverride = manualVisualOverride.next(isProtectedNow) },
                 shape = CircleShape,
-                color = if (isVisualShieldActive) {
-                  overlayScheme.primary
+                color = if (isProtectedNow) {
+                  colors.primary
                 } else {
-                  overlayScheme.surface.copy(alpha = 0.82f)
+                  colors.surface.copy(alpha = 0.85f)
                 },
                 border = BorderStroke(
                   width = 1.dp,
-                  color = if (isVisualShieldActive) {
-                    overlayScheme.primary
-                  } else {
-                    overlayScheme.outline.copy(alpha = 0.75f)
-                  },
+                  color = if (isProtectedNow) colors.primary else colors.outline,
                 ),
                 modifier = Modifier
                   .size(48.dp)
@@ -577,9 +613,9 @@ fun PlayerScreen(
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
-                    imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    imageVector = if (isProtectedNow) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
-                    tint = if (isVisualShieldActive) overlayScheme.onPrimary else overlayScheme.onSurface,
+                    tint = if (isProtectedNow) colors.onPrimary else colors.onSurface,
                     modifier = Modifier.size(20.dp),
                   )
                 }
@@ -596,7 +632,7 @@ fun PlayerScreen(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
-                    Icon(Icons.Filled.HighQuality, contentDescription = null, tint = AcousticEmerald, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.HighQuality, contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                       text = snapshot.selectedVideoQuality?.label ?: "HD",
@@ -610,7 +646,6 @@ fun PlayerScreen(
             }
           }
 
-          // Center transport buttons (-10s, Play/Pause, +10s)
           Row(
             modifier = Modifier.align(Alignment.Center),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -632,13 +667,13 @@ fun PlayerScreen(
               modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(AcousticEmerald)
+                .background(colors.primary)
                 .testTag("play_pause_button"),
             ) {
               Icon(
                 imageVector = if (snapshot.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = stringResource(R.string.play_pause_desc),
-                tint = AcousticEmeraldDark,
+                tint = colors.onPrimary,
                 modifier = Modifier.size(32.dp),
               )
             }
@@ -655,7 +690,6 @@ fun PlayerScreen(
             }
           }
 
-          // Bottom timeline + Fullscreen toggle
           Column(
             modifier = Modifier
               .fillMaxWidth()
@@ -702,8 +736,8 @@ fun PlayerScreen(
       if (skipped != null) {
         Surface(
           shape = RoundedCornerShape(12.dp),
-          color = ObsidianSurface.copy(alpha = 0.94f),
-          border = BorderStroke(1.dp, SponsorAmber),
+          color = colors.surface.copy(alpha = 0.94f),
+          border = BorderStroke(1.dp, colors.tertiary),
           modifier = Modifier
             .align(Alignment.TopCenter)
             .padding(top = 52.dp, start = 16.dp, end = 16.dp),
@@ -714,28 +748,27 @@ fun PlayerScreen(
           ) {
             Text(
               text = "${stringResource(R.string.sponsorblock_skipped_prefix)}: ${skipped.segment.category.arabicLabel}",
-              color = TextPrimary,
+              color = colors.onSurface,
               fontSize = 12.sp,
             )
             Spacer(modifier = Modifier.width(8.dp))
             TextButton(onClick = { viewModel.undoSponsorSkip() }) {
-              Text(stringResource(R.string.sponsorblock_undo), color = SponsorAmber, fontWeight = FontWeight.Bold)
+              Text(stringResource(R.string.sponsorblock_undo), color = colors.tertiary, fontWeight = FontWeight.Bold)
             }
           }
         }
       }
     }
 
-    // 2. Below-Player YouTube Watch Details + Safaa AI Action Bar + Related Videos (hidden in fullscreen)
+    // 2. Below-Player YouTube Watch Details + Safaa AI Action Bar + Related Videos (Light/Dark theme aware!)
     if (!isFullscreen) {
       LazyColumn(
         modifier = Modifier
           .fillMaxSize()
-          .background(ObsidianBackground)
+          .background(colors.background)
           .testTag("watch_details_and_related_list"),
         contentPadding = PaddingValues(bottom = 24.dp),
       ) {
-        // Video Title & Channel Row + Whitelist Channel Button
         item(key = "watch_header") {
           Column(
             modifier = Modifier
@@ -746,7 +779,7 @@ fun PlayerScreen(
               text = activeBundle?.title?.ifBlank { "جاري تحميل العنوان..." } ?: "جاري تحميل الفيديو...",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
-              color = TextPrimary,
+              color = colors.onBackground,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
@@ -756,12 +789,12 @@ fun PlayerScreen(
                 modifier = Modifier
                   .size(34.dp)
                   .clip(CircleShape)
-                  .background(ObsidianSurfaceElevated),
+                  .background(colors.surfaceVariant),
                 contentAlignment = Alignment.Center,
               ) {
                 Text(
                   text = activeBundle?.uploaderName?.firstOrNull()?.toString() ?: "ص",
-                  color = AcousticEmerald,
+                  color = colors.primary,
                   fontWeight = FontWeight.Bold,
                 )
               }
@@ -771,28 +804,32 @@ fun PlayerScreen(
                   text = activeBundle?.uploaderName.orEmpty(),
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.SemiBold,
-                  color = TextPrimary,
+                  color = colors.onBackground,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = if (isAiMode) "وضع صفاء AI نشط · بدون إعلانات" else "الصوت الأصلي نشط · بدون إعلانات",
+                  text = when {
+                    !isAiMode -> "الصوت الأصلي نشط · بدون إعلانات"
+                    activeEngine == AudioSeparationEngine.ON_DEVICE ->
+                      "عزل محلي فوري نشط (صَون AI) · بدون إعلانات"
+                    else -> "وضع صفاء السحابي نشط · بدون إعلانات"
+                  },
                   style = MaterialTheme.typography.bodySmall,
-                  color = if (isAiMode) AcousticEmerald else TextSecondary,
+                  color = if (isAiMode) colors.primary else colors.onSurfaceVariant,
                 )
               }
 
-              // Direct Whitelist Channel button ("إضافة قناة موثوقة" / "قناة موثوقة ✓")
               val channelName = activeBundle?.uploaderName.orEmpty()
               if (channelName.isNotBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                   onClick = { viewModel.toggleWhitelistChannel(channelName) },
                   shape = RoundedCornerShape(999.dp),
-                  color = if (isChannelWhitelisted) AcousticEmerald.copy(alpha = 0.18f) else ObsidianSurfaceElevated,
+                  color = if (isChannelWhitelisted) colors.primary.copy(alpha = 0.18f) else colors.surfaceVariant,
                   border = BorderStroke(
                     1.dp,
-                    if (isChannelWhitelisted) AcousticEmerald else ObsidianBorder,
+                    if (isChannelWhitelisted) colors.primary else colors.outline,
                   ),
                   modifier = Modifier.testTag("watch_whitelist_channel_button"),
                 ) {
@@ -803,7 +840,7 @@ fun PlayerScreen(
                     Icon(
                       imageVector = Icons.Filled.VerifiedUser,
                       contentDescription = null,
-                      tint = if (isChannelWhitelisted) AcousticEmerald else TextSecondary,
+                      tint = if (isChannelWhitelisted) colors.primary else colors.onSurfaceVariant,
                       modifier = Modifier.size(15.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -813,7 +850,7 @@ fun PlayerScreen(
                       } else {
                         stringResource(R.string.add_trusted_channel_action)
                       },
-                      color = if (isChannelWhitelisted) AcousticEmerald else TextPrimary,
+                      color = if (isChannelWhitelisted) colors.primary else colors.onSurface,
                       fontSize = 11.sp,
                       fontWeight = FontWeight.SemiBold,
                     )
@@ -824,11 +861,11 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Primary YouTube-Style Action Bar: [بدون موسيقى (صفاء AI) | الصوت الأصلي]
+            // Primary Audio Mode Switch: [بدون موسيقى (صفاء AI) | الصوت الأصلي]
             Surface(
               shape = RoundedCornerShape(14.dp),
-              color = ObsidianSurface,
-              border = BorderStroke(1.dp, ObsidianBorder),
+              color = colors.surface,
+              border = BorderStroke(1.dp, colors.outline),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Row(
@@ -840,7 +877,7 @@ fun PlayerScreen(
                 Surface(
                   onClick = { viewModel.setAudioMode(AudioMode.AI_VOCALS) },
                   shape = RoundedCornerShape(10.dp),
-                  color = if (isAiMode) AcousticEmerald else Color.Transparent,
+                  color = if (isAiMode) colors.primary else Color.Transparent,
                   modifier = Modifier
                     .weight(1.25f)
                     .height(48.dp)
@@ -854,13 +891,13 @@ fun PlayerScreen(
                     Icon(
                       imageVector = Icons.Filled.GraphicEq,
                       contentDescription = null,
-                      tint = if (isAiMode) AcousticEmeraldDark else TextSecondary,
+                      tint = if (isAiMode) colors.onPrimary else colors.onSurfaceVariant,
                       modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                       text = stringResource(R.string.mode_ai_vocals),
-                      color = if (isAiMode) AcousticEmeraldDark else TextPrimary,
+                      color = if (isAiMode) colors.onPrimary else colors.onSurface,
                       fontWeight = FontWeight.Bold,
                       fontSize = 12.sp,
                       maxLines = 1,
@@ -872,8 +909,8 @@ fun PlayerScreen(
                 Surface(
                   onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
                   shape = RoundedCornerShape(10.dp),
-                  color = if (!isAiMode) ObsidianSurfaceElevated else Color.Transparent,
-                  border = if (!isAiMode) BorderStroke(1.dp, TextSecondary.copy(alpha = 0.4f)) else null,
+                  color = if (!isAiMode) colors.surfaceVariant else Color.Transparent,
+                  border = if (!isAiMode) BorderStroke(1.dp, colors.onSurfaceVariant.copy(alpha = 0.4f)) else null,
                   modifier = Modifier
                     .weight(0.85f)
                     .height(48.dp)
@@ -887,13 +924,13 @@ fun PlayerScreen(
                     Icon(
                       imageVector = Icons.Filled.MusicNote,
                       contentDescription = null,
-                      tint = if (!isAiMode) TextPrimary else TextSecondary,
+                      tint = if (!isAiMode) colors.onSurface else colors.onSurfaceVariant,
                       modifier = Modifier.size(17.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                       text = stringResource(R.string.mode_original_audio),
-                      color = if (!isAiMode) TextPrimary else TextSecondary,
+                      color = if (!isAiMode) colors.onSurface else colors.onSurfaceVariant,
                       fontWeight = FontWeight.SemiBold,
                       fontSize = 12.sp,
                       maxLines = 1,
@@ -906,26 +943,22 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Secondary YouTube Action Pills: Manual Blur Eye + Quality + Share
+            // Secondary Action Pills: Manual Visual Eye + Quality + Share
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              val actionScheme = MaterialTheme.colorScheme
+              val isShieldPillActive = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
               Surface(
-                onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+                onClick = { manualVisualOverride = manualVisualOverride.next(isShieldPillActive) },
                 shape = RoundedCornerShape(999.dp),
-                color = if (isVisualShieldActive) {
-                  actionScheme.primaryContainer
-                } else {
-                  actionScheme.surfaceVariant
-                },
+                color = if (isShieldPillActive) colors.primaryContainer else colors.surfaceVariant,
                 border = BorderStroke(
                   width = 1.dp,
-                  color = if (isVisualShieldActive) actionScheme.primary else actionScheme.outline,
+                  color = if (isShieldPillActive) colors.primary else colors.outline,
                 ),
                 modifier = Modifier
-                  .height(48.dp)
+                  .height(44.dp)
                   .testTag("watch_action_visual_toggle"),
               ) {
                 Row(
@@ -933,15 +966,15 @@ fun PlayerScreen(
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Icon(
-                    imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    imageVector = if (isShieldPillActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = null,
-                    tint = if (isVisualShieldActive) actionScheme.primary else actionScheme.onSurface,
+                    tint = if (isShieldPillActive) colors.primary else colors.onSurface,
                     modifier = Modifier.size(17.dp),
                   )
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
-                    text = if (isVisualShieldActive) "مموه" else "تمويه",
-                    color = if (isVisualShieldActive) actionScheme.primary else actionScheme.onSurface,
+                    text = if (isShieldPillActive) "محجوب" else "تمويه",
+                    color = if (isShieldPillActive) colors.primary else colors.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -951,20 +984,21 @@ fun PlayerScreen(
               Surface(
                 onClick = { showQualitySheet = true },
                 shape = RoundedCornerShape(999.dp),
-                color = ObsidianSurfaceElevated,
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.outline),
                 modifier = Modifier
-                  .height(42.dp)
+                  .height(44.dp)
                   .testTag("watch_quality_button"),
               ) {
                 Row(
                   modifier = Modifier.padding(horizontal = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Icon(Icons.Filled.HighQuality, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
+                  Icon(Icons.Filled.HighQuality, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(18.dp))
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
                     text = snapshot.selectedVideoQuality?.label ?: "الجودة",
-                    color = TextPrimary,
+                    color = colors.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -984,20 +1018,21 @@ fun PlayerScreen(
                   }
                 },
                 shape = RoundedCornerShape(999.dp),
-                color = ObsidianSurfaceElevated,
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.outline),
                 modifier = Modifier
-                  .height(42.dp)
+                  .height(44.dp)
                   .testTag("watch_share_button"),
               ) {
                 Row(
                   modifier = Modifier.padding(horizontal = 12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Icon(Icons.Filled.Share, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(17.dp))
+                  Icon(Icons.Filled.Share, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(17.dp))
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
                     text = stringResource(R.string.share_video_action),
-                    color = TextPrimary,
+                    color = colors.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -1005,20 +1040,29 @@ fun PlayerScreen(
               }
             }
 
-            // Cloud Vocal Error Banner (with instant Retry & Original Audio buttons)
-            if (isAiMode && cloudVocalState is CloudVocalState.Error) {
-              val errState = cloudVocalState as CloudVocalState.Error
+            // On-Device OR Cloud Vocal Error Banner
+            val activeErrorMsg = when {
+              isAiMode && activeEngine == AudioSeparationEngine.ON_DEVICE &&
+                onDeviceVocalState is OnDeviceVocalState.Error ->
+                (onDeviceVocalState as OnDeviceVocalState.Error).message
+              isAiMode && activeEngine == AudioSeparationEngine.CLOUD_HLS &&
+                cloudVocalState is CloudVocalState.Error ->
+                (cloudVocalState as CloudVocalState.Error).message
+              else -> null
+            }
+
+            if (activeErrorMsg != null) {
               Spacer(modifier = Modifier.height(10.dp))
               Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = StudioCoral.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.45f)),
+                color = colors.error.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth(),
               ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                   Text(
-                    text = errState.message,
-                    color = TextPrimary,
+                    text = activeErrorMsg,
+                    color = colors.onSurface,
                     style = MaterialTheme.typography.bodySmall,
                   )
                   Spacer(modifier = Modifier.height(8.dp))
@@ -1026,8 +1070,8 @@ fun PlayerScreen(
                     Button(
                       onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
                       colors = ButtonDefaults.buttonColors(
-                        containerColor = AcousticEmerald,
-                        contentColor = AcousticEmeraldDark,
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
                       ),
                       contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
@@ -1035,20 +1079,31 @@ fun PlayerScreen(
                     }
                     OutlinedButton(
                       onClick = { viewModel.retryCloudVocalSeparation() },
-                      border = BorderStroke(1.dp, ObsidianBorder),
+                      border = BorderStroke(1.dp, colors.outline),
                       contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                      Text("إعادة المحاولة", color = TextPrimary, fontSize = 12.sp)
+                      Text("إعادة المحاولة", color = colors.onSurface, fontSize = 12.sp)
                     }
                   }
                 }
               }
-            } else if (isAiMode && cloudVocalState is CloudVocalState.Ready) {
+            } else if (isAiMode && activeEngine == AudioSeparationEngine.ON_DEVICE &&
+              onDeviceVocalState is OnDeviceVocalState.Active
+            ) {
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = "✨ عزل محلي فوري نشط (صَون Spleeter ONNX)",
+                color = colors.primary,
+                style = MaterialTheme.typography.labelSmall,
+              )
+            } else if (isAiMode && activeEngine == AudioSeparationEngine.CLOUD_HLS &&
+              cloudVocalState is CloudVocalState.Ready
+            ) {
               val readyState = cloudVocalState as CloudVocalState.Ready
               Spacer(modifier = Modifier.height(8.dp))
               Text(
                 text = if (readyState.fromCache) "✨ تم التشغيل الفوري من الكاش السحابي (صفاء V4)" else "✨ تم العزل السحابي بنجاح (صفاء V4)",
-                color = AcousticEmerald,
+                color = colors.primary,
                 style = MaterialTheme.typography.labelSmall,
               )
             }
@@ -1058,22 +1113,22 @@ fun PlayerScreen(
               Spacer(modifier = Modifier.height(8.dp))
               Text(
                 text = playerErr,
-                color = StudioCoral,
+                color = colors.error,
                 style = MaterialTheme.typography.bodySmall,
               )
             }
           }
-          HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.7f))
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
         }
 
-        // Native Related Videos Section ("الفيديوهات المقترحة") with Blur-First Visual Shield
+        // Native Related Videos Section ("الفيديوهات المقترحة")
         if (relatedVideos.isNotEmpty()) {
           item(key = "related_header") {
             Text(
               text = stringResource(R.string.related_videos_title),
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
-              color = TextPrimary,
+              color = colors.onBackground,
               modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             )
           }
@@ -1084,6 +1139,8 @@ fun PlayerScreen(
               visualShieldEngine = viewModel.visualShieldEngine,
               visualShieldMode = settings.visualShieldMode,
               visualShieldStrictness = settings.visualShieldStrictness,
+              coverStyle = settings.visualShieldCoverStyle,
+              nsfwEnabled = settings.modestyNsfwEnabled,
               channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
               onClick = {
                 if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
@@ -1118,9 +1175,12 @@ private fun RelatedVideoRow(
   visualShieldEngine: SafaaVisualShieldEngine,
   visualShieldMode: VisualShieldMode,
   visualShieldStrictness: VisualShieldStrictness,
+  coverStyle: VisualShieldCoverStyle,
+  nsfwEnabled: Boolean,
   channelWhitelisted: Boolean,
   onClick: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -1134,7 +1194,7 @@ private fun RelatedVideoRow(
         .width(156.dp)
         .aspectRatio(16f / 9f)
         .clip(RoundedCornerShape(10.dp))
-        .background(ObsidianSurface),
+        .background(colors.surface),
     ) {
       VisualShieldThumbnail(
         imageUrl = video.thumbnailUrl,
@@ -1142,6 +1202,8 @@ private fun RelatedVideoRow(
         engine = visualShieldEngine,
         mode = visualShieldMode,
         strictness = visualShieldStrictness,
+        coverStyle = coverStyle,
+        nsfwEnabled = nsfwEnabled,
         channelWhitelisted = channelWhitelisted,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize(),
@@ -1172,7 +1234,7 @@ private fun RelatedVideoRow(
         text = video.title,
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.SemiBold,
-        color = TextPrimary,
+        color = colors.onBackground,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
@@ -1181,7 +1243,7 @@ private fun RelatedVideoRow(
         Text(
           text = video.uploaderName,
           style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
+          color = colors.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1190,7 +1252,7 @@ private fun RelatedVideoRow(
         Text(
           text = formatViewsCount(video.viewCount),
           style = MaterialTheme.typography.labelSmall,
-          color = TextSecondary,
+          color = colors.onSurfaceVariant,
         )
       }
     }
@@ -1205,10 +1267,11 @@ private fun WatchQualityBottomSheet(
   onSelect: (VideoQualityOption) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   ModalBottomSheet(
     onDismissRequest = onDismiss,
-    containerColor = ObsidianSurface,
-    contentColor = TextPrimary,
+    containerColor = colors.surface,
+    contentColor = colors.onSurface,
   ) {
     Column(
       modifier = Modifier
@@ -1219,7 +1282,7 @@ private fun WatchQualityBottomSheet(
         text = stringResource(R.string.video_quality_title),
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
-        color = TextPrimary,
+        color = colors.onSurface,
       )
       Spacer(modifier = Modifier.height(12.dp))
       options.forEach { option ->
@@ -1227,8 +1290,8 @@ private fun WatchQualityBottomSheet(
         Surface(
           onClick = { onSelect(option) },
           shape = RoundedCornerShape(12.dp),
-          color = if (isSelected) AcousticEmerald.copy(alpha = 0.16f) else ObsidianSurfaceElevated,
-          border = BorderStroke(1.dp, if (isSelected) AcousticEmerald else ObsidianBorder),
+          color = if (isSelected) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+          border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outline),
           modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
@@ -1240,12 +1303,12 @@ private fun WatchQualityBottomSheet(
           ) {
             Text(
               text = option.label,
-              color = if (isSelected) AcousticEmerald else TextPrimary,
+              color = if (isSelected) colors.primary else colors.onSurface,
               fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             )
             Text(
               text = if (isSelected) "نشطة" else option.codec.take(14),
-              color = if (isSelected) AcousticEmerald else TextSecondary,
+              color = if (isSelected) colors.primary else colors.onSurfaceVariant,
               style = MaterialTheme.typography.labelMedium,
             )
           }

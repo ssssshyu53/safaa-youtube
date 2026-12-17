@@ -41,7 +41,16 @@
     <string name="cloud_api_key_label">مفتاح الوصول (X-Safaa-Key)</string>
     <string name="cloud_api_save_button">حفظ</string>
     <string name="cloud_api_reset_button">استعادة الافتراضي</string>
-    <string name="app_version_label">صفاء — الإصدار 5.0.0</string>
+    <string name="app_version_label">صفاء — الإصدار 6.0.0</string>
+    <string name="theme_section_title">المظهر (الوضع الليلي / النهاري)</string>
+    <string name="theme_dark_label">ليلي</string>
+    <string name="theme_light_label">نهاري</string>
+    <string name="theme_system_label">تلقائي</string>
+    <string name="separation_engine_title">محرك عزل الموسيقى</string>
+    <string name="cover_style_title">أسلوب التظليل البصري (صَون)</string>
+    <string name="modesty_nsfw_toggle_title">حجب المشاهد غير اللائقة تلقائياً (NSFW)</string>
+    <string name="modesty_nsfw_toggle_desc">يفحص المشاهد بنموذج ذكاء اصطناعي محلي ويُظلّل الشاشة فوراً عند رصد أي محتوى غير لائق.</string>
+    <string name="retry_download_models">إعادة تحميل النماذج</string>
     <string name="visual_shield_section_title">صفاء البصري (حجب النساء والمشاهد — مثل HaramBlur)</string>
     <string name="visual_shield_toggle_title">وضع التمويه البصري</string>
     <string name="visual_shield_toggle_desc">يعمل 100% محلياً عبر نماذج NudeNet v3 و InsightFace و Google ML Kit لحجب النساء والمشاهد غير اللائقة فوراً بدون رفع أي صورة.</string>

@@ -156,13 +156,14 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.0-${{ github.run_number }}
-          name: "Safaa v5.0.0 HaramBlur AI + Cloud HLS (Build #${{ github.run_number }})"
+          tag_name: v6.0.0-${{ github.run_number }}
+          name: "Safaa v6.0.0 Sawn ONNX Audio + Surgical Modesty Shield + Light Mode (Build #${{ github.run_number }})"
           body: |
-            ## Safaa v5.0.0 — HaramBlur Dual-Model Visual Shield + Cloud BS-RoFormer HLS
-            - Real 100% on-device Woman & Awrah Blocking Engine (`NudeNet v3 320n.onnx` + `InsightFace genderage.onnx` + `ML Kit`) enabled by default with Balanced / Strict / Ultra levels.
-            - 16KB-aligned (`0x4000`) ONNX Runtime 1.22.0 verified in CI.
-            - Fixed audio music-leak in `AI_VOCALS` mode (`FilteringMediaSource`), cookie privacy enforcement, Shorts/WebView lifecycle resume, and cancellable OkHttp calls.
+            ## Safaa v6.0.0 — On-Device Musicless + Surgical Modesty Shield + Light Mode
+            - Real-time on-device vocal isolation powered by Spleeter 2-stem ONNX (`MusiclessAudioProcessor` + `MusiclessAudioSink` + `MusiclessDsp` inside Media3 1.11.1 + ONNX Runtime 1.32.0), with Cloud BS-RoFormer HLS preserved as an option.
+            - Surgical on-device Modesty Shield (`YuNet` + 5-vote `InsightFace genderage` + `YOLO11n-seg` body outlines + `NSFW MobileNetV2` + `DashSource` ahead-of-playback analysis + OpenGL ES 2.0 `CensorRenderer`), plus bundled `NudeNet v3 + ML Kit` instant fallback.
+            - Added Light Mode ("الوضع النهاري") & System theme while preserving Safaa's visual identity.
+            - 16KB-aligned (`0x4000`) ONNX Runtime native libraries verified in CI.
           files: |
             release-apks/*.apk
           make_latest: true

@@ -39,6 +39,7 @@ data class VideoQualityOption(
   val isVideoOnly: Boolean,
   val fps: Int,
   val codec: String = "",
+  val indexEnd: Long = 0L,
 )
 
 data class AudioStreamCandidate(
@@ -71,6 +72,7 @@ data class ExtractedStreamBundle(
   val sendOriginHeaders: Boolean = false,
   val originUrl: String = "https://www.youtube.com",
   val relatedVideos: List<VideoSearchResult> = emptyList(),
+  val analysisVideoOptions: List<VideoQualityOption> = videoOptions,
 )
 
 /**
@@ -386,6 +388,7 @@ class NewPipeRepository(
       attachCookies = attachCookies,
       sendOriginHeaders = inferredSendOrigin,
       relatedVideos = related,
+      analysisVideoOptions = videoOnlyOptions.ifEmpty { allVideoOptions },
     )
   }
 
@@ -567,6 +570,12 @@ class NewPipeRepository(
       .map { vs ->
         val h = parseResolutionHeight(vs.resolution)
         val fpsTag = if (vs.fps >= 50) " ${vs.fps}fps" else ""
+        val parsedIndexEnd = if (isVideoOnly) {
+          runCatching { vs.indexEnd.toLong() }.getOrDefault(0L)
+            .let { if (it > 0L) it else runCatching { vs.itagItem?.indexEnd?.toLong() ?: 0L }.getOrDefault(0L) }
+        } else {
+          0L
+        }
         VideoQualityOption(
           label = if (h > 0) "${h}p$fpsTag" else vs.resolution.ifBlank { "Auto" },
           resolutionHeight = h,
@@ -575,6 +584,7 @@ class NewPipeRepository(
           isVideoOnly = isVideoOnly,
           fps = vs.fps,
           codec = vs.codec.orEmpty(),
+          indexEnd = parsedIndexEnd.coerceAtLeast(0L),
         )
       }
   }

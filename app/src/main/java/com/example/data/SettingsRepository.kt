@@ -17,6 +17,74 @@ private val Context.safaaDataStore: DataStore<Preferences> by preferencesDataSto
   name = "safaa_preferences"
 )
 
+enum class AppThemeMode(
+  val id: String,
+  val arabicLabel: String,
+) {
+  DARK(id = "dark", arabicLabel = "ليلي"),
+  LIGHT(id = "light", arabicLabel = "نهاري"),
+  SYSTEM(id = "system", arabicLabel = "تلقائي");
+
+  companion object {
+    fun fromId(id: String?): AppThemeMode =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DARK
+  }
+}
+
+enum class AudioSeparationEngine(
+  val id: String,
+  val arabicTitle: String,
+  val arabicDescription: String,
+) {
+  ON_DEVICE(
+    id = "on_device",
+    arabicTitle = "عزل محلي فوري (صَون ONNX - بدون سيرفر)",
+    arabicDescription = "يعزل الموسيقى محلياً 100% على جهازك باستخدام Spleeter ONNX أثناء التشغيل الفوري (يتطلب ~36 MB عند أول تشغيل).",
+  ),
+  CLOUD_HLS(
+    id = "cloud_hls",
+    arabicTitle = "عزل سحابي (BS-RoFormer HLS)",
+    arabicDescription = "يعتمد على الخادم السحابي لعزل الصوت وإرسال بث صوتي نقي عبر HLS بدون معالجة على المعالج.",
+  );
+
+  companion object {
+    fun fromId(id: String?): AudioSeparationEngine =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ON_DEVICE
+  }
+}
+
+enum class VisualShieldCoverStyle(
+  val id: String,
+  val arabicLabel: String,
+  val arabicDescription: String,
+) {
+  OUTLINE(
+    id = "outline",
+    arabicLabel = "شكل الشخص",
+    arabicDescription = "يُظلّل حدود وجسم المرأة بدقة عبر YOLO11n-seg مع بقاء الخلفية واضحة.",
+  ),
+  BODY(
+    id = "body",
+    arabicLabel = "كامل الجسم",
+    arabicDescription = "يُظلّل مربع الجسم كاملاً للأشخاص المشمولين بالحجب.",
+  ),
+  FACE(
+    id = "face",
+    arabicLabel = "الوجه فقط",
+    arabicDescription = "يُظلّل الوجه فقط بدقة مع الإبقاء على باقي المشهد.",
+  ),
+  FRAME(
+    id = "frame",
+    arabicLabel = "الشاشة كاملة",
+    arabicDescription = "يُظلّل كامل الشاشة عند ظهور أي شخص مشمول بالحجب أو محتوى غير لائق.",
+  );
+
+  companion object {
+    fun fromId(id: String?): VisualShieldCoverStyle =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: OUTLINE
+  }
+}
+
 enum class VisualShieldMode(
   val id: String,
   val arabicTitle: String,
@@ -72,12 +140,16 @@ enum class VisualShieldStrictness(
 }
 
 data class AppSettings(
+  val themeMode: AppThemeMode = AppThemeMode.DARK,
+  val audioSeparationEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE,
   val aiVocalsByDefault: Boolean = true,
   val defaultVideoQualityHeight: Int = 0, // 0 = Auto (720p H.264), 720, 480, 360
   val prefetchShortsEnabled: Boolean = true,
   val dataSaverEnabled: Boolean = false,
   val visualShieldMode: VisualShieldMode = VisualShieldMode.WOMEN_ONLY,
   val visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+  val visualShieldCoverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
+  val modestyNsfwEnabled: Boolean = true,
   val whitelistedChannels: Set<String> = emptySet(),
   val whitelistAutoOriginalAudio: Boolean = true,
   val skipSponsor: Boolean = true,
@@ -123,12 +195,16 @@ class SettingsRepository(private val context: Context) {
     val savedBaseUrl = prefs[KEY_CLOUD_API_BASE_URL]?.trim().orEmpty()
     val savedApiKey = prefs[KEY_CLOUD_API_KEY]?.trim().orEmpty()
     AppSettings(
+      themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE]),
+      audioSeparationEngine = AudioSeparationEngine.fromId(prefs[KEY_AUDIO_SEPARATION_ENGINE]),
       aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
       defaultVideoQualityHeight = prefs[KEY_DEFAULT_VIDEO_QUALITY_HEIGHT] ?: 0,
       prefetchShortsEnabled = prefs[KEY_PREFETCH_SHORTS_ENABLED] ?: true,
       dataSaverEnabled = prefs[KEY_DATA_SAVER_ENABLED] ?: false,
       visualShieldMode = VisualShieldMode.fromId(prefs[KEY_VISUAL_SHIELD_MODE]),
       visualShieldStrictness = VisualShieldStrictness.fromId(prefs[KEY_VISUAL_SHIELD_STRICTNESS]),
+      visualShieldCoverStyle = VisualShieldCoverStyle.fromId(prefs[KEY_VISUAL_SHIELD_COVER_STYLE]),
+      modestyNsfwEnabled = prefs[KEY_MODESTY_NSFW_ENABLED] ?: true,
       whitelistedChannels = prefs[KEY_WHITELISTED_CHANNELS] ?: emptySet(),
       whitelistAutoOriginalAudio = prefs[KEY_WHITELIST_AUTO_ORIGINAL_AUDIO] ?: true,
       skipSponsor = prefs[KEY_SKIP_SPONSOR] ?: true,
@@ -141,6 +217,14 @@ class SettingsRepository(private val context: Context) {
       hasDeveloperServerOverride = savedBaseUrl.isNotBlank() || savedApiKey.isNotBlank(),
       recentSearches = recentList,
     )
+  }
+
+  suspend fun setThemeMode(mode: AppThemeMode) {
+    context.safaaDataStore.edit { it[KEY_THEME_MODE] = mode.id }
+  }
+
+  suspend fun setAudioSeparationEngine(engine: AudioSeparationEngine) {
+    context.safaaDataStore.edit { it[KEY_AUDIO_SEPARATION_ENGINE] = engine.id }
   }
 
   suspend fun setAiVocalsByDefault(enabled: Boolean) {
@@ -166,6 +250,14 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setVisualShieldStrictness(strictness: VisualShieldStrictness) {
     context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_STRICTNESS] = strictness.id }
+  }
+
+  suspend fun setVisualShieldCoverStyle(style: VisualShieldCoverStyle) {
+    context.safaaDataStore.edit { it[KEY_VISUAL_SHIELD_COVER_STYLE] = style.id }
+  }
+
+  suspend fun setModestyNsfwEnabled(enabled: Boolean) {
+    context.safaaDataStore.edit { it[KEY_MODESTY_NSFW_ENABLED] = enabled }
   }
 
   suspend fun setWhitelistAutoOriginalAudio(enabled: Boolean) {
@@ -271,12 +363,16 @@ class SettingsRepository(private val context: Context) {
   }
 
   companion object {
+    private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+    private val KEY_AUDIO_SEPARATION_ENGINE = stringPreferencesKey("audio_separation_engine")
     private val KEY_AI_VOCALS_BY_DEFAULT = booleanPreferencesKey("ai_vocals_by_default")
     private val KEY_DEFAULT_VIDEO_QUALITY_HEIGHT = intPreferencesKey("default_video_quality_height")
     private val KEY_PREFETCH_SHORTS_ENABLED = booleanPreferencesKey("prefetch_shorts_enabled")
     private val KEY_DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     private val KEY_VISUAL_SHIELD_MODE = stringPreferencesKey("visual_shield_mode")
     private val KEY_VISUAL_SHIELD_STRICTNESS = stringPreferencesKey("visual_shield_strictness")
+    private val KEY_VISUAL_SHIELD_COVER_STYLE = stringPreferencesKey("visual_shield_cover_style")
+    private val KEY_MODESTY_NSFW_ENABLED = booleanPreferencesKey("modesty_nsfw_enabled")
     private val KEY_WHITELISTED_CHANNELS = stringSetPreferencesKey("whitelisted_channels")
     private val KEY_WHITELIST_AUTO_ORIGINAL_AUDIO = booleanPreferencesKey("whitelist_auto_original_audio")
     private val KEY_SKIP_SPONSOR = booleanPreferencesKey("skip_sponsor")

@@ -1,8 +1,6 @@
 package com.example.ui.shorts
 
 import android.content.Intent
-import android.os.Build
-import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -75,31 +73,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.AppSettings
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalState
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
+import com.example.data.VisualShieldMode
 import com.example.player.AudioMode
+import com.example.player.OnDeviceVocalState
+import com.example.player.PlaybackUiSnapshot
 import com.example.ui.components.ManualVisualOverride
+import com.example.ui.components.SafaaVideoViewport
 import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.vision.ShieldTriggerReason
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBorder
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
-import com.example.ui.theme.SponsorAmber
-import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
+import com.example.vision.modesty.ModelStoreState
+import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -111,6 +105,7 @@ fun ShortsScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val colors = MaterialTheme.colorScheme
   val feed by viewModel.feed.collectAsStateWithLifecycle()
   val isFeedLoading by viewModel.isFeedLoading.collectAsStateWithLifecycle()
   val feedError by viewModel.feedError.collectAsStateWithLifecycle()
@@ -118,6 +113,8 @@ fun ShortsScreen(
   val activeItemState by viewModel.activeItemState.collectAsStateWithLifecycle()
   val playbackSnapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
   val cloudVocalState by viewModel.cloudVocalState.collectAsStateWithLifecycle()
+  val onDeviceVocalState by viewModel.onDeviceVocalState.collectAsStateWithLifecycle()
+  val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
 
   var showQualitySheet by remember { mutableStateOf(false) }
@@ -140,12 +137,12 @@ fun ShortsScreen(
           modifier = Modifier.align(Alignment.Center),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          CircularProgressIndicator(color = AcousticEmerald)
+          CircularProgressIndicator(color = colors.primary)
           Spacer(modifier = Modifier.height(14.dp))
           Text(
             text = "جاري تحميل مقاطع الريلز...",
             style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
+            color = Color.White.copy(alpha = 0.8f),
           )
         }
       }
@@ -160,22 +157,22 @@ fun ShortsScreen(
           Icon(
             imageVector = Icons.Filled.Warning,
             contentDescription = null,
-            tint = StudioCoral,
+            tint = colors.error,
             modifier = Modifier.size(44.dp),
           )
           Spacer(modifier = Modifier.height(12.dp))
           Text(
             text = feedError ?: stringResource(R.string.shorts_empty_title),
             style = MaterialTheme.typography.bodyMedium,
-            color = TextPrimary,
+            color = Color.White,
             textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.height(16.dp))
           Button(
             onClick = { viewModel.bootstrapFeed() },
             colors = ButtonDefaults.buttonColors(
-              containerColor = AcousticEmerald,
-              contentColor = AcousticEmeraldDark,
+              containerColor = colors.primary,
+              contentColor = colors.onPrimary,
             ),
             modifier = Modifier.testTag("shorts_retry_feed_button"),
           ) {
@@ -214,6 +211,8 @@ fun ShortsScreen(
             activeItemState = if (isCurrentPage) activeItemState else ShortsItemLoadState.Loading,
             playbackSnapshot = playbackSnapshot,
             cloudVocalState = cloudVocalState,
+            onDeviceVocalState = onDeviceVocalState,
+            modestyModelState = modestyModelState,
             onOpenQualitySheet = { showQualitySheet = true },
             onShare = {
               val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -273,7 +272,7 @@ fun ShortsScreen(
             Icon(
               imageVector = Icons.Filled.GraphicEq,
               contentDescription = null,
-              tint = AcousticEmerald,
+              tint = colors.primary,
               modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -311,11 +310,14 @@ private fun ShortsPageItem(
   viewModel: ShortsViewModel,
   settings: AppSettings,
   activeItemState: ShortsItemLoadState,
-  playbackSnapshot: com.example.player.PlaybackUiSnapshot,
+  playbackSnapshot: PlaybackUiSnapshot,
   cloudVocalState: CloudVocalState,
+  onDeviceVocalState: OnDeviceVocalState,
+  modestyModelState: ModelStoreState,
   onOpenQualitySheet: () -> Unit,
   onShare: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   var showCenterPlayIcon by remember { mutableStateOf(false) }
   var playerViewRef by remember(item.videoId) { mutableStateOf<PlayerView?>(null) }
   var manualVisualOverride by remember(item.videoId) { mutableStateOf(ManualVisualOverride.AUTO) }
@@ -332,11 +334,18 @@ private fun ShortsPageItem(
   }
 
   val isAiMode = playbackSnapshot.audioMode == AudioMode.AI_VOCALS
+  val activeEngine = playbackSnapshot.audioEngine
   val isVideoReadyOnThisItem = isActivePage &&
     activeItemState is ShortsItemLoadState.Ready &&
     playbackSnapshot.currentBundle?.videoId == item.videoId
 
-  // Attach Real-Time 250ms TextureView Dual-Model HaramBlur Shield on the active Short
+  val useSawnCensorSurface = isVideoReadyOnThisItem &&
+    playbackSnapshot.hasDashModestyAnalysis &&
+    modestyModelState.status == VerifiedModelStore.Status.READY &&
+    settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY &&
+    !isChannelWhitelisted &&
+    manualVisualOverride != ManualVisualOverride.FORCE_SHOW
+
   if (isActivePage) {
     VideoVisualShieldEffect(
       playerViewRef = playerViewRef,
@@ -347,6 +356,7 @@ private fun ShortsPageItem(
       manualOverride = manualVisualOverride,
       engine = viewModel.visualShieldEngine,
       videoKey = item.videoId,
+      disabledBySawnSurface = useSawnCensorSurface,
       onShieldActiveChanged = { isVisualShieldActive = it },
       onTriggerReasonChanged = { shieldTriggerReason = it },
     )
@@ -366,53 +376,39 @@ private fun ShortsPageItem(
         }
       },
   ) {
-    // 1. Blur-First Background thumbnail placeholder (prevents flash while swiping/preparing)
+    // 1. Surgical / Blur-First Background thumbnail placeholder
     VisualShieldThumbnail(
       imageUrl = item.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg" },
       contentDescription = item.title,
       engine = viewModel.visualShieldEngine,
       mode = settings.visualShieldMode,
       strictness = settings.visualShieldStrictness,
+      coverStyle = settings.visualShieldCoverStyle,
+      nsfwEnabled = settings.modestyNsfwEnabled,
       channelWhitelisted = isChannelWhitelisted,
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
     )
 
-    // 2. Single live TextureView PlayerView ONLY on the active page with RESIZE_MODE_ZOOM
+    // 2. Active Shorts viewport (Sawn EGL Surgical Censor OR Fallback TextureView)
     if (isActivePage) {
-      AndroidView(
-        factory = { ctx ->
-          val pv = LayoutInflater.from(ctx)
-            .inflate(R.layout.view_safaa_player, null, false) as PlayerView
-          pv.apply {
-            useController = false
-            keepScreenOn = true
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            player = viewModel.playbackController.player
-          }.also { playerViewRef = it }
-        },
-        update = { pv ->
-          if (playerViewRef !== pv) playerViewRef = pv
-          pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-          if (pv.player !== viewModel.playbackController.player) {
-            pv.player = viewModel.playbackController.player
-          }
-        },
-        onRelease = { pv ->
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { pv.setRenderEffect(null) }
-          }
-          pv.player = null
-          if (playerViewRef === pv) playerViewRef = null
-        },
-        modifier = Modifier
-          .fillMaxSize()
-          .testTag("shorts_texture_player_view"),
+      SafaaVideoViewport(
+        playbackController = viewModel.playbackController,
+        useSawnCensorSurface = useSawnCensorSurface,
+        videoWidth = playbackSnapshot.videoWidth,
+        videoHeight = playbackSnapshot.videoHeight,
+        fillCropMode = true,
+        onPlayerViewChanged = { pv -> playerViewRef = pv },
+        modifier = Modifier.fillMaxSize(),
       )
 
-      // Real-Time Visual Shield Veil over Shorts video (audio continues uninterrupted)
+      val showFullVeil = isVideoReadyOnThisItem && (
+        manualVisualOverride == ManualVisualOverride.FORCE_BLUR ||
+          (!useSawnCensorSurface && isVisualShieldActive)
+        )
+
       VideoVisualShieldVeil(
-        visible = isVisualShieldActive && isVideoReadyOnThisItem,
+        visible = showFullVeil,
         isManualBlur = manualVisualOverride == ManualVisualOverride.FORCE_BLUR,
         triggerReason = shieldTriggerReason,
         onTemporaryReveal = { manualVisualOverride = ManualVisualOverride.FORCE_SHOW },
@@ -420,7 +416,7 @@ private fun ShortsPageItem(
       )
     }
 
-    // 3. Bottom gradient scrim for readable Arabic metadata
+    // 3. Bottom gradient scrim
     Box(
       modifier = Modifier
         .fillMaxWidth()
@@ -433,11 +429,13 @@ private fun ShortsPageItem(
         ),
     )
 
-    // 4. Center Cloud AI / Extraction / Fallback / Error overlay
+    // 4. Center On-Device / Cloud AI / Extraction / Error overlay
     if (isActivePage) {
       ShortsStatusOverlay(
         activeItemState = activeItemState,
         cloudVocalState = cloudVocalState,
+        onDeviceVocalState = onDeviceVocalState,
+        activeEngine = activeEngine,
         isAiMode = isAiMode,
         isBuffering = playbackSnapshot.isBuffering && isVideoReadyOnThisItem,
         onPlayOriginalNow = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
@@ -471,7 +469,7 @@ private fun ShortsPageItem(
       }
     }
 
-    // 6. Authentic YouTube Shorts vertical action rail (end side)
+    // 6. Shorts vertical action rail
     Column(
       modifier = Modifier
         .align(Alignment.BottomEnd)
@@ -479,14 +477,13 @@ private fun ShortsPageItem(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      // Glowing Safaa AI / Original quick toggle
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
           onClick = {
             viewModel.setAudioMode(if (isAiMode) AudioMode.ORIGINAL else AudioMode.AI_VOCALS)
           },
           shape = CircleShape,
-          color = if (isAiMode) AcousticEmerald else Color.Black.copy(alpha = 0.56f),
+          color = if (isAiMode) colors.primary else Color.Black.copy(alpha = 0.56f),
           border = BorderStroke(
             width = if (isAiMode) 2.dp else 1.dp,
             color = if (isAiMode) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.3f),
@@ -499,7 +496,7 @@ private fun ShortsPageItem(
             Icon(
               imageVector = if (isAiMode) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
               contentDescription = stringResource(R.string.mode_ai_vocals),
-              tint = if (isAiMode) AcousticEmeraldDark else Color.White,
+              tint = if (isAiMode) colors.onPrimary else Color.White,
               modifier = Modifier.size(26.dp),
             )
           }
@@ -507,30 +504,21 @@ private fun ShortsPageItem(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
           text = if (isAiMode) "صفاء AI" else "أصلي",
-          color = if (isAiMode) AcousticEmerald else Color.White,
+          color = if (isAiMode) colors.primary else Color.White,
           fontSize = 11.sp,
           fontWeight = FontWeight.Bold,
         )
       }
 
-      // Quick-Touch Visual Shield Eye button (manual blur / reveal — harmonized dark theme)
+      val isProtectedNow = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        val eyeScheme = MaterialTheme.colorScheme
         Surface(
-          onClick = { manualVisualOverride = manualVisualOverride.next(isVisualShieldActive) },
+          onClick = { manualVisualOverride = manualVisualOverride.next(isProtectedNow) },
           shape = CircleShape,
-          color = if (isVisualShieldActive) {
-            eyeScheme.primary
-          } else {
-            eyeScheme.surface.copy(alpha = 0.82f)
-          },
+          color = if (isProtectedNow) colors.primary else colors.surface.copy(alpha = 0.84f),
           border = BorderStroke(
             width = 1.dp,
-            color = if (isVisualShieldActive) {
-              eyeScheme.primary
-            } else {
-              eyeScheme.outline.copy(alpha = 0.75f)
-            },
+            color = if (isProtectedNow) colors.primary else colors.outline.copy(alpha = 0.75f),
           ),
           modifier = Modifier
             .size(48.dp)
@@ -538,23 +526,22 @@ private fun ShortsPageItem(
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(
-              imageVector = if (isVisualShieldActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+              imageVector = if (isProtectedNow) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
               contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
-              tint = if (isVisualShieldActive) eyeScheme.onPrimary else eyeScheme.onSurface,
+              tint = if (isProtectedNow) colors.onPrimary else colors.onSurface,
               modifier = Modifier.size(22.dp),
             )
           }
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = if (isVisualShieldActive) "مموه" else "تمويه",
-          color = if (isVisualShieldActive) eyeScheme.primary else eyeScheme.onSurface,
+          text = if (isProtectedNow) "مموه" else "تمويه",
+          color = if (isProtectedNow) colors.primary else Color.White,
           fontSize = 11.sp,
           fontWeight = FontWeight.Medium,
         )
       }
 
-      // Quality selector
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
           onClick = onOpenQualitySheet,
@@ -583,7 +570,6 @@ private fun ShortsPageItem(
         )
       }
 
-      // Share action
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(
           onClick = onShare,
@@ -626,12 +612,12 @@ private fun ShortsPageItem(
             modifier = Modifier
               .size(28.dp)
               .clip(CircleShape)
-              .background(AcousticEmerald.copy(alpha = 0.22f)),
+              .background(colors.primary.copy(alpha = 0.22f)),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = item.uploaderName.firstOrNull()?.toString() ?: "ص",
-              color = AcousticEmerald,
+              color = colors.primary,
               fontWeight = FontWeight.Bold,
               fontSize = 13.sp,
             )
@@ -650,8 +636,8 @@ private fun ShortsPageItem(
           Surface(
             onClick = { viewModel.toggleWhitelistChannel(item.uploaderName) },
             shape = RoundedCornerShape(999.dp),
-            color = if (isChannelWhitelisted) AcousticEmerald.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f),
-            border = if (isChannelWhitelisted) BorderStroke(1.dp, AcousticEmerald) else null,
+            color = if (isChannelWhitelisted) colors.primary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.16f),
+            border = if (isChannelWhitelisted) BorderStroke(1.dp, colors.primary) else null,
             modifier = Modifier.testTag("shorts_whitelist_channel_button"),
           ) {
             Row(
@@ -661,13 +647,13 @@ private fun ShortsPageItem(
               Icon(
                 imageVector = Icons.Filled.VerifiedUser,
                 contentDescription = null,
-                tint = if (isChannelWhitelisted) AcousticEmerald else Color.White,
+                tint = if (isChannelWhitelisted) colors.primary else Color.White,
                 modifier = Modifier.size(13.dp),
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
                 text = if (isChannelWhitelisted) "موثوقة ✓" else "توثيق",
-                color = if (isChannelWhitelisted) AcousticEmerald else Color.White,
+                color = if (isChannelWhitelisted) colors.primary else Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
               )
@@ -689,16 +675,17 @@ private fun ShortsPageItem(
 
       Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (isAiMode) AcousticEmerald.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.14f),
+        color = if (isAiMode) colors.primary.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.14f),
       ) {
         Text(
           text = when {
             !isAiMode -> "♪ الصوت الأصلي"
+            activeEngine == AudioSeparationEngine.ON_DEVICE -> "✨ صَون AI · عزل محلي فوري"
             cloudVocalState is CloudVocalState.Ready && cloudVocalState.fromCache -> "✨ صفاء AI · تشغيل فوري من الكاش"
             cloudVocalState is CloudVocalState.Ready -> "✨ صفاء AI · بدون موسيقى"
             else -> "✨ صفاء AI · عزل سحابي نشط"
           },
-          color = if (isAiMode) AcousticEmerald else Color.White,
+          color = if (isAiMode) colors.primary else Color.White,
           fontSize = 11.sp,
           fontWeight = FontWeight.SemiBold,
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -706,7 +693,7 @@ private fun ShortsPageItem(
       }
     }
 
-    // 8. Thin Shorts progress bar along very bottom edge
+    // 8. Thin Shorts progress bar along bottom edge
     if (isVideoReadyOnThisItem && playbackSnapshot.durationMs > 0L) {
       val progress = (playbackSnapshot.currentPositionMs.toFloat() / playbackSnapshot.durationMs.toFloat())
         .coerceIn(0f, 1f)
@@ -716,7 +703,7 @@ private fun ShortsPageItem(
           .fillMaxWidth()
           .height(2.5.dp)
           .align(Alignment.BottomCenter),
-        color = AcousticEmerald,
+        color = colors.primary,
         trackColor = Color.White.copy(alpha = 0.2f),
       )
     }
@@ -727,6 +714,8 @@ private fun ShortsPageItem(
 private fun ShortsStatusOverlay(
   activeItemState: ShortsItemLoadState,
   cloudVocalState: CloudVocalState,
+  onDeviceVocalState: OnDeviceVocalState,
+  activeEngine: AudioSeparationEngine,
   isAiMode: Boolean,
   isBuffering: Boolean,
   onPlayOriginalNow: () -> Unit,
@@ -735,12 +724,16 @@ private fun ShortsStatusOverlay(
   onConfirmFallbackUpload: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.colorScheme
+  val isCloudEngine = activeEngine == AudioSeparationEngine.CLOUD_HLS
+  val isOnDeviceEngine = activeEngine == AudioSeparationEngine.ON_DEVICE
+
   when {
     activeItemState is ShortsItemLoadState.Error -> {
       Surface(
         shape = RoundedCornerShape(16.dp),
-        color = ObsidianSurface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.5f)),
+        color = colors.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
         modifier = modifier
           .padding(horizontal = 28.dp)
           .fillMaxWidth(),
@@ -749,20 +742,20 @@ private fun ShortsStatusOverlay(
           modifier = Modifier.padding(16.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-          Icon(Icons.Filled.Warning, contentDescription = null, tint = StudioCoral)
+          Icon(Icons.Filled.Warning, contentDescription = null, tint = colors.error)
           Spacer(modifier = Modifier.height(8.dp))
           Text(
             text = activeItemState.message,
             style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+            color = colors.onSurface,
             textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.height(10.dp))
           Button(
             onClick = onRetryShort,
             colors = ButtonDefaults.buttonColors(
-              containerColor = AcousticEmerald,
-              contentColor = AcousticEmeraldDark,
+              containerColor = colors.primary,
+              contentColor = colors.onPrimary,
             ),
           ) {
             Text(stringResource(R.string.shorts_retry), fontWeight = FontWeight.Bold)
@@ -771,12 +764,119 @@ private fun ShortsStatusOverlay(
       }
     }
 
-    isAiMode && cloudVocalState is CloudVocalState.FallbackUploadRequired -> {
-      val colorScheme = MaterialTheme.colorScheme
+    isAiMode && isOnDeviceEngine && (
+      onDeviceVocalState is OnDeviceVocalState.DownloadingModels ||
+        onDeviceVocalState is OnDeviceVocalState.PreparingAudio
+      ) -> {
+      val msg = when (onDeviceVocalState) {
+        is OnDeviceVocalState.DownloadingModels ->
+          "جاري تحميل نماذج عزل الموسيقى (${onDeviceVocalState.progressPercent}%)..."
+        is OnDeviceVocalState.PreparingAudio ->
+          "جاري عزل الموسيقى فورياً على جهازك..."
+        else -> ""
+      }
       Surface(
         shape = RoundedCornerShape(18.dp),
-        color = colorScheme.surface.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, colorScheme.tertiary.copy(alpha = 0.55f)),
+        color = colors.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+        modifier = modifier
+          .padding(horizontal = 28.dp)
+          .fillMaxWidth()
+          .testTag("shorts_ondevice_status_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+            text = msg,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurface,
+            textAlign = TextAlign.Center,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Spacer(modifier = Modifier.height(10.dp))
+          if (onDeviceVocalState is OnDeviceVocalState.DownloadingModels) {
+            LinearProgressIndicator(
+              progress = { (onDeviceVocalState.progressPercent / 100f).coerceIn(0f, 1f) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp)),
+              color = colors.primary,
+              trackColor = colors.surfaceVariant,
+            )
+          } else {
+            LinearProgressIndicator(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp)),
+              color = colors.primary,
+              trackColor = colors.surfaceVariant,
+            )
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          OutlinedButton(
+            onClick = onPlayOriginalNow,
+            border = BorderStroke(1.dp, colors.outline),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.testTag("shorts_play_original_now_button"),
+          ) {
+            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.play_original_now), color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+          }
+        }
+      }
+    }
+
+    isAiMode && isOnDeviceEngine && onDeviceVocalState is OnDeviceVocalState.Error -> {
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
+        modifier = modifier
+          .padding(horizontal = 24.dp)
+          .fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+            text = onDeviceVocalState.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurface,
+            textAlign = TextAlign.Center,
+          )
+          Spacer(modifier = Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = onPlayOriginalNow,
+              colors = ButtonDefaults.buttonColors(
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
+              ),
+            ) {
+              Text(stringResource(R.string.play_original_now), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+              onClick = onRetryCloudAi,
+              border = BorderStroke(1.dp, colors.outline),
+            ) {
+              Text(stringResource(R.string.shorts_retry), color = colors.onSurface, fontSize = 12.sp)
+            }
+          }
+        }
+      }
+    }
+
+    isAiMode && isCloudEngine && cloudVocalState is CloudVocalState.FallbackUploadRequired -> {
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, colors.tertiary.copy(alpha = 0.55f)),
         modifier = modifier
           .padding(horizontal = 24.dp)
           .fillMaxWidth(),
@@ -788,7 +888,7 @@ private fun ShortsStatusOverlay(
           Text(
             text = cloudVocalState.message,
             style = MaterialTheme.typography.bodySmall,
-            color = colorScheme.onSurface,
+            color = colors.onSurface,
             textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.height(12.dp))
@@ -796,8 +896,8 @@ private fun ShortsStatusOverlay(
             Button(
               onClick = onConfirmFallbackUpload,
               colors = ButtonDefaults.buttonColors(
-                containerColor = colorScheme.primary,
-                contentColor = colorScheme.onPrimary,
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
               ),
             ) {
               Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -806,22 +906,21 @@ private fun ShortsStatusOverlay(
             }
             OutlinedButton(
               onClick = onPlayOriginalNow,
-              border = BorderStroke(1.dp, colorScheme.outline),
+              border = BorderStroke(1.dp, colors.outline),
             ) {
-              Text("الصوت الأصلي", color = colorScheme.onSurface, fontSize = 12.sp)
+              Text("الصوت الأصلي", color = colors.onSurface, fontSize = 12.sp)
             }
           }
         }
       }
     }
 
-    isAiMode && (
+    isAiMode && isCloudEngine && (
       cloudVocalState is CloudVocalState.CheckingCache ||
         cloudVocalState is CloudVocalState.ServerProcessing ||
         cloudVocalState is CloudVocalState.QueuedLongVideo ||
         cloudVocalState is CloudVocalState.FallbackUploading
       ) -> {
-      val colorScheme = MaterialTheme.colorScheme
       val statusText = when (cloudVocalState) {
         is CloudVocalState.CheckingCache -> cloudVocalState.message
         is CloudVocalState.ServerProcessing -> cloudVocalState.message
@@ -831,8 +930,8 @@ private fun ShortsStatusOverlay(
       }
       Surface(
         shape = RoundedCornerShape(18.dp),
-        color = colorScheme.surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
+        color = colors.surface.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
         modifier = modifier
           .padding(horizontal = 28.dp)
           .fillMaxWidth()
@@ -845,7 +944,7 @@ private fun ShortsStatusOverlay(
           Text(
             text = statusText,
             style = MaterialTheme.typography.bodyMedium,
-            color = colorScheme.onSurface,
+            color = colors.onSurface,
             textAlign = TextAlign.Center,
             fontWeight = FontWeight.SemiBold,
           )
@@ -857,13 +956,13 @@ private fun ShortsStatusOverlay(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(999.dp)),
-              color = colorScheme.primary,
-              trackColor = colorScheme.surfaceVariant,
+              color = colors.primary,
+              trackColor = colors.surfaceVariant,
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
               text = "${cloudVocalState.progressPercent}%",
-              color = colorScheme.onSurfaceVariant,
+              color = colors.onSurfaceVariant,
               style = MaterialTheme.typography.labelSmall,
               fontWeight = FontWeight.Medium,
             )
@@ -873,40 +972,30 @@ private fun ShortsStatusOverlay(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(999.dp)),
-              color = colorScheme.primary,
-              trackColor = colorScheme.surfaceVariant,
+              color = colors.primary,
+              trackColor = colors.surfaceVariant,
             )
           }
           Spacer(modifier = Modifier.height(12.dp))
           OutlinedButton(
             onClick = onPlayOriginalNow,
-            border = BorderStroke(1.dp, colorScheme.outline),
+            border = BorderStroke(1.dp, colors.outline),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             modifier = Modifier.testTag("shorts_play_original_now_button"),
           ) {
-            Icon(
-              imageVector = Icons.Filled.MusicNote,
-              contentDescription = null,
-              tint = colorScheme.onSurface,
-              modifier = Modifier.size(16.dp),
-            )
+            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = stringResource(R.string.play_original_now),
-              color = colorScheme.onSurface,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.SemiBold,
-            )
+            Text(stringResource(R.string.play_original_now), color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
           }
         }
       }
     }
 
-    isAiMode && cloudVocalState is CloudVocalState.Error -> {
+    isAiMode && isCloudEngine && cloudVocalState is CloudVocalState.Error -> {
       Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color.Black.copy(alpha = 0.84f),
-        border = BorderStroke(1.dp, StudioCoral.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.5f)),
         modifier = modifier
           .padding(horizontal = 24.dp)
           .fillMaxWidth(),
@@ -918,7 +1007,7 @@ private fun ShortsStatusOverlay(
           Text(
             text = cloudVocalState.message,
             style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
+            color = Color.White,
             textAlign = TextAlign.Center,
           )
           Spacer(modifier = Modifier.height(10.dp))
@@ -926,8 +1015,8 @@ private fun ShortsStatusOverlay(
             Button(
               onClick = onPlayOriginalNow,
               colors = ButtonDefaults.buttonColors(
-                containerColor = AcousticEmerald,
-                contentColor = AcousticEmeraldDark,
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
               ),
             ) {
               Text(stringResource(R.string.play_original_now), fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -945,7 +1034,7 @@ private fun ShortsStatusOverlay(
 
     activeItemState is ShortsItemLoadState.Loading || isBuffering -> {
       CircularProgressIndicator(
-        color = AcousticEmerald,
+        color = colors.primary,
         strokeWidth = 3.dp,
         modifier = modifier.size(40.dp),
       )
@@ -961,10 +1050,11 @@ private fun ShortsQualitySheet(
   onSelect: (VideoQualityOption) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val colors = MaterialTheme.colorScheme
   ModalBottomSheet(
     onDismissRequest = onDismiss,
-    containerColor = ObsidianSurface,
-    contentColor = TextPrimary,
+    containerColor = colors.surface,
+    contentColor = colors.onSurface,
   ) {
     Column(
       modifier = Modifier
@@ -975,7 +1065,7 @@ private fun ShortsQualitySheet(
         text = stringResource(R.string.video_quality_title),
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
-        color = TextPrimary,
+        color = colors.onSurface,
       )
       Spacer(modifier = Modifier.height(12.dp))
       options.forEach { option ->
@@ -983,8 +1073,8 @@ private fun ShortsQualitySheet(
         Surface(
           onClick = { onSelect(option) },
           shape = RoundedCornerShape(12.dp),
-          color = if (isChosen) AcousticEmerald.copy(alpha = 0.16f) else ObsidianSurfaceElevated,
-          border = BorderStroke(1.dp, if (isChosen) AcousticEmerald else ObsidianBorder),
+          color = if (isChosen) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+          border = BorderStroke(1.dp, if (isChosen) colors.primary else colors.outline),
           modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
@@ -996,12 +1086,12 @@ private fun ShortsQualitySheet(
           ) {
             Text(
               text = option.label,
-              color = if (isChosen) AcousticEmerald else TextPrimary,
+              color = if (isChosen) colors.primary else colors.onSurface,
               fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
             )
             Text(
               text = if (isChosen) "مفعّلة" else option.codec.take(12),
-              color = if (isChosen) AcousticEmerald else TextSecondary,
+              color = if (isChosen) colors.primary else colors.onSurfaceVariant,
               style = MaterialTheme.typography.labelMedium,
             )
           }

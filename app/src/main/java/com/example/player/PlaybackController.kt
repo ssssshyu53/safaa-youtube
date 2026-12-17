@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -22,7 +23,6 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -30,6 +30,12 @@ import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.example.audio.MusiclessDownloadGate
+import com.example.audio.MusiclessHold
+import com.example.audio.MusiclessSeparationException
+import com.example.audio.MusiclessSource
+import com.example.audio.SafaaRenderersFactory
+import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
 import com.example.data.CloudVocalState
 import com.example.data.ExtractedStreamBundle
@@ -38,6 +44,12 @@ import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorSegment
 import com.example.data.VideoQualityOption
+import com.example.data.VisualShieldMode
+import com.example.vision.modesty.ModelStoreState
+import com.example.vision.modesty.ModestySource
+import com.example.vision.modesty.SafaaModelStores
+import com.example.vision.modesty.SafaaModestyManager
+import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +67,14 @@ enum class AudioMode {
   AI_VOCALS,
 }
 
+sealed interface OnDeviceVocalState {
+  data object Idle : OnDeviceVocalState
+  data class DownloadingModels(val progressPercent: Int) : OnDeviceVocalState
+  data object PreparingAudio : OnDeviceVocalState
+  data object Active : OnDeviceVocalState
+  data class Error(val message: String) : OnDeviceVocalState
+}
+
 data class SkippedSegmentEvent(
   val segment: SponsorSegment,
   val timestampMs: Long = System.currentTimeMillis(),
@@ -67,33 +87,38 @@ data class PlaybackUiSnapshot(
   val durationMs: Long = 0L,
   val bufferedPositionMs: Long = 0L,
   val audioMode: AudioMode = AudioMode.AI_VOCALS,
+  val audioEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE,
   val currentBundle: ExtractedStreamBundle? = null,
   val selectedVideoQuality: VideoQualityOption? = null,
   val sponsorSegments: List<SponsorSegment> = emptyList(),
   val lastSkippedSegment: SkippedSegmentEvent? = null,
   val playerErrorMessage: String? = null,
   val isShortsMode: Boolean = false,
+  val videoWidth: Int = 0,
+  val videoHeight: Int = 0,
+  val hasDashModestyAnalysis: Boolean = false,
 )
 
 /**
  * Single Shared Media3 ExoPlayer Controller (Singleton via SafaaContainer):
- * - Fast 1500ms initial buffer (`DefaultLoadControl`) with bounded 30s memory ceiling.
- * - Cleanly executes `stop()` + `clearMediaItems()` and cancels all previous video network/polling
- *   jobs before switching videos or Shorts so zero audio/video overlap or codec stalls occur.
- * - Supports V4 Disband + ZeroGPU + Kaggle (`progress_stage` + smart polling + 422 fallback confirm).
+ * - Integrates Sawn's real-time on-device Spleeter ONNX vocal isolation via [SafaaRenderersFactory]
+ *   ([MusiclessAudioSink] + [MusiclessAudioProcessor] + [MusiclessDownloadGate]) as the primary engine,
+ *   preserving Cloud BS-RoFormer HLS as an optional fallback.
+ * - Integrates Sawn's ahead-of-playback [SafaaModestyManager] + [ModestySource] + OpenGL ES 2.0
+ *   [CensorRenderer] with zero unfiltered frame leaks on startup and seek.
  */
 @OptIn(UnstableApi::class)
 class PlaybackController(
   private val context: Context,
   val cloudVocalRepository: CloudVocalRepository,
   private val settingsRepository: SettingsRepository,
+  val modestyManager: SafaaModestyManager = SafaaModestyManager(context),
   private val mediaCache: SimpleCache? = null,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-  private val renderersFactory = DefaultRenderersFactory(context)
-    .setEnableDecoderFallback(true)
+  private val renderersFactory = SafaaRenderersFactory(context)
 
   val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
     .setAudioAttributes(
@@ -116,26 +141,48 @@ class PlaybackController(
     )
     .build()
 
+  private val musiclessModels: VerifiedModelStore = SafaaModelStores.musicless(context)
+  val musiclessModelState: StateFlow<ModelStoreState> = musiclessModels.stateFlow
+  val modestyModelState: StateFlow<ModelStoreState> = modestyManager.modelStore.stateFlow
+
   private val _snapshot = MutableStateFlow(PlaybackUiSnapshot())
   val snapshot: StateFlow<PlaybackUiSnapshot> = _snapshot.asStateFlow()
 
   private val _cloudVocalState = MutableStateFlow<CloudVocalState>(CloudVocalState.Idle)
   val cloudVocalState: StateFlow<CloudVocalState> = _cloudVocalState.asStateFlow()
 
+  private val _onDeviceVocalState = MutableStateFlow<OnDeviceVocalState>(OnDeviceVocalState.Idle)
+  val onDeviceVocalState: StateFlow<OnDeviceVocalState> = _onDeviceVocalState.asStateFlow()
+
   private val activeSponsorMessages = mutableListOf<PlayerMessage>()
   private val ignoredSponsorUuids = mutableSetOf<String>()
   private val resolvedHlsStreams = mutableMapOf<String, String>()
 
+  private val downloadGate = MusiclessDownloadGate()
+  private var separationWaiting = false
+  private var activeAudioEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE
   private var desiredAudioMode: AudioMode = AudioMode.AI_VOCALS
 
   private var activeBundle: ExtractedStreamBundle? = null
   private var activeQualityOption: VideoQualityOption? = null
   private var activeYoutubeDataSourceFactory: DataSource.Factory? = null
+  private var activeRawHttpFactory: DataSource.Factory? = null
+  private var activeRequestHeaders: Map<String, String> = emptyMap()
   private var activeMetadata: MediaMetadata = MediaMetadata.EMPTY
+  private var activeModestyToken: ModestySource.Token? = null
   private var cloudPrepJob: Job? = null
 
   @Volatile
   var onPlaybackSourceError: ((videoId: String, httpStatusCode: Int?, errorMessage: String) -> Unit)? = null
+
+  private val holdListener = MusiclessHold.Listener { holding ->
+    separationWaiting = holding
+    updateOnDeviceHoldAndState()
+  }
+
+  private val musiclessStoreListener = VerifiedModelStore.Listener {
+    updateOnDeviceHoldAndState()
+  }
 
   private val playerListener = object : Player.Listener {
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -152,8 +199,19 @@ class PlaybackController(
       }
     }
 
+    override fun onVideoSizeChanged(videoSize: VideoSize) {
+      if (videoSize.width > 0 && videoSize.height > 0) {
+        _snapshot.update {
+          it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
+        }
+      }
+    }
+
     override fun onTracksChanged(tracks: Tracks) {
-      if (tracks.groups.isNotEmpty()) {
+      if (activeAudioEngine == AudioSeparationEngine.CLOUD_HLS &&
+        desiredAudioMode == AudioMode.AI_VOCALS &&
+        tracks.groups.isNotEmpty()
+      ) {
         applyAudioTrackSelection(desiredAudioMode)
       }
     }
@@ -164,10 +222,28 @@ class PlaybackController(
       reason: Int,
     ) {
       _snapshot.update { it.copy(currentPositionMs = newPosition.positionMs) }
+      if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+        reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+      ) {
+        modestyManager.observeSeek(newPosition.positionMs.coerceAtLeast(0L) * 1_000L)
+      }
     }
 
     override fun onPlayerError(error: PlaybackException) {
       val videoId = _snapshot.value.currentBundle?.videoId
+      val musiclessFailure = findMusiclessSeparationException(error)
+      if (musiclessFailure != null) {
+        val msg = "تعذّر عزل الموسيقى محلياً لهذا المقطع. يمكنك التبديل إلى الصوت الأصلي فوراً."
+        _onDeviceVocalState.value = OnDeviceVocalState.Error(msg)
+        _snapshot.update {
+          it.copy(
+            isBuffering = false,
+            playerErrorMessage = msg,
+          )
+        }
+        return
+      }
+
       val httpCode = findHttpStatusCode(error)
       val causeMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "تعذّر تشغيل الفيديو"
       val detailedMessage = buildString {
@@ -207,8 +283,65 @@ class PlaybackController(
     return null
   }
 
+  private fun findMusiclessSeparationException(throwable: Throwable?): MusiclessSeparationException? {
+    var cursor = throwable
+    var depth = 0
+    while (cursor != null && depth < 8) {
+      if (cursor is MusiclessSeparationException) {
+        return cursor
+      }
+      cursor = cursor.cause
+      depth++
+    }
+    return null
+  }
+
   init {
     player.addListener(playerListener)
+    MusiclessHold.addListener(holdListener)
+    musiclessModels.addListener(musiclessStoreListener)
+  }
+
+  private fun updateOnDeviceHoldAndState() {
+    val isOnDeviceAi = desiredAudioMode == AudioMode.AI_VOCALS &&
+      activeAudioEngine == AudioSeparationEngine.ON_DEVICE &&
+      activeBundle != null
+
+    if (!isOnDeviceAi) {
+      downloadGate.reset()
+      _onDeviceVocalState.value = OnDeviceVocalState.Idle
+      return
+    }
+
+    val modelStatus = musiclessModels.status
+    val waitingModels = modelStatus != VerifiedModelStore.Status.READY
+    val shouldHold = waitingModels || separationWaiting
+
+    if (player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE) {
+      val nextPlay = downloadGate.update(shouldHold, player.playWhenReady)
+      if (player.playWhenReady != nextPlay) {
+        player.playWhenReady = nextPlay
+      }
+    }
+
+    _onDeviceVocalState.value = when {
+      modelStatus == VerifiedModelStore.Status.FAILED ->
+        OnDeviceVocalState.Error(
+          musiclessModels.error ?: "فشل تحميل نماذج عزل الموسيقى (~36 MB). أعد المحاولة.",
+        )
+      waitingModels -> OnDeviceVocalState.DownloadingModels(musiclessModels.progress)
+      separationWaiting -> OnDeviceVocalState.PreparingAudio
+      else -> OnDeviceVocalState.Active
+    }
+  }
+
+  fun retryOnDeviceVocalModels() {
+    musiclessModels.retry()
+    updateOnDeviceHoldAndState()
+  }
+
+  fun retryModestyModels() {
+    modestyManager.modelStore.retry()
   }
 
   fun startBackgroundService() {
@@ -231,12 +364,16 @@ class PlaybackController(
 
   /**
    * Stops and clears any currently loaded media before preparing the next video or Short so
-   * codecs and audio buffers never overlap or freeze.
+   * codecs, Modesty analyzers, and audio buffers never overlap or freeze.
    */
   fun resetForNewMedia() {
     cloudPrepJob?.cancel()
     cloudPrepJob = null
     clearSponsorMessages()
+    modestyManager.stopAnalysis()
+    activeModestyToken = null
+    downloadGate.reset()
+    separationWaiting = false
     player.stop()
     player.clearMediaItems()
   }
@@ -309,70 +446,117 @@ class PlaybackController(
     activeBundle = bundle
     activeQualityOption = qualityOption
     activeYoutubeDataSourceFactory = cachedYoutubeFactory
+    activeRawHttpFactory = youtubeHttpFactory
+    activeRequestHeaders = defaultProps.toMap()
     activeMetadata = metadata
 
-    _snapshot.update {
-      it.copy(
-        currentBundle = bundle,
-        selectedVideoQuality = qualityOption,
-        durationMs = bundle.durationMs,
-        currentPositionMs = startPositionMs,
-        audioMode = desiredAudioMode,
-        lastSkippedSegment = null,
-        playerErrorMessage = null,
-        isShortsMode = isShortsMode,
-      )
-    }
+    controllerScope.launch {
+      val currentSettings = settingsRepository.settingsFlow.first()
+      if (activeBundle?.videoId != bundle.videoId) return@launch
 
-    if (desiredAudioMode == AudioMode.AI_VOCALS) {
-      activateCloudAiVocalsMode(
-        targetPositionMs = startPositionMs,
-        forceRetry = false,
-        allowLargeFallbackUpload = false,
-      )
-    } else {
-      attachOriginalMediaSourceAndPlay(
-        positionMs = startPositionMs,
-        shouldAutoPlay = true,
-      )
+      activeAudioEngine = currentSettings.audioSeparationEngine
+      val isWhitelisted = currentSettings.isChannelWhitelisted(bundle.uploaderName)
+      val modestyToken = if (!isWhitelisted &&
+        currentSettings.visualShieldMode != VisualShieldMode.MANUAL_ONLY
+      ) {
+        modestyManager.startAnalysis(
+          bundle = bundle,
+          youtubeHttpFactory = youtubeHttpFactory,
+          mode = currentSettings.visualShieldMode,
+          coverStyle = currentSettings.visualShieldCoverStyle,
+          strictness = currentSettings.visualShieldStrictness,
+          nsfwEnabled = currentSettings.modestyNsfwEnabled,
+          requestHeaders = activeRequestHeaders,
+        )
+      } else {
+        null
+      }
+      activeModestyToken = modestyToken
+
+      _snapshot.update {
+        it.copy(
+          currentBundle = bundle,
+          selectedVideoQuality = qualityOption,
+          durationMs = bundle.durationMs,
+          currentPositionMs = startPositionMs,
+          audioMode = desiredAudioMode,
+          audioEngine = activeAudioEngine,
+          lastSkippedSegment = null,
+          playerErrorMessage = null,
+          isShortsMode = isShortsMode,
+          videoWidth = 0,
+          videoHeight = 0,
+          hasDashModestyAnalysis = modestyToken != null,
+        )
+      }
+
+      if (desiredAudioMode == AudioMode.AI_VOCALS) {
+        if (activeAudioEngine == AudioSeparationEngine.ON_DEVICE) {
+          attachOnDeviceAiMediaSourceAndPlay(
+            positionMs = startPositionMs,
+            shouldAutoPlay = true,
+          )
+        } else {
+          activateCloudAiVocalsMode(
+            targetPositionMs = startPositionMs,
+            forceRetry = false,
+            allowLargeFallbackUpload = false,
+          )
+        }
+      } else {
+        attachOriginalMediaSourceAndPlay(
+          positionMs = startPositionMs,
+          shouldAutoPlay = true,
+        )
+      }
     }
   }
 
-  private fun buildOriginalMediaSource(
+  private fun buildStandardYouTubeMediaSource(
     bundle: ExtractedStreamBundle,
     qualityOption: VideoQualityOption,
     youtubeFactory: DataSource.Factory,
     metadata: MediaMetadata,
+    separateOnDevice: Boolean,
+    modestyToken: ModestySource.Token?,
   ): MediaSource {
     val isHlsStream = InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)
     if (isHlsStream) {
-      val hlsMediaItem = MediaItem.Builder()
+      val baseItem = MediaItem.Builder()
         .setUri(qualityOption.url)
         .setMimeType(MimeTypes.APPLICATION_M3U8)
         .setMediaId("${bundle.videoId}_hls")
         .setMediaMetadata(metadata)
         .build()
-      return HlsMediaSource.Factory(youtubeFactory)
+      val taggedItem = MusiclessSource.mark(baseItem, separateOnDevice)
+      val hlsSource = HlsMediaSource.Factory(youtubeFactory)
         .setAllowChunklessPreparation(true)
-        .createMediaSource(hlsMediaItem)
+        .createMediaSource(taggedItem)
+      return if (modestyToken != null) ModestySource(hlsSource, modestyToken) else hlsSource
     }
 
-    val videoMediaItem = MediaItem.Builder()
+    val baseVideoItem = MediaItem.Builder()
       .setUri(qualityOption.url)
       .setMediaId("${bundle.videoId}_video")
       .setMediaMetadata(metadata)
       .build()
-    val videoSource = ProgressiveMediaSource.Factory(youtubeFactory)
-      .createMediaSource(videoMediaItem)
+    val taggedVideoItem = MusiclessSource.mark(baseVideoItem, separateOnDevice)
+    val rawVideoSource: MediaSource = ProgressiveMediaSource.Factory(youtubeFactory)
+      .createMediaSource(taggedVideoItem)
+    val videoSource = if (modestyToken != null) ModestySource(rawVideoSource, modestyToken) else rawVideoSource
 
     if (!qualityOption.isVideoOnly && qualityOption.url == bundle.audioStreamUrl) {
       return videoSource
     }
 
-    val originalAudioItem = MediaItem.Builder()
-      .setUri(bundle.audioStreamUrl)
-      .setMediaId("${bundle.videoId}_original_audio")
-      .build()
+    val originalAudioItem = MusiclessSource.mark(
+      MediaItem.Builder()
+        .setUri(bundle.audioStreamUrl)
+        .setMediaId("${bundle.videoId}_original_audio")
+        .setMediaMetadata(metadata)
+        .build(),
+      separateOnDevice,
+    )
     val originalAudioSource = ProgressiveMediaSource.Factory(youtubeFactory)
       .createMediaSource(originalAudioItem)
 
@@ -392,6 +576,7 @@ class PlaybackController(
     hlsVocalStreamUrl: String,
     workerBaseUrl: String,
     apiKey: String,
+    modestyToken: ModestySource.Token?,
   ): MediaSource {
     val rawVideoSource: MediaSource = if (InnerTubeFallbackExtractor.isHlsUrl(qualityOption.url, qualityOption.mimeType)) {
       val hlsVideoItem = MediaItem.Builder()
@@ -413,8 +598,12 @@ class PlaybackController(
         .createMediaSource(videoMediaItem)
     }
 
-    // Strip any muxed original audio track from progressive/HLS video so zero music can leak into AI_VOCALS
-    val videoOnlySource = FilteringMediaSource(rawVideoSource, C.TRACK_TYPE_VIDEO)
+    val filteredVideo = FilteringMediaSource(rawVideoSource, C.TRACK_TYPE_VIDEO)
+    val videoOnlySource: MediaSource = if (modestyToken != null) {
+      ModestySource(filteredVideo, modestyToken)
+    } else {
+      filteredVideo
+    }
 
     val cloudHeaders = mutableMapOf<String, String>()
     if (apiKey.isNotBlank() && CloudVocalRepository.isSameOriginHost(hlsVocalStreamUrl, workerBaseUrl)) {
@@ -432,11 +621,15 @@ class PlaybackController(
         }
       }
 
-    val hlsAudioItem = MediaItem.Builder()
-      .setUri(hlsVocalStreamUrl)
-      .setMimeType(MimeTypes.APPLICATION_M3U8)
-      .setMediaId("${bundle.videoId}_cloud_hls_vocals")
-      .build()
+    val hlsAudioItem = MusiclessSource.mark(
+      MediaItem.Builder()
+        .setUri(hlsVocalStreamUrl)
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        .setMediaId("${bundle.videoId}_cloud_hls_vocals")
+        .setMediaMetadata(metadata)
+        .build(),
+      /* separateOnDevice = */ false,
+    )
     val hlsAudioSource = HlsMediaSource.Factory(cloudHttpFactory)
       .setAllowChunklessPreparation(true)
       .createMediaSource(hlsAudioItem)
@@ -457,10 +650,55 @@ class PlaybackController(
     val quality = activeQualityOption ?: return
     val factory = activeYoutubeDataSourceFactory ?: return
 
-    val source = buildOriginalMediaSource(bundle, quality, factory, activeMetadata)
+    downloadGate.reset()
+    _onDeviceVocalState.value = OnDeviceVocalState.Idle
+    modestyManager.observeSeek(positionMs.coerceAtLeast(0L) * 1_000L)
+
+    val source = buildStandardYouTubeMediaSource(
+      bundle = bundle,
+      qualityOption = quality,
+      youtubeFactory = factory,
+      metadata = activeMetadata,
+      separateOnDevice = false,
+      modestyToken = activeModestyToken,
+    )
     player.setMediaSource(source, positionMs.coerceAtLeast(0L))
     player.prepare()
     player.playWhenReady = shouldAutoPlay
+
+    val segments = _snapshot.value.sponsorSegments
+    if (segments.isNotEmpty()) {
+      applySponsorSegments(segments)
+    }
+  }
+
+  private fun attachOnDeviceAiMediaSourceAndPlay(
+    positionMs: Long,
+    shouldAutoPlay: Boolean,
+  ) {
+    val bundle = activeBundle ?: return
+    val quality = activeQualityOption ?: return
+    val factory = activeYoutubeDataSourceFactory ?: return
+
+    _cloudVocalState.value = CloudVocalState.Idle
+    musiclessModels.start()
+    modestyManager.observeSeek(positionMs.coerceAtLeast(0L) * 1_000L)
+
+    val source = buildStandardYouTubeMediaSource(
+      bundle = bundle,
+      qualityOption = quality,
+      youtubeFactory = factory,
+      metadata = activeMetadata,
+      separateOnDevice = true,
+      modestyToken = activeModestyToken,
+    )
+    downloadGate.reset()
+    val waitingModels = musiclessModels.status != VerifiedModelStore.Status.READY
+    val initialPlay = downloadGate.update(waitingModels || separationWaiting, shouldAutoPlay)
+    player.setMediaSource(source, positionMs.coerceAtLeast(0L))
+    player.prepare()
+    player.playWhenReady = initialPlay
+    updateOnDeviceHoldAndState()
 
     val segments = _snapshot.value.sponsorSegments
     if (segments.isNotEmpty()) {
@@ -479,6 +717,10 @@ class PlaybackController(
     val quality = activeQualityOption ?: return
     val factory = activeYoutubeDataSourceFactory ?: return
 
+    downloadGate.reset()
+    _onDeviceVocalState.value = OnDeviceVocalState.Idle
+    modestyManager.observeSeek(positionMs.coerceAtLeast(0L) * 1_000L)
+
     val mergedSource = buildCloudAiMergedMediaSource(
       bundle = bundle,
       qualityOption = quality,
@@ -487,6 +729,7 @@ class PlaybackController(
       hlsVocalStreamUrl = hlsVocalStreamUrl,
       workerBaseUrl = workerBaseUrl,
       apiKey = apiKey,
+      modestyToken = activeModestyToken,
     )
     player.setMediaSource(mergedSource, positionMs.coerceAtLeast(0L))
     player.prepare()
@@ -507,6 +750,8 @@ class PlaybackController(
 
     cloudPrepJob?.cancel()
     player.playWhenReady = false
+    downloadGate.reset()
+    _onDeviceVocalState.value = OnDeviceVocalState.Idle
     _snapshot.update { it.copy(audioMode = AudioMode.AI_VOCALS, playerErrorMessage = null) }
 
     cloudPrepJob = controllerScope.launch {
@@ -538,13 +783,19 @@ class PlaybackController(
           apiKey = apiKey,
           allowLargeFallbackUpload = allowLargeFallbackUpload,
           onState = { state ->
-            if (desiredAudioMode == AudioMode.AI_VOCALS && activeBundle?.videoId == bundle.videoId) {
+            if (desiredAudioMode == AudioMode.AI_VOCALS &&
+              activeAudioEngine == AudioSeparationEngine.CLOUD_HLS &&
+              activeBundle?.videoId == bundle.videoId
+            ) {
               _cloudVocalState.value = state
             }
           },
         )
 
-        if (desiredAudioMode != AudioMode.AI_VOCALS || activeBundle?.videoId != bundle.videoId) {
+        if (desiredAudioMode != AudioMode.AI_VOCALS ||
+          activeAudioEngine != AudioSeparationEngine.CLOUD_HLS ||
+          activeBundle?.videoId != bundle.videoId
+        ) {
           return@launch
         }
 
@@ -594,11 +845,16 @@ class PlaybackController(
   fun retryCloudVocalSeparation() {
     val posMs = player.currentPosition.coerceAtLeast(0L)
     desiredAudioMode = AudioMode.AI_VOCALS
-    activateCloudAiVocalsMode(
-      targetPositionMs = posMs,
-      forceRetry = true,
-      allowLargeFallbackUpload = false,
-    )
+    if (activeAudioEngine == AudioSeparationEngine.ON_DEVICE) {
+      retryOnDeviceVocalModels()
+      attachOnDeviceAiMediaSourceAndPlay(positionMs = posMs, shouldAutoPlay = true)
+    } else {
+      activateCloudAiVocalsMode(
+        targetPositionMs = posMs,
+        forceRetry = true,
+        allowLargeFallbackUpload = false,
+      )
+    }
   }
 
   /** User explicitly confirmed uploading a large (> 12 MB) audio file after HTTP 422. */
@@ -618,30 +874,44 @@ class PlaybackController(
     _snapshot.update { it.copy(audioMode = mode, playerErrorMessage = null) }
 
     val posMs = player.currentPosition.coerceAtLeast(0L)
-    val hasActiveStream = activeBundle != null && activeQualityOption != null && activeYoutubeDataSourceFactory != null
+    val hasActiveStream = activeBundle != null &&
+      activeQualityOption != null &&
+      activeYoutubeDataSourceFactory != null
 
     when (mode) {
       AudioMode.ORIGINAL -> {
         cloudPrepJob?.cancel()
         cloudPrepJob = null
+        downloadGate.reset()
         _cloudVocalState.value = CloudVocalState.Idle
+        _onDeviceVocalState.value = OnDeviceVocalState.Idle
         if (hasActiveStream && (previousMode != AudioMode.ORIGINAL || player.playbackState == Player.STATE_IDLE)) {
           attachOriginalMediaSourceAndPlay(
             positionMs = posMs,
             shouldAutoPlay = true,
           )
-        } else {
-          applyAudioTrackSelection(AudioMode.ORIGINAL)
         }
       }
 
       AudioMode.AI_VOCALS -> {
-        if (hasActiveStream) {
-          activateCloudAiVocalsMode(
-            targetPositionMs = posMs,
-            forceRetry = false,
-            allowLargeFallbackUpload = false,
-          )
+        if (!hasActiveStream) return
+        controllerScope.launch {
+          val engine = settingsRepository.settingsFlow.first().audioSeparationEngine
+          if (desiredAudioMode != AudioMode.AI_VOCALS) return@launch
+          activeAudioEngine = engine
+          _snapshot.update { it.copy(audioEngine = engine) }
+          if (engine == AudioSeparationEngine.ON_DEVICE) {
+            attachOnDeviceAiMediaSourceAndPlay(
+              positionMs = posMs,
+              shouldAutoPlay = true,
+            )
+          } else {
+            activateCloudAiVocalsMode(
+              targetPositionMs = posMs,
+              forceRetry = false,
+              allowLargeFallbackUpload = false,
+            )
+          }
         }
       }
     }
@@ -702,15 +972,24 @@ class PlaybackController(
   }
 
   fun togglePlayPause() {
-    if (player.isPlaying) player.pause() else player.play()
+    if (downloadGate.isBlocked) {
+      val nextIntent = !downloadGate.playIntent(player.playWhenReady)
+      player.playWhenReady = downloadGate.request(nextIntent)
+    } else {
+      if (player.isPlaying) player.pause() else player.play()
+    }
   }
 
   fun pause() {
+    if (downloadGate.isBlocked) {
+      downloadGate.request(false)
+    }
     player.pause()
   }
 
   fun seekTo(positionMs: Long) {
     val clamped = positionMs.coerceIn(0L, _snapshot.value.durationMs.coerceAtLeast(1L))
+    modestyManager.observeSeek(clamped * 1_000L)
     player.seekTo(clamped)
     _snapshot.update { it.copy(currentPositionMs = clamped) }
   }
@@ -774,8 +1053,11 @@ class PlaybackController(
     activeBundle = null
     activeQualityOption = null
     activeYoutubeDataSourceFactory = null
+    activeRawHttpFactory = null
+    activeRequestHeaders = emptyMap()
     activeMetadata = MediaMetadata.EMPTY
     _cloudVocalState.value = CloudVocalState.Idle
+    _onDeviceVocalState.value = OnDeviceVocalState.Idle
     _snapshot.value = PlaybackUiSnapshot()
   }
 

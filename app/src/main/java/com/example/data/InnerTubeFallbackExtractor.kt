@@ -729,6 +729,7 @@ object InnerTubeFallbackExtractor {
           attachCookies = attachCookies,
           sendOriginHeaders = sendOriginHeaders,
           originUrl = originUrl,
+          analysisVideoOptions = videoOnlyOptions,
         )
       )
     }
@@ -763,6 +764,7 @@ object InnerTubeFallbackExtractor {
           attachCookies = attachCookies,
           sendOriginHeaders = sendOriginHeaders,
           originUrl = originUrl,
+          analysisVideoOptions = videoOnlyOptions.ifEmpty { progressiveOptions },
         )
       )
     }
@@ -826,6 +828,7 @@ object InnerTubeFallbackExtractor {
       val isAv1: Boolean,
       val compatRank: Int,
       val bitrate: Int,
+      val indexEnd: Long,
     )
 
     val codecRegex = Regex("""codecs\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
@@ -840,11 +843,16 @@ object InnerTubeFallbackExtractor {
       if (height <= 0) return@mapNotNull null
       val fps = obj["fps"]?.jsonPrimitive?.intOrNull ?: 30
       val bitrate = obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
+      val indexEnd = if (isVideoOnly) {
+        (obj["indexRange"] as? JsonObject)?.get("end")?.jsonPrimitive?.longOrNull ?: 0L
+      } else {
+        0L
+      }
       val baseMime = mimeFull.substringBefore(';').trim()
       val codec = codecRegex.find(mimeFull)?.groupValues?.getOrNull(1).orEmpty()
       val isAv1 = NewPipeRepository.isAv1Codec(codec, mimeFull)
       val rank = NewPipeRepository.codecCompatibilityRank(codec, mimeFull)
-      RawVideo(height, fps, url, baseMime, codec, isAv1, rank, bitrate)
+      RawVideo(height, fps, url, baseMime, codec, isAv1, rank, bitrate, indexEnd.coerceAtLeast(0L))
     }
 
     if (parsed.isEmpty()) return emptyList()
@@ -872,6 +880,7 @@ object InnerTubeFallbackExtractor {
           isVideoOnly = isVideoOnly,
           fps = rv.fps,
           codec = rv.codec,
+          indexEnd = rv.indexEnd,
         )
       }
   }

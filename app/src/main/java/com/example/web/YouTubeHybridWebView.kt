@@ -60,15 +60,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.example.WebSessionPersistence
+import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
-import com.example.ui.theme.AcousticEmerald
-import com.example.ui.theme.AcousticEmeraldDark
-import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.StudioCoral
-import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextSecondary
 import com.example.vision.SafaaVisualShieldEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -324,6 +318,9 @@ fun YouTubeHybridWebView(
   userAgentMode: WebViewUserAgentMode,
   visualShieldMode: VisualShieldMode,
   visualShieldStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT,
+  coverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
+  nsfwEnabled: Boolean = true,
+  isDarkTheme: Boolean = true,
   visualShieldEngine: SafaaVisualShieldEngine,
   isCurrentChannelWhitelisted: Boolean,
   onVideoSelected: (String) -> Unit,
@@ -331,6 +328,7 @@ fun YouTubeHybridWebView(
   onNonWatchPage: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.colorScheme
   val scope: CoroutineScope = rememberCoroutineScope()
   val effectiveVisualShield = visualShieldMode != VisualShieldMode.MANUAL_ONLY && !isCurrentChannelWhitelisted
 
@@ -340,6 +338,9 @@ fun YouTubeHybridWebView(
   val latestEffectiveShield = remember { mutableStateOf(effectiveVisualShield) }.apply { value = effectiveVisualShield }
   val latestShieldMode = remember { mutableStateOf(visualShieldMode) }.apply { value = visualShieldMode }
   val latestStrictness = remember { mutableStateOf(visualShieldStrictness) }.apply { value = visualShieldStrictness }
+  val latestCoverStyle = remember { mutableStateOf(coverStyle) }.apply { value = coverStyle }
+  val latestNsfwEnabled = remember { mutableStateOf(nsfwEnabled) }.apply { value = nsfwEnabled }
+  val appliedDarkThemeRef = remember { mutableStateOf<Boolean?>(null) }
   val activeBatchJobs = remember { mutableListOf<Job>() }
   val activeUaRef = remember {
     mutableStateOf(WebViewUserAgentMode.sanitizeWebViewMarkers(userAgentMode.userAgentString))
@@ -351,14 +352,33 @@ fun YouTubeHybridWebView(
   var rendererCrashCount by remember { mutableIntStateOf(0) }
   var useSoftwareLayer by remember { mutableStateOf(false) }
 
-  // Sync live Visual Shield mode / strictness / channel whitelist changes to WebView DOM
-  LaunchedEffect(effectiveVisualShield, visualShieldMode, visualShieldStrictness) {
+  // Sync live Visual Shield mode / strictness / coverStyle / whitelist changes to WebView DOM
+  LaunchedEffect(effectiveVisualShield, visualShieldMode, visualShieldStrictness, coverStyle, nsfwEnabled) {
     activeBatchJobs.forEach { it.cancel() }
     activeBatchJobs.clear()
     controller.setVisualShieldState(enabled = effectiveVisualShield, resetCache = true)
   }
 
-  Box(modifier = modifier.fillMaxSize().background(ObsidianBackground)) {
+  // Sync YouTube Dark / Light theme cleanly when toggled
+  LaunchedEffect(isDarkTheme) {
+    val prev = appliedDarkThemeRef.value
+    if (prev != null && prev != isDarkTheme) {
+      appliedDarkThemeRef.value = isDarkTheme
+      val wv = controller.webView
+      if (wv != null) {
+        wv.setBackgroundColor(if (isDarkTheme) Color.parseColor("#0F0F0F") else Color.parseColor("#FFFFFF"))
+        val cm = CookieManager.getInstance()
+        val pref = if (isDarkTheme) "f6=400&hl=ar" else "f6=0&hl=ar"
+        cm.setCookie("https://m.youtube.com", "PREF=$pref; Domain=.youtube.com; Path=/; Secure")
+        cm.flush()
+        wv.reload()
+      }
+    } else if (prev == null) {
+      appliedDarkThemeRef.value = isDarkTheme
+    }
+  }
+
+  Box(modifier = modifier.fillMaxSize().background(colors.background)) {
     if (rendererCrashCount > 2) {
       Column(
         modifier = Modifier
@@ -370,7 +390,7 @@ fun YouTubeHybridWebView(
         Icon(
           imageVector = Icons.Filled.Warning,
           contentDescription = null,
-          tint = StudioCoral,
+          tint = colors.error,
           modifier = Modifier.size(44.dp),
         )
         Spacer(modifier = Modifier.height(12.dp))
@@ -378,14 +398,14 @@ fun YouTubeHybridWebView(
           text = "توقف محرك المتصفح مؤقتاً بسبب قيود الرسوميات على الجهاز.",
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
-          color = TextPrimary,
+          color = colors.onBackground,
           textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
           text = "يمكنك استخدام تبويبي «الرئيسية» و«ريلز» مباشرة بدون متصفح، أو إعادة تشغيل المتصفح بالوضع الآمن.",
           style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
+          color = colors.onSurfaceVariant,
           textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(18.dp))
@@ -396,8 +416,8 @@ fun YouTubeHybridWebView(
             webViewGeneration++
           },
           colors = ButtonDefaults.buttonColors(
-            containerColor = AcousticEmerald,
-            contentColor = AcousticEmeraldDark,
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
           ),
           modifier = Modifier.testTag("webview_recover_button"),
         ) {
@@ -414,7 +434,7 @@ fun YouTubeHybridWebView(
             .testTag("youtube_hybrid_webview"),
           factory = { context ->
             WebView(context).apply {
-              setBackgroundColor(Color.parseColor("#0F0F0F"))
+              setBackgroundColor(if (isDarkTheme) Color.parseColor("#0F0F0F") else Color.parseColor("#FFFFFF"))
 
               if (useSoftwareLayer) {
                 setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -428,11 +448,9 @@ fun YouTubeHybridWebView(
               cookieManager.setAcceptCookie(true)
               cookieManager.setAcceptThirdPartyCookies(this, true)
               val existingCookies = cookieManager.getCookie("https://m.youtube.com").orEmpty()
-              var cookiesModified = false
-              if (!existingCookies.contains("PREF=")) {
-                cookieManager.setCookie("https://m.youtube.com", "PREF=f6=400&hl=ar; Domain=.youtube.com; Path=/; Secure")
-                cookiesModified = true
-              }
+              val desiredPref = if (isDarkTheme) "f6=400&hl=ar" else "f6=0&hl=ar"
+              cookieManager.setCookie("https://m.youtube.com", "PREF=$desiredPref; Domain=.youtube.com; Path=/; Secure")
+              var cookiesModified = true
               if (!existingCookies.contains("SOCS=")) {
                 cookieManager.setCookie(
                   "https://m.youtube.com",
@@ -492,12 +510,20 @@ fun YouTubeHybridWebView(
                     if (!latestEffectiveShield.value) return@YouTubeAndroidBridge
                     val mode = latestShieldMode.value
                     val strictness = latestStrictness.value
+                    val coverStyleVal = latestCoverStyle.value
+                    val nsfwVal = latestNsfwEnabled.value
                     val batchJob = scope.launch(Dispatchers.Default) {
                       urls.chunked(3).forEach { miniBatch ->
                         if (!latestEffectiveShield.value) return@launch
                         val pairs = miniBatch.map { url ->
                           async {
-                            val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(url, mode, strictness)
+                            val shouldBlur = visualShieldEngine.shouldBlurThumbnailUrl(
+                              url = url,
+                              mode = mode,
+                              strictness = strictness,
+                              coverStyle = coverStyleVal,
+                              nsfwEnabled = nsfwVal,
+                            )
                             url to if (shouldBlur) "blocked" else "safe"
                           }
                         }.awaitAll()
@@ -680,8 +706,8 @@ fun YouTubeHybridWebView(
             .fillMaxWidth()
             .height(2.5.dp)
             .align(Alignment.TopCenter),
-          color = AcousticEmerald,
-          trackColor = ObsidianSurface,
+          color = colors.primary,
+          trackColor = colors.surface,
         )
       }
     }

@@ -31,10 +31,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.SponsorSegment
-import com.example.ui.theme.AcousticEmerald
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.ObsidianSurfaceHighest
-import com.example.ui.theme.TextSecondary
 
 /**
  * Interactive timeline SeekBar displaying buffered progress, played progress, and color-coded
@@ -49,9 +46,11 @@ fun SponsorSeekBar(
   sponsorSegments: List<SponsorSegment>,
   onSeekTo: (Long) -> Unit,
   modifier: Modifier = Modifier,
-  accentColor: Color = AcousticEmerald,
+  accentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
   val safeDuration = durationMs.coerceAtLeast(1L)
+  val trackBgColor = MaterialTheme.colorScheme.surfaceContainerHighest
+  val bufferedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
   val layoutDirection = LocalLayoutDirection.current
   var isDragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -117,7 +116,7 @@ fun SponsorSeekBar(
 
         // Background track
         drawRoundRect(
-          color = ObsidianSurfaceHighest,
+          color = trackBgColor,
           topLeft = Offset(0f, topY),
           size = Size(size.width, barHeight),
           cornerRadius = corner,
@@ -127,7 +126,7 @@ fun SponsorSeekBar(
         val bufWidth = size.width * bufferedFraction
         val bufLeft = if (isRtl) size.width - bufWidth else 0f
         drawRoundRect(
-          color = TextSecondary.copy(alpha = 0.35f),
+          color = bufferedTrackColor,
           topLeft = Offset(bufLeft, topY),
           size = Size(bufWidth, barHeight),
           cornerRadius = corner,

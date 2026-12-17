@@ -12,9 +12,11 @@ import com.example.data.SponsorBlockManager
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.player.AudioMode
+import com.example.player.OnDeviceVocalState
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.vision.SafaaVisualShieldEngine
+import com.example.vision.modesty.ModelStoreState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +53,8 @@ class PlayerViewModel(
 
   val playbackSnapshot: StateFlow<PlaybackUiSnapshot> = playbackController.snapshot
   val cloudVocalState: StateFlow<CloudVocalState> = playbackController.cloudVocalState
+  val onDeviceVocalState: StateFlow<OnDeviceVocalState> = playbackController.onDeviceVocalState
+  val modestyModelState: StateFlow<ModelStoreState> = playbackController.modestyModelState
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
@@ -179,6 +183,10 @@ class PlayerViewModel(
 
   fun retryCloudVocalSeparation() {
     playbackController.retryCloudVocalSeparation()
+  }
+
+  fun retryOnDeviceVocalModels() {
+    playbackController.retryOnDeviceVocalModels()
   }
 
   fun confirmLargeFallbackUpload() {
