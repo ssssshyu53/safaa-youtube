@@ -20,7 +20,7 @@ const INSTALL_STEPS = [
   {
     num: "03",
     title: "تحديث تلقائي متوافق دائماً",
-    detail: "ملاحظة لمرّة واحدة: لو مثبت عندك إصدار أقدم احذفه أولاً قبل تثبيت v8.1، وبعدها كل التحديثات القادمة تتثبت فوقه تلقائياً.",
+    detail: "ملاحظة لمرّة واحدة: لو مثبت عندك إصدار أقدم احذفه أولاً قبل تثبيت v8.2، وبعدها كل التحديثات القادمة تتثبت فوقه تلقائياً.",
   },
 ] as const;
 
@@ -49,7 +49,7 @@ export function DownloadSection() {
                 className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
               >
                 <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-                <span>حمّل Safaa.apk (v8.1)</span>
+                <span>حمّل Safaa.apk (v8.2)</span>
               </a>
 
               <a

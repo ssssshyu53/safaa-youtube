@@ -1,10 +1,10 @@
 {
-  "tag_name": "v8.1.0-26",
-  "version_name": "8.1.0",
-  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa.apk",
-  "apk_size": 68458923,
-  "sha256": "3f755036acf09883bbf9a14185905a317382403736e2f8680c6bc158714b311b",
-  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.1.0-26",
-  "published_at": "2026-12-17T12:09:38Z",
-  "notes": "Safaa v8.1.0: حزمة موقّعة باسم Safaa.apk بتوقيع دائم للتحديث التلقائي المباشر، إظهار التنزيلات مع إشعار شريط التقدم والحفظ في Downloads/Safaa، وتجربة عربية مبسطة."
+  "tag_name": "v8.2.0-27",
+  "version_name": "8.2.0",
+  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.0-27/Safaa.apk",
+  "apk_size": 68463939,
+  "sha256": "984f9955aca47b0167ed9dd756ae1fb536d985a62a7d56285c0abae692ac68c1",
+  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.0-27",
+  "published_at": "2026-12-17T12:33:06Z",
+  "notes": "Safaa v8.2.0: تنزيل متوازٍ أسرع بأضعاف، إزالة الزنّة من الصوت المعالج مع ترشيح السكون والتردد المنخفض، وتشغيل وبفرينج أسرع."
 }
