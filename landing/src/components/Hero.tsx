@@ -22,7 +22,7 @@ export function Hero({ theme, onToggleTheme }: HeroProps) {
         >
           <span className="font-mono-tech inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-[11px] font-medium whitespace-nowrap text-[var(--accent)] sm:text-xs">
             <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-            <span>الإصدار 7.0 · أندرويد 7.0+ · تشغيل وتحميل محلي</span>
+            <span>الإصدار 8.0 · أندرويد 7.0+ · نموذج MDX-Net محلي خفيف</span>
           </span>
 
           <h1 className="mt-5 max-w-[18ch] text-4xl font-bold leading-[1.18] tracking-tight text-[var(--text-primary)] sm:text-5xl xl:text-[3.35rem]">
@@ -30,8 +30,8 @@ export function Hero({ theme, onToggleTheme }: HeroProps) {
           </h1>
 
           <p className="mt-5 max-w-[48ch] text-base leading-relaxed text-[var(--text-secondary)] sm:text-lg">
-            عزل أسرع للموسيقى، تظليل جراحي للنساء، تحميل فيديوهات وصوتيات بدون موسيقى،
-            صفحات القنوات الأصلية، وضع نهاري متكامل، وتحديث تلقائي مباشر.
+            عزل احترافي محلي للموسيقى عبر UVR MDX-Net، تظليل جراحي للنساء،
+            تصفح غير محدود للقنوات والريلز، خلاصات مخصّصة لحسابك، وتحديث تلقائي مرن.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center gap-3.5">
@@ -40,7 +40,7 @@ export function Hero({ theme, onToggleTheme }: HeroProps) {
               className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
             >
               <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-              <span>حمّل صفاء v7.0</span>
+              <span>حمّل صفاء v8.0</span>
             </a>
 
             <a

@@ -3,35 +3,35 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
 
 export const SAFAA_LINKS = {
-  version: "7.0.0",
-  releaseTag: "v7.0.0-22",
+  version: "8.0.0",
+  releaseTag: "v8.0.0-25",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v7.0.0-22",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.0.0-25",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v7.0.0-22/app-release.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.0.0-25/app-release.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v7.0.0-22/app-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.0.0-25/app-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
-    "https://github.com/yshalsager/newtube-musicless/releases/tag/musicless-models-v1",
+    "https://github.com/TRvlvr/model_repo/releases/tag/all_public_uvr_models",
 } as const;
 
 export const SAFAA_METRICS = [
   {
-    value: "4096 FFT",
-    label: "تحليل طيفي فوري على المعالج بالزمن الحقيقي",
+    value: "6144 FFT",
+    label: "نموذج UVR MDX-Net HQ الخفيف (28.3 MB) مع خيار Spleeter السريع",
   },
   {
     value: "5/5 أصوات",
     label: "إجماع إطارات لرفع التعتيم دون إيجابيات كاذبة",
   },
   {
-    value: "65.2 MB",
-    label: "حجم APK موقّع وجاهز لأجهزة 64-bit و 32-bit مع تحديث تلقائي",
+    value: "65.3 MB",
+    label: "حجم APK موقّع وجاهز مع محدّث تلقائي مرن من 3 مصادر",
   },
   {
     value: "0 تتبع",
-    label: "خصوصية محلية كاملة داخل noBackupFilesDir",
+    label: "تخصيص لحسابك في يوتيوب وتصفح غير محدود للقنوات والريلز",
   },
 ] as const;
 
@@ -45,9 +45,9 @@ export const AUDIO_STAGES: Record<
   }
 > = {
   ON_DEVICE: {
-    title: "العزل الفوري المحلي (Spleeter\u00A0ONNX)",
+    title: "العزل الفوري المحلي (UVR\u00A0MDX-Net\u00A0HQ + Spleeter)",
     subtitle:
-      "يعمل الصوت الأصلي منزوع الموسيقى فورياً على هاتفك بدون رفع الصوت لأي خادم وبزمن استقرار محكوم.",
+      "يعمل الصوت الأصلي منزوع الموسيقى محلياً بنموذج UVR_MDXNET_1_9703 الأخف والأدق (أو Spleeter Fast) بدون رفع الصوت لأي خادم.",
     latencyLabel: "ONNX Runtime 1.32.0 · محلي 100%",
     steps: [
       {
@@ -58,21 +58,21 @@ export const AUDIO_STAGES: Record<
       },
       {
         code: "02",
-        title: "STFT 4096 + Hann",
+        title: "STFT 6144 + Hann",
         detail:
-          "تقسيم الإشارة إلى 512 إطاراً (44.1 kHz) مع تداخل متوازن لإعادة بناء نقية.",
+          "تحويل سريع مختلط الجذور 6144=3×2048 مع تداخل متقاطع ناعم لإعادة بناء نقية.",
       },
       {
         code: "03",
-        title: "Vocals / Accompaniment",
+        title: "UVR MDX-Net HQ / Spleeter",
         detail:
-          "حساب قناع Wiener لطمس الموسيقى وإبقاء الصوت البشري الصافي عبر ONNX.",
+          "عزل عميق للموسيقى والإبقاء على الصوت البشري الصافي عبر نموذج 28.3 MB موثّق.",
       },
       {
         code: "04",
         title: "MusiclessLead & Gate",
         detail:
-          "تخزين 1–2.5 ثانية مسبقاً لمنع التقطيع مع الحفاظ التلقائي على وضع التشغيل.",
+          "تخزين مسبق ذكي لمنع التقطيع مع دعم التحميل الصوتي والفيديو بدون موسيقى.",
       },
     ],
   },
@@ -175,14 +175,20 @@ export const MODESTY_PIPELINE_STEPS = [
 
 export const VERIFIED_MODELS = [
   {
+    name: "UVR_MDXNET_1_9703.onnx",
+    role: "عزل الموسيقى الاحترافي (افتراضي 28.3 MB)",
+    shaPrefix: "229ad3bb96a0",
+    group: "audio",
+  },
+  {
     name: "vocals.onnx",
-    role: "عزل الصوت البشري",
+    role: "عزل الصوت البشري (Spleeter السريع)",
     shaPrefix: "f6fce89a06c9",
     group: "audio",
   },
   {
     name: "accompaniment.onnx",
-    role: "حساب قناع الموسيقى",
+    role: "حساب قناع الموسيقى (Spleeter)",
     shaPrefix: "5e3f3048bf29",
     group: "audio",
   },

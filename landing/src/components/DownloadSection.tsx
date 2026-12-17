@@ -49,7 +49,7 @@ export function DownloadSection() {
                 className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
               >
                 <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-                <span>حمّل صفاء v7.0</span>
+                <span>حمّل صفاء v8.0</span>
               </a>
 
               <a
@@ -66,7 +66,7 @@ export function DownloadSection() {
             <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
-                <span>Release APK · 65.2 MB</span>
+                <span>Release APK · 65.3 MB</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
@@ -76,7 +76,7 @@ export function DownloadSection() {
                 href={SAFAA_LINKS.debugApkUrl}
                 className="font-mono-tech underline decoration-[var(--border)] underline-offset-4 hover:text-[var(--text-primary)]"
               >
-                app-debug.apk (118.4 MB)
+                app-debug.apk (118.5 MB)
               </a>
             </div>
           </div>
