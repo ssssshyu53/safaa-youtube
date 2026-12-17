@@ -82,9 +82,11 @@ import com.example.data.NewPipeRepository
 import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
+import com.example.download.DownloadStatus
 import com.example.player.AudioMode
 import com.example.player.PlaybackUiSnapshot
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.ui.downloads.DownloadsManagerSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
 import com.example.ui.settings.SettingsScreen
@@ -125,6 +127,7 @@ fun HybridMainScreen(
   settingsViewModel: SettingsViewModel,
   onOpenWatchScreen: (videoUrl: String) -> Unit,
   onOpenStandaloneShorts: (videoId: String) -> Unit,
+  onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
 ) {
   var selectedTab by rememberSaveable { mutableStateOf(SafaaBottomTab.HOME) }
   var hasMountedWebTab by rememberSaveable { mutableStateOf(false) }
@@ -135,6 +138,16 @@ fun HybridMainScreen(
   val isDarkTheme = resolveIsDarkTheme(settings.themeMode)
   val colors = MaterialTheme.colorScheme
   val playbackSnapshot by container.playbackController.snapshot.collectAsStateWithLifecycle()
+  val downloadTasks by container.downloadManager.tasksFlow.collectAsStateWithLifecycle()
+  var showDownloadsSheet by rememberSaveable { mutableStateOf(false) }
+  val activeDownloadsCount = remember(downloadTasks) {
+    downloadTasks.count {
+      it.status == DownloadStatus.QUEUED ||
+        it.status == DownloadStatus.DOWNLOADING ||
+        it.status == DownloadStatus.SEPARATING_MUSIC ||
+        it.status == DownloadStatus.MUXING
+    }
+  }
   val webController = remember(container.webSessionPersistence) {
     HybridWebViewController(container.webSessionPersistence)
   }
@@ -331,13 +344,16 @@ fun HybridMainScreen(
                 visualShieldEngine = container.visualShieldEngine,
                 settings = settings,
                 isDarkTheme = isDarkTheme,
+                activeDownloadsCount = activeDownloadsCount,
                 onToggleTheme = {
                   settingsViewModel.setThemeMode(
                     if (isDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK,
                   )
                 },
+                onOpenDownloads = { showDownloadsSheet = true },
                 onOpenVideo = onOpenWatchScreen,
                 onOpenShorts = onOpenStandaloneShorts,
+                onOpenChannel = onOpenChannel,
                 onShowToast = ::showToast,
               )
             }
@@ -357,7 +373,9 @@ fun HybridMainScreen(
               )
               ShortsScreen(
                 viewModel = shortsViewModel,
+                downloadManager = container.downloadManager,
                 showBackButton = false,
+                onOpenChannel = onOpenChannel,
               )
             }
 
@@ -373,6 +391,17 @@ fun HybridMainScreen(
         }
       }
     }
+  }
+
+  if (showDownloadsSheet) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    DownloadsManagerSheet(
+      tasks = downloadTasks,
+      onCancel = { container.downloadManager.cancelDownload(it) },
+      onRemove = { container.downloadManager.removeTask(it) },
+      onOpen = { container.downloadManager.openDownloadedFile(ctx, it) },
+      onDismiss = { showDownloadsSheet = false },
+    )
   }
 }
 
@@ -401,65 +430,72 @@ private fun WebBrowseTabContent(
       .statusBarsPadding()
       .testTag("web_browse_tab_root"),
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+    Surface(
+      color = colors.surface.copy(alpha = 0.94f),
+      tonalElevation = 1.dp,
+      modifier = Modifier.fillMaxWidth(),
     ) {
-      Text(
-        text = if (activeChannelLabel.isNotBlank()) activeChannelLabel else "تصفح يوتيوب بدون إعلانات",
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = colors.onBackground,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
-      )
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = if (activeChannelLabel.isNotBlank()) activeChannelLabel else "تصفح يوتيوب بدون إعلانات",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = colors.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
 
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        if (activeChannelLabel.isNotBlank()) {
-          Surface(
-            onClick = { onToggleWhitelistChannel(activeChannelLabel) },
-            shape = RoundedCornerShape(999.dp),
-            color = if (isCurrentChannelWhitelisted) colors.primary.copy(alpha = 0.18f) else colors.surfaceVariant,
-            border = BorderStroke(1.dp, if (isCurrentChannelWhitelisted) colors.primary else colors.outline),
-            modifier = Modifier.testTag("web_whitelist_channel_button"),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (activeChannelLabel.isNotBlank()) {
+            Surface(
+              onClick = { onToggleWhitelistChannel(activeChannelLabel) },
+              shape = RoundedCornerShape(999.dp),
+              color = if (isCurrentChannelWhitelisted) colors.primary.copy(alpha = 0.18f) else colors.surfaceVariant,
+              border = BorderStroke(1.dp, if (isCurrentChannelWhitelisted) colors.primary else colors.outline),
+              modifier = Modifier.testTag("web_whitelist_channel_button"),
             ) {
-              Icon(
-                imageVector = Icons.Filled.VerifiedUser,
-                contentDescription = null,
-                tint = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
-              )
-              Spacer(modifier = Modifier.width(4.dp))
-              Text(
-                text = if (isCurrentChannelWhitelisted) "موثوقة ✓" else "توثيق القناة",
-                color = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurface,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-              )
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.VerifiedUser,
+                  contentDescription = null,
+                  tint = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurfaceVariant,
+                  modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                  text = if (isCurrentChannelWhitelisted) "موثوقة ✓" else "توثيق القناة",
+                  color = if (isCurrentChannelWhitelisted) colors.primary else colors.onSurface,
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
             }
+            Spacer(modifier = Modifier.width(4.dp))
           }
-          Spacer(modifier = Modifier.width(4.dp))
-        }
 
-        IconButton(
-          onClick = { controller.reload() },
-          modifier = Modifier
-            .size(44.dp)
-            .testTag("web_reload_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Filled.Refresh,
-            contentDescription = stringResource(R.string.reload_webview_desc),
-            tint = colors.onBackground,
-          )
+          IconButton(
+            onClick = { controller.reload() },
+            modifier = Modifier
+              .size(38.dp)
+              .testTag("web_reload_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Refresh,
+              contentDescription = stringResource(R.string.reload_webview_desc),
+              tint = colors.onSurface,
+              modifier = Modifier.size(20.dp),
+            )
+          }
         }
       }
     }

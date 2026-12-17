@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LightMode
@@ -85,9 +86,12 @@ fun HomeScreen(
   visualShieldEngine: SafaaVisualShieldEngine,
   settings: AppSettings,
   isDarkTheme: Boolean = true,
+  activeDownloadsCount: Int = 0,
   onToggleTheme: (() -> Unit)? = null,
+  onOpenDownloads: (() -> Unit)? = null,
   onOpenVideo: (videoUrl: String) -> Unit,
   onOpenShorts: (videoId: String) -> Unit,
+  onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
   onShowToast: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -305,6 +309,43 @@ fun HomeScreen(
             }
           }
 
+          if (onOpenDownloads != null) {
+            Box {
+              IconButton(
+                onClick = onOpenDownloads,
+                modifier = Modifier
+                  .size(44.dp)
+                  .testTag("home_downloads_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Download,
+                  contentDescription = "التحميلات",
+                  tint = if (activeDownloadsCount > 0) colors.primary else colors.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+              if (activeDownloadsCount > 0) {
+                Surface(
+                  color = colors.primary,
+                  shape = CircleShape,
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(16.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(
+                      text = activeDownloadsCount.coerceAtMost(9).toString(),
+                      color = colors.onPrimary,
+                      fontSize = 9.sp,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
           if (onToggleTheme != null) {
             IconButton(
               onClick = onToggleTheme,
@@ -379,6 +420,7 @@ fun HomeScreen(
                 coverStyle = settings.visualShieldCoverStyle,
                 nsfwEnabled = settings.modestyNsfwEnabled,
                 channelWhitelisted = settings.isChannelWhitelisted(item.uploaderName),
+                onOpenChannel = onOpenChannel,
                 onClick = { dispatchResultClick(item) },
               )
             }
@@ -493,6 +535,7 @@ fun HomeScreen(
                 coverStyle = settings.visualShieldCoverStyle,
                 nsfwEnabled = settings.modestyNsfwEnabled,
                 channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
+                onOpenChannel = onOpenChannel,
                 onClick = { dispatchResultClick(video) },
               )
             }
@@ -512,6 +555,7 @@ fun YouTubeFeedVideoCard(
   coverStyle: VisualShieldCoverStyle = VisualShieldCoverStyle.OUTLINE,
   nsfwEnabled: Boolean = true,
   channelWhitelisted: Boolean,
+  onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -597,19 +641,39 @@ fun YouTubeFeedVideoCard(
         .padding(horizontal = 12.dp, vertical = 10.dp),
       verticalAlignment = Alignment.Top,
     ) {
+      val canOpenChannel = video.channelUrl.isNotBlank() || video.uploaderName.isNotBlank()
       Box(
         modifier = Modifier
           .size(38.dp)
           .clip(CircleShape)
-          .background(colors.surfaceVariant),
+          .background(colors.surfaceVariant)
+          .then(
+            if (canOpenChannel) Modifier.clickable { onOpenChannel(video.channelUrl, video.uploaderName) }
+            else Modifier
+          ),
         contentAlignment = Alignment.Center,
       ) {
-        Text(
-          text = video.uploaderName.firstOrNull()?.toString() ?: "ص",
-          color = colors.primary,
-          fontWeight = FontWeight.Bold,
-          fontSize = 15.sp,
-        )
+        if (video.channelAvatarUrl.isNotBlank()) {
+          VisualShieldThumbnail(
+            imageUrl = video.channelAvatarUrl,
+            contentDescription = video.uploaderName,
+            engine = visualShieldEngine,
+            mode = visualShieldMode,
+            strictness = visualShieldStrictness,
+            coverStyle = coverStyle,
+            nsfwEnabled = nsfwEnabled,
+            channelWhitelisted = channelWhitelisted,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Text(
+            text = video.uploaderName.firstOrNull()?.toString() ?: "ص",
+            color = colors.primary,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+          )
+        }
       }
       Spacer(modifier = Modifier.width(12.dp))
       Column(modifier = Modifier.weight(1f)) {

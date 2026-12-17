@@ -2,6 +2,7 @@ package com.example.data
 
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -11,10 +12,13 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -29,6 +33,31 @@ data class VideoSearchResult(
   val durationSeconds: Long,
   val viewCount: Long,
   val isShort: Boolean = false,
+  val channelUrl: String = "",
+  val channelAvatarUrl: String = "",
+)
+
+data class AudioTrackOption(
+  val id: String,
+  val displayName: String,
+  val locale: String = "",
+  val isOriginal: Boolean = true,
+  val isDubbed: Boolean = false,
+  val url: String,
+  val bitrateKbps: Int = 128,
+  val mimeType: String = "audio/mp4",
+)
+
+data class ChannelDetails(
+  val channelUrl: String,
+  val name: String,
+  val handle: String = "",
+  val avatarUrl: String = "",
+  val bannerUrl: String = "",
+  val subscriberCount: Long = -1L,
+  val description: String = "",
+  val videos: List<VideoSearchResult> = emptyList(),
+  val shorts: List<VideoSearchResult> = emptyList(),
 )
 
 data class VideoQualityOption(
@@ -73,6 +102,10 @@ data class ExtractedStreamBundle(
   val originUrl: String = "https://www.youtube.com",
   val relatedVideos: List<VideoSearchResult> = emptyList(),
   val analysisVideoOptions: List<VideoQualityOption> = videoOptions,
+  val channelUrl: String = "",
+  val channelAvatarUrl: String = "",
+  val audioTracks: List<AudioTrackOption> = emptyList(),
+  val selectedAudioTrack: AudioTrackOption? = null,
 )
 
 /**
@@ -284,6 +317,12 @@ class NewPipeRepository(
     }
   }
 
+  fun invalidateCachedBundle(videoId: String) {
+    if (videoId.isNotBlank()) {
+      preExtractedBundles.remove(videoId)
+    }
+  }
+
   private fun cacheBundle(bundle: ExtractedStreamBundle) {
     if (bundle.videoId.isBlank()) return
     // Keep memory cache bounded to 12 most recent bundles
@@ -315,6 +354,10 @@ class NewPipeRepository(
           durationSeconds = item.duration,
           viewCount = item.viewCount,
           isShort = isShortsUrl(item.url) || item.isShortFormContent,
+          channelUrl = runCatching { item.uploaderUrl.orEmpty() }.getOrDefault(""),
+          channelAvatarUrl = runCatching {
+            item.uploaderAvatars.maxByOrNull { it.width }?.url.orEmpty()
+          }.getOrDefault(""),
         )
       }
       .distinctBy { it.videoId }
@@ -341,6 +384,8 @@ class NewPipeRepository(
 
     val videoOnlyOptions = mapVideoStreams(streamInfo.videoOnlyStreams, isVideoOnly = true)
     val progressiveFallback = mapVideoStreams(streamInfo.videoStreams, isVideoOnly = false)
+    val audioTracks = mapAudioTrackOptions(streamInfo.audioStreams)
+    val preferredTrack = selectPreferredAudioTrack(audioTracks, disableAutoDubbing = true)
     val bestAudio = selectBestAudioStream(streamInfo.audioStreams)
     val lightestUploadAudio = selectLightestUploadAudioStream(streamInfo.audioStreams, durationMs)
 
@@ -359,7 +404,7 @@ class NewPipeRepository(
     val audioUrl = if (!defaultVideo.isVideoOnly) {
       defaultVideo.url
     } else {
-      bestAudio?.content ?: progressiveFallback.firstOrNull()?.url ?: defaultVideo.url
+      preferredTrack?.url ?: bestAudio?.content ?: progressiveFallback.firstOrNull()?.url ?: defaultVideo.url
     }
 
     val inferredUserAgent = InnerTubeFallbackExtractor.inferUserAgentForStreamUrl(defaultVideo.url)
@@ -367,6 +412,11 @@ class NewPipeRepository(
     val related = runCatching {
       mapStreamInfoItems(streamInfo.relatedItems.filterIsInstance<StreamInfoItem>()).take(20)
     }.getOrDefault(emptyList())
+    val channelUrl = runCatching { streamInfo.uploaderUrl.orEmpty() }.getOrDefault("")
+    val channelAvatar = runCatching {
+      streamInfo.uploaderAvatars.maxByOrNull { it.width }?.url
+        ?: streamInfo.uploaderAvatarUrl.orEmpty()
+    }.getOrDefault("")
 
     return ExtractedStreamBundle(
       videoId = videoId,
@@ -378,8 +428,8 @@ class NewPipeRepository(
       videoOptions = allVideoOptions,
       selectedVideo = defaultVideo,
       audioStreamUrl = audioUrl,
-      audioBitrateKbps = (bestAudio?.averageBitrate ?: 128).coerceAtLeast(48),
-      audioMimeType = bestAudio?.format?.mimeType ?: "audio/mp4",
+      audioBitrateKbps = preferredTrack?.bitrateKbps ?: (bestAudio?.averageBitrate ?: 128).coerceAtLeast(48),
+      audioMimeType = preferredTrack?.mimeType ?: bestAudio?.format?.mimeType ?: "audio/mp4",
       uploadAudioUrl = lightestUploadAudio?.url ?: audioUrl,
       uploadAudioBitrateKbps = lightestUploadAudio?.bitrateKbps ?: (bestAudio?.averageBitrate ?: 128).coerceAtLeast(48),
       uploadAudioMimeType = lightestUploadAudio?.mimeType ?: (bestAudio?.format?.mimeType ?: "audio/mp4"),
@@ -389,6 +439,10 @@ class NewPipeRepository(
       sendOriginHeaders = inferredSendOrigin,
       relatedVideos = related,
       analysisVideoOptions = videoOnlyOptions.ifEmpty { allVideoOptions },
+      channelUrl = channelUrl,
+      channelAvatarUrl = channelAvatar,
+      audioTracks = audioTracks,
+      selectedAudioTrack = preferredTrack,
     )
   }
 
@@ -589,6 +643,164 @@ class NewPipeRepository(
       }
   }
 
+  private fun mapAudioTrackOptions(streams: List<AudioStream>): List<AudioTrackOption> {
+    val valid = streams.filter { !it.content.isNullOrBlank() }
+    if (valid.isEmpty()) return emptyList()
+
+    // Group distinct audio tracks (original vs dubbed languages) and keep best m4a/aac per track
+    return valid
+      .groupBy { stream ->
+        val tid = runCatching { stream.audioTrackId.orEmpty() }.getOrDefault("")
+        val locale = runCatching { stream.audioLocale?.toString().orEmpty() }.getOrDefault("")
+        val typeName = runCatching { stream.audioTrackType?.name.orEmpty() }.getOrDefault("")
+        "$tid|$locale|$typeName"
+      }
+      .values
+      .mapNotNull { group ->
+        val m4a = group.filter {
+          val mime = it.format?.mimeType.orEmpty()
+          mime.contains("mp4", ignoreCase = true) || mime.contains("m4a", ignoreCase = true)
+        }
+        val chosen = (if (m4a.isNotEmpty()) m4a else group).maxByOrNull { it.averageBitrate } ?: return@mapNotNull null
+        val trackType = runCatching { chosen.audioTrackType }.getOrNull()
+        val isDubbed = trackType == AudioTrackType.DUBBED
+        val isOriginal = trackType == AudioTrackType.ORIGINAL || trackType == null
+        val locale = runCatching { chosen.audioLocale?.toString().orEmpty() }.getOrDefault("")
+        val rawName = runCatching { chosen.audioTrackName.orEmpty() }.getOrDefault("")
+        val label = buildString {
+          when {
+            rawName.isNotBlank() -> append(rawName)
+            locale.isNotBlank() -> append(locale.uppercase())
+            else -> append("الصوت الأصلي")
+          }
+          if (isDubbed && !contains("مدبلج") && !contains("dub", ignoreCase = true)) {
+            append(" (مدبلج)")
+          } else if (isOriginal && rawName.isNotBlank() && !contains("أصلي") && !contains("original", ignoreCase = true)) {
+            append(" (أصلي)")
+          }
+        }
+        AudioTrackOption(
+          id = runCatching { chosen.audioTrackId }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: (if (isDubbed) "dubbed_$locale" else "original"),
+          displayName = label,
+          locale = locale,
+          isOriginal = isOriginal && !isDubbed,
+          isDubbed = isDubbed,
+          url = chosen.content,
+          bitrateKbps = chosen.averageBitrate.coerceAtLeast(48),
+          mimeType = chosen.format?.mimeType ?: "audio/mp4",
+        )
+      }
+      .sortedWith(
+        compareByDescending<AudioTrackOption> { it.isOriginal }
+          .thenBy { it.isDubbed }
+          .thenBy { it.displayName }
+      )
+  }
+
+  /** Fetches native channel profile, videos tab, and shorts tab with search fallback. */
+  suspend fun fetchChannelDetails(
+    channelUrl: String,
+    channelName: String = "",
+  ): ChannelDetails = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    val normalizedUrl = normalizeChannelUrl(channelUrl)
+    if (normalizedUrl.isNotBlank()) {
+      val info = runCatching {
+        ChannelInfo.getInfo(ServiceList.YouTube, normalizedUrl)
+      }.onFailure { err ->
+        if (err is CancellationException) throw err
+      }.getOrNull()
+
+      if (info != null) {
+        val youtube = ServiceList.YouTube
+        val videos = mutableListOf<VideoSearchResult>()
+        val shorts = mutableListOf<VideoSearchResult>()
+
+        for (tab in info.tabs) {
+          val tabUrl = tab.url.orEmpty().lowercase()
+          val filterName = runCatching {
+            tab.contentFilters.firstOrNull()?.toString().orEmpty().lowercase()
+          }.getOrDefault("")
+          val isShortsTab = tabUrl.endsWith("/shorts") || filterName.contains("shorts")
+          val isVideosTab = tabUrl.endsWith("/videos") || filterName.contains("videos") || (!isShortsTab && videos.isEmpty())
+
+          if (isShortsTab && shorts.isEmpty()) {
+            val tabInfo = runCatching { ChannelTabInfo.getInfo(youtube, tab) }.getOrNull()
+            val items = tabInfo?.relatedItems?.filterIsInstance<StreamInfoItem>().orEmpty()
+            shorts += mapStreamInfoItems(items).map {
+              it.copy(
+                isShort = true,
+                channelUrl = normalizedUrl,
+                uploaderName = it.uploaderName.ifBlank { info.name.orEmpty() },
+              )
+            }
+          } else if (isVideosTab && videos.isEmpty()) {
+            val tabInfo = runCatching { ChannelTabInfo.getInfo(youtube, tab) }.getOrNull()
+            val items = tabInfo?.relatedItems?.filterIsInstance<StreamInfoItem>().orEmpty()
+            videos += mapStreamInfoItems(items).map {
+              it.copy(
+                channelUrl = normalizedUrl,
+                uploaderName = it.uploaderName.ifBlank { info.name.orEmpty() },
+              )
+            }
+          }
+        }
+
+        val avatar = runCatching {
+          info.avatars.maxByOrNull { it.width }?.url ?: info.avatarUrl.orEmpty()
+        }.getOrDefault("")
+        val banner = runCatching {
+          info.banners.maxByOrNull { it.width }?.url ?: info.bannerUrl.orEmpty()
+        }.getOrDefault("")
+
+        if (videos.isNotEmpty() || shorts.isNotEmpty()) {
+          return@withContext ChannelDetails(
+            channelUrl = info.url.orEmpty().ifBlank { normalizedUrl },
+            name = info.name.orEmpty().ifBlank { channelName },
+            handle = runCatching { info.handle.orEmpty() }.getOrDefault(""),
+            avatarUrl = avatar,
+            bannerUrl = banner,
+            subscriberCount = info.subscriberCount,
+            description = info.description.orEmpty(),
+            videos = videos.distinctBy { it.videoId },
+            shorts = shorts.distinctBy { it.videoId },
+          )
+        }
+      }
+    }
+
+    // Fallback: search by channel name so clicking any channel always displays content
+    val fallbackQuery = channelName.ifBlank {
+      normalizedUrl.substringAfterLast('/').removePrefix("@")
+    }.trim()
+    val found = if (fallbackQuery.isNotBlank()) {
+      runCatching { searchVideos(fallbackQuery) }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+    } else {
+      emptyList()
+    }
+    ChannelDetails(
+      channelUrl = normalizedUrl,
+      name = channelName.ifBlank { fallbackQuery.ifBlank { "القناة" } },
+      videos = found.filterNot { it.isShort },
+      shorts = found.filter { it.isShort },
+    )
+  }
+
+  private fun normalizeChannelUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+      return trimmed.replace("m.youtube.com", "www.youtube.com")
+    }
+    val cleaned = trimmed.trimStart('/')
+    return if (cleaned.startsWith("@") || cleaned.startsWith("channel/") || cleaned.startsWith("c/") || cleaned.startsWith("user/")) {
+      "https://www.youtube.com/$cleaned"
+    } else {
+      "https://www.youtube.com/@$cleaned"
+    }
+  }
+
   private fun selectBestAudioStream(streams: List<AudioStream>): AudioStream? {
     val valid = streams.filter { !it.content.isNullOrBlank() }
     if (valid.isEmpty()) return null
@@ -736,6 +948,27 @@ class NewPipeRepository(
     fun extractItagFromUrl(url: String?): Int {
       if (url.isNullOrBlank()) return -1
       return ITAG_QUERY_REGEX.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+    }
+
+    /**
+     * Selects the preferred audio track honoring [disableAutoDubbing]:
+     * - When `true`: strictly selects original creator audio (never YouTube's AI auto-dubbed tracks).
+     * - When `false`: prefers Arabic dubbed track if available, otherwise original audio.
+     */
+    fun selectPreferredAudioTrack(
+      tracks: List<AudioTrackOption>,
+      disableAutoDubbing: Boolean,
+    ): AudioTrackOption? {
+      if (tracks.isEmpty()) return null
+      if (disableAutoDubbing) {
+        return tracks.firstOrNull { it.isOriginal && !it.isDubbed }
+          ?: tracks.firstOrNull { !it.isDubbed }
+          ?: tracks.first()
+      }
+      return tracks.firstOrNull { it.isDubbed && it.locale.startsWith("ar", ignoreCase = true) }
+        ?: tracks.firstOrNull { it.isDubbed }
+        ?: tracks.firstOrNull { it.isOriginal }
+        ?: tracks.first()
     }
 
     /**

@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
@@ -63,7 +65,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -96,8 +102,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.AudioSeparationEngine
+import com.example.data.AudioTrackOption
 import com.example.data.CloudVocalState
 import com.example.data.NewPipeRepository
+import com.example.download.SafaaDownloadManager
+import com.example.ui.downloads.DownloadOptionsSheet
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldCoverStyle
@@ -122,8 +131,10 @@ import kotlinx.coroutines.delay
 @Composable
 fun PlayerScreen(
   viewModel: PlayerViewModel,
+  downloadManager: SafaaDownloadManager? = null,
   onNavigateBack: () -> Unit,
   onOpenShorts: (String) -> Unit = {},
+  onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
 ) {
   val context = LocalContext.current
   val activity = context as? Activity
@@ -140,6 +151,8 @@ fun PlayerScreen(
   var isFullscreen by rememberSaveable { mutableStateOf(false) }
   var showControls by remember { mutableStateOf(true) }
   var showQualitySheet by remember { mutableStateOf(false) }
+  var showDownloadSheet by remember { mutableStateOf(false) }
+  var showAudioTracksSheet by remember { mutableStateOf(false) }
   var doubleTapSeekBadge by remember { mutableStateOf<String?>(null) }
 
   val activeBundle = (loadState as? StreamLoadState.Ready)?.bundle ?: snapshot.currentBundle
@@ -485,8 +498,8 @@ fun PlayerScreen(
         }
       }
 
-      // Active Sawn Surgical Shield subtle pill indicator
-      if (useSawnCensorSurface && !showFullVeil && loadState is StreamLoadState.Ready) {
+      // Active Sawn Surgical Shield subtle pill indicator (only when controls hidden so it never overlaps back button)
+      if (!showControls && useSawnCensorSurface && !showFullVeil && loadState is StreamLoadState.Ready) {
         Surface(
           shape = RoundedCornerShape(999.dp),
           color = Color.Black.copy(alpha = 0.62f),
@@ -594,6 +607,32 @@ fun PlayerScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+              if (useSawnCensorSurface) {
+                Surface(
+                  shape = RoundedCornerShape(999.dp),
+                  color = Color.Black.copy(alpha = 0.62f),
+                  border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.Shield,
+                      contentDescription = null,
+                      tint = colors.primary,
+                      modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                      text = "صَون البصري",
+                      color = Color.White,
+                      fontSize = 10.sp,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+              }
               val isProtectedNow = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
               Surface(
                 onClick = { manualVisualOverride = manualVisualOverride.next(isProtectedNow) },
@@ -785,39 +824,73 @@ fun PlayerScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(colors.surfaceVariant),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = activeBundle?.uploaderName?.firstOrNull()?.toString() ?: "ص",
-                  color = colors.primary,
-                  fontWeight = FontWeight.Bold,
-                )
+              val channelClickableModifier = if (!activeBundle?.uploaderName.isNullOrBlank()) {
+                Modifier.clickable {
+                  onOpenChannel(activeBundle?.channelUrl.orEmpty(), activeBundle?.uploaderName.orEmpty())
+                }
+              } else {
+                Modifier
               }
-              Spacer(modifier = Modifier.width(10.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = activeBundle?.uploaderName.orEmpty(),
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color = colors.onBackground,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text = when {
-                    !isAiMode -> "الصوت الأصلي نشط · بدون إعلانات"
-                    activeEngine == AudioSeparationEngine.ON_DEVICE ->
-                      "عزل محلي فوري نشط (صَون AI) · بدون إعلانات"
-                    else -> "وضع صفاء السحابي نشط · بدون إعلانات"
-                  },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = if (isAiMode) colors.primary else colors.onSurfaceVariant,
-                )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                  .weight(1f)
+                  .clip(RoundedCornerShape(10.dp))
+                  .then(channelClickableModifier)
+                  .padding(vertical = 2.dp),
+              ) {
+                if (!activeBundle?.channelAvatarUrl.isNullOrBlank()) {
+                  VisualShieldThumbnail(
+                    imageUrl = activeBundle?.channelAvatarUrl.orEmpty(),
+                    contentDescription = activeBundle?.uploaderName,
+                    engine = viewModel.visualShieldEngine,
+                    mode = settings.visualShieldMode,
+                    strictness = settings.visualShieldStrictness,
+                    coverStyle = settings.visualShieldCoverStyle,
+                    nsfwEnabled = settings.modestyNsfwEnabled,
+                    channelWhitelisted = isChannelWhitelisted,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                      .size(36.dp)
+                      .clip(CircleShape)
+                      .background(colors.surfaceVariant),
+                  )
+                } else {
+                  Box(
+                    modifier = Modifier
+                      .size(36.dp)
+                      .clip(CircleShape)
+                      .background(colors.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = activeBundle?.uploaderName?.firstOrNull()?.toString() ?: "ص",
+                      color = colors.primary,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = activeBundle?.uploaderName.orEmpty(),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = when {
+                      !isAiMode -> "الصوت الأصلي نشط · بدون إعلانات"
+                      activeEngine == AudioSeparationEngine.ON_DEVICE ->
+                        "عزل محلي فوري نشط (صَون AI) · بدون إعلانات"
+                      else -> "وضع صفاء السحابي نشط · بدون إعلانات"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isAiMode) colors.primary else colors.onSurfaceVariant,
+                  )
+                }
               }
 
               val channelName = activeBundle?.uploaderName.orEmpty()
@@ -1040,6 +1113,74 @@ fun PlayerScreen(
               }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Row 2: Download (Video MP4 / Audio M4A Music-Free) + Audio Track / Auto-Dubbing Control
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (downloadManager != null && activeBundle != null) {
+                Surface(
+                  onClick = { showDownloadSheet = true },
+                  shape = RoundedCornerShape(999.dp),
+                  color = colors.primaryContainer,
+                  border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.55f)),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .testTag("watch_download_button"),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "تحميل بدون موسيقى",
+                      color = colors.primary,
+                      fontSize = 12.sp,
+                      fontWeight = FontWeight.Bold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+
+              Surface(
+                onClick = { showAudioTracksSheet = true },
+                shape = RoundedCornerShape(999.dp),
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.outline),
+                modifier = Modifier
+                  .weight(1f)
+                  .height(42.dp)
+                  .testTag("watch_audio_track_button"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp),
+                  horizontalArrangement = Arrangement.Center,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(17.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  val trackLabel = activeBundle?.selectedAudioTrack?.displayName?.takeIf { it.isNotBlank() }
+                    ?: if (settings.disableAutoDubbing) "الأصلي (بلا دبلجة)" else "مسار الصوت"
+                  Text(
+                    text = trackLabel,
+                    color = colors.onSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+
             // On-Device OR Cloud Vocal Error Banner
             val activeErrorMsg = when {
               isAiMode && activeEngine == AudioSeparationEngine.ON_DEVICE &&
@@ -1166,6 +1307,141 @@ fun PlayerScreen(
       },
       onDismiss = { showQualitySheet = false },
     )
+  }
+
+  if (showDownloadSheet && activeBundle != null && downloadManager != null) {
+    DownloadOptionsSheet(
+      bundle = activeBundle,
+      initialRemoveMusic = isAiMode,
+      onStartDownload = { chosenVideo, chosenAudio, audioOnly, removeMusic ->
+        downloadManager.enqueueDownload(
+          bundle = activeBundle,
+          selectedVideo = chosenVideo,
+          selectedAudio = chosenAudio,
+          audioOnly = audioOnly,
+          removeMusic = removeMusic,
+        )
+        android.widget.Toast.makeText(
+          context,
+          if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
+          android.widget.Toast.LENGTH_SHORT,
+        ).show()
+      },
+      onDismiss = { showDownloadSheet = false },
+    )
+  }
+
+  if (showAudioTracksSheet && activeBundle != null) {
+    AudioTracksBottomSheet(
+      tracks = activeBundle.audioTracks,
+      selectedTrack = activeBundle.selectedAudioTrack,
+      disableAutoDubbing = settings.disableAutoDubbing,
+      onToggleDisableAutoDubbing = { disabled -> viewModel.setDisableAutoDubbing(disabled) },
+      onSelectTrack = { track ->
+        viewModel.selectAudioTrack(track)
+        showAudioTracksSheet = false
+      },
+      onDismiss = { showAudioTracksSheet = false },
+    )
+  }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AudioTracksBottomSheet(
+  tracks: List<AudioTrackOption>,
+  selectedTrack: AudioTrackOption?,
+  disableAutoDubbing: Boolean,
+  onToggleDisableAutoDubbing: (Boolean) -> Unit,
+  onSelectTrack: (AudioTrackOption) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val colors = MaterialTheme.colorScheme
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    containerColor = colors.surface,
+    contentColor = colors.onSurface,
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "المسار الصوتي والدبلجة التلقائية",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+      )
+
+      Surface(
+        color = colors.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "إلغاء الدبلجة التلقائية دائماً",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = "تشغيل لغة الفيديو الأصلية بدلاً من الدبلجة الصوتية الآلية من يوتيوب",
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = disableAutoDubbing,
+            onCheckedChange = onToggleDisableAutoDubbing,
+            colors = SwitchDefaults.colors(checkedThumbColor = colors.primary),
+          )
+        }
+      }
+
+      if (tracks.isEmpty()) {
+        Text(
+          text = "يحتوي هذا الفيديو على مسار صوتي واحد فقط (الأصلي).",
+          style = MaterialTheme.typography.bodySmall,
+          color = colors.onSurfaceVariant,
+          modifier = Modifier.padding(vertical = 8.dp),
+        )
+      } else {
+        tracks.forEach { track ->
+          val isSelected = selectedTrack?.id == track.id
+          Surface(
+            onClick = { onSelectTrack(track) },
+            shape = RoundedCornerShape(12.dp),
+            color = if (isSelected) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant,
+            border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outline),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = track.displayName,
+                color = if (isSelected) colors.primary else colors.onSurface,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+              )
+              Text(
+                text = if (isSelected) "نشط" else if (track.isOriginal) "أصلي" else "مدبلج",
+                color = if (isSelected) colors.primary else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+              )
+            }
+          }
+        }
+      }
+      Spacer(modifier = Modifier.height(16.dp))
+    }
   }
 }
 

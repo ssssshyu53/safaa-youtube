@@ -30,8 +30,15 @@ public final class YuNet implements AutoCloseable {
 
     public YuNet(Context context) throws IOException, OrtException {
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
-            options.setIntraOpNumThreads(1);
+            options.setIntraOpNumThreads(Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors() / 2)));
             options.setInterOpNumThreads(1);
+            options.addConfigEntry("session.intra_op.allow_spinning", "0");
+            options.addConfigEntry("session.set_denormal_as_zero", "1");
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            try {
+                options.addXnnpack(Collections.emptyMap());
+            } catch (Throwable ignored) {
+            }
             session = env.createSession(SafaaModelStores.modesty(context).pathByName("yunet.onnx"), options);
         }
     }

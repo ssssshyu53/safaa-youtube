@@ -511,8 +511,9 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                     accompanimentNs = System.nanoTime() - runStart;
                     long maskStart = System.nanoTime();
                     FloatBuffer music = ((OnnxTensor) result.get(0)).getFloatBuffer();
+                    float exponent = MusiclessModelHolder.suppressionExponent;
                     for (int i = 0; i < mask.length; i++) {
-                        mask[i] = (mask[i] + 5e-11f) / (mask[i] + 2 * music.get() + 1e-10f);
+                        mask[i] = computeSeparationMask(mask[i], music.get(), exponent);
                     }
                     maskNs = System.nanoTime() - maskStart;
                 }
@@ -520,5 +521,39 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             modelTimings(vocalsNs, accompanimentNs, maskNs);
             return loadNs;
         }
+    }
+
+    /**
+     * Computes the Wiener vocal isolation mask with tunable exponent so Strong/Maximum settings
+     * attenuate persistent background music decisively while remaining scale-invariant on quiet speech.
+     */
+    public static float computeSeparationMask(float vocalMag, float musicMag, float exponent) {
+        if (exponent <= 2.05f) {
+            return (vocalMag + 5e-11f) / (vocalMag + 2f * musicMag + 1e-10f);
+        }
+        float v = Math.max(0f, vocalMag);
+        float a = Math.max(0f, musicMag);
+        float sum = v + a;
+        if (sum <= 1e-10f) {
+            return 0.5f;
+        }
+        float vn = v / sum;
+        float an = a / sum;
+        if (exponent >= 3.0f) {
+            float vp = vn * vn * vn;
+            float ap = an * an * an;
+            float mask = vp / (vp + 2.8f * ap + 1e-12f);
+            if (an > vn * 1.65f) {
+                mask *= 0.20f;
+            }
+            return mask;
+        }
+        float vp = vn * vn * (float) Math.sqrt(vn);
+        float ap = an * an * (float) Math.sqrt(an);
+        float mask = vp / (vp + 2.4f * ap + 1e-12f);
+        if (an > vn * 1.85f) {
+            mask *= 0.25f;
+        }
+        return mask;
     }
 }

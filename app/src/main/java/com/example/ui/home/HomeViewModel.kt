@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.NewPipeRepository
 import com.example.data.SettingsRepository
 import com.example.data.VideoSearchResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -91,15 +92,16 @@ class HomeViewModel(
       } else {
         _homeFeedState.value = HomeFeedState.Loading
       }
-      runCatching {
-        repository.fetchHomeFeed(categoryQuery)
-      }.onSuccess { list ->
+      try {
+        val list = repository.fetchHomeFeed(categoryQuery)
         if (list.isNotEmpty()) {
           _homeFeedState.value = HomeFeedState.Success(list)
         } else if (cached.isEmpty()) {
           _homeFeedState.value = HomeFeedState.Error("تعذّر تحميل الفيديوهات المقترحة حالياً.")
         }
-      }.onFailure { err ->
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (err: Throwable) {
         if (cached.isEmpty()) {
           _homeFeedState.value = HomeFeedState.Error(
             err.localizedMessage?.takeIf { it.isNotBlank() }
@@ -142,15 +144,16 @@ class HomeViewModel(
     searchJob = viewModelScope.launch {
       _searchState.value = SearchUiState.Loading
       settingsRepository.addRecentSearch(trimmed)
-      runCatching {
-        repository.searchVideos(trimmed)
-      }.onSuccess { list ->
+      try {
+        val list = repository.searchVideos(trimmed)
         if (list.isEmpty()) {
           _searchState.value = SearchUiState.Error("لم يتم العثور على نتائج مطابقة لـ \"$trimmed\"")
         } else {
           _searchState.value = SearchUiState.Success(query = trimmed, results = list)
         }
-      }.onFailure { err ->
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (err: Throwable) {
         _searchState.value = SearchUiState.Error(
           err.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "تعذّر الاتصال بيوتيوب. تحقق من اتصال الإنترنت وحاول مجدداً."

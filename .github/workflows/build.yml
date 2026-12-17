@@ -164,14 +164,16 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v6.0.0-${{ github.run_number }}
-          name: "Safaa v6.0.0 Sawn ONNX Audio + Surgical Modesty Shield + Light Mode (Build #${{ github.run_number }})"
+          tag_name: v7.0.0-${{ github.run_number }}
+          name: "Safaa v7.0.0 Anti-403 + Faster AI + Downloader + Channel UI + 2FA WebView + Auto-Updater (Build #${{ github.run_number }})"
           body: |
-            ## Safaa v6.0.0 — On-Device Musicless + Surgical Modesty Shield + Light Mode
-            - Real-time on-device vocal isolation powered by Spleeter 2-stem ONNX (`MusiclessAudioProcessor` + `MusiclessAudioSink` + `MusiclessDsp` inside Media3 1.11.1 + ONNX Runtime 1.32.0), with Cloud BS-RoFormer HLS preserved as an option.
-            - Surgical on-device Modesty Shield (`YuNet` + 5-vote `InsightFace genderage` + `YOLO11n-seg` body outlines + `NSFW MobileNetV2` + `DashSource` ahead-of-playback analysis + OpenGL ES 2.0 `CensorRenderer`), plus bundled `NudeNet v3 + ML Kit` instant fallback.
-            - Added Light Mode ("الوضع النهاري") & System theme while preserving Safaa's visual identity.
-            - 16KB-aligned (`0x4000`) ONNX Runtime native libraries verified in CI.
+            ## Safaa v7.0.0 — Major Stability, Speed & Feature Release
+            - **Anti-403 YouTube Playback & Shorts Fixes:** Full Sawn `SafaaYoutubeHttpDataSource` protocol (`POST {0x78, 0}`, `rn=`, per-URL User-Agent resolution, `DashRanges.checkResponse`), automatic 403/410 cache-invalidation recovery, and clean `CancellationException` propagation.
+            - **Faster & Stronger On-Device AI:** Spleeter ONNX upgraded with `OptLevel.ALL_OPT`, `set_denormal_as_zero`, XNNPACK acceleration, and tunable `MusicSuppressionStrength` (`متوازن` / `قوي` / `أقصى عزل`); Modesty vision ONNX sessions (`YuNet`, `YOLO11n-seg`, `GenderVoter`, `NsfwDetector`) optimized + `LruCache` still-thumbnail caching.
+            - **Multi-Format Music-Free Downloader:** Save video (`MP4` selectable qualities) or audio-only (`M4A/AAC`), optionally stripping music offline via Media3 `Transformer` + `MusiclessAudioProcessor`.
+            - **Native Channel Screen & Player Polish:** Clickable channel avatars/names opening native Videos & Shorts tabs, fixed badge overlap and light-mode seekbar contrast, plus audio-track switcher & auto-dubbing toggle.
+            - **Full Light Mode WebView & Google 2FA Fix:** In-app popup window & `intent://` handling keeps 2FA verification inside Safaa, preserves background challenge polling, and auto-returns to YouTube with `PREF=f6=80000` Light Mode support.
+            - **Mandatory GitHub Releases Auto-Updater:** Checks official GitHub releases on launch, downloads verified APKs, handles install permission, and prompts seamless installation.
           files: |
             release-apks/*.apk
           make_latest: true

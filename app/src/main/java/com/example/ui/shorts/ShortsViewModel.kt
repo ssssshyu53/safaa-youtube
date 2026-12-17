@@ -18,6 +18,7 @@ import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.modesty.ModelStoreState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -83,8 +84,26 @@ class ShortsViewModel(
   private var activeLoadJob: Job? = null
   private var prefetchDebounceJob: Job? = null
   private var currentLoadedVideoId: String? = null
+  private var autoRecoveryVideoId: String? = null
+  private var autoRecoveryAttempts: Int = 0
 
   init {
+    playbackController.onPlaybackSourceError = { videoId, httpStatus, _ ->
+      val idx = _activeIndex.value
+      val activeItem = _feed.value.getOrNull(idx)
+      if ((httpStatus == 403 || httpStatus == 410) &&
+        activeItem?.videoId == videoId &&
+        playbackController.snapshot.value.isShortsMode
+      ) {
+        val attempts = if (autoRecoveryVideoId == videoId) autoRecoveryAttempts else 0
+        if (attempts < 2) {
+          autoRecoveryVideoId = videoId
+          autoRecoveryAttempts = attempts + 1
+          newPipeRepository.invalidateCachedBundle(videoId)
+          onPageSettled(idx, forceReload = true, skipNewPipe = attempts >= 1)
+        }
+      }
+    }
     bootstrapFeed()
     startProgressTicker()
   }
@@ -124,12 +143,11 @@ class ShortsViewModel(
         onPageSettled(0, forceReload = true)
       }
 
-      runCatching {
-        newPipeRepository.fetchShortsFeed(
+      try {
+        val more = newPipeRepository.fetchShortsFeed(
           pageIndex = nextPageIndex++,
           excludeIds = seeded.map { it.videoId }.toSet(),
         )
-      }.onSuccess { more ->
         val merged = (seeded + more).distinctBy { it.videoId }
         _feed.value = merged
         _isFeedLoading.value = false
@@ -140,7 +158,9 @@ class ShortsViewModel(
         } else if (cleanSeedId != null) {
           scheduleDebouncedPrefetch(0)
         }
-      }.onFailure { err ->
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (err: Throwable) {
         _isFeedLoading.value = false
         if (seeded.isEmpty()) {
           _feedError.value = err.localizedMessage?.takeIf { it.isNotBlank() }
@@ -150,7 +170,11 @@ class ShortsViewModel(
     }
   }
 
-  fun onPageSettled(index: Int, forceReload: Boolean = false) {
+  fun onPageSettled(
+    index: Int,
+    forceReload: Boolean = false,
+    skipNewPipe: Boolean = false,
+  ) {
     val list = _feed.value
     if (index !in list.indices) return
     _activeIndex.value = index
@@ -175,12 +199,12 @@ class ShortsViewModel(
     activeLoadJob = viewModelScope.launch {
       val currentSettings = settingsRepository.settingsFlow.first()
 
-      runCatching {
-        newPipeRepository.extractStreamBundleResilient(
+      try {
+        val bundle = newPipeRepository.extractStreamBundleResilient(
           urlOrId = item.videoId,
+          skipNewPipe = skipNewPipe,
           forceFresh = forceReload,
         )
-      }.onSuccess { bundle ->
         updateFeedItemMetadata(bundle)
         _activeItemState.value = ShortsItemLoadState.Ready(bundle)
 
@@ -203,7 +227,9 @@ class ShortsViewModel(
           isShortsMode = true,
         )
         scheduleDebouncedPrefetch(index)
-      }.onFailure { err ->
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (err: Throwable) {
         _activeItemState.value = ShortsItemLoadState.Error(
           err.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "تعذّر تشغيل هذا المقطع. اسحب للأعلى للمقطع التالي أو أعد المحاولة."
@@ -285,6 +311,8 @@ class ShortsViewModel(
       title = bundle.title.ifBlank { existing.title },
       uploaderName = bundle.uploaderName.ifBlank { existing.uploaderName },
       thumbnailUrl = bundle.thumbnailUrl.ifBlank { existing.thumbnailUrl },
+      channelUrl = bundle.channelUrl.ifBlank { existing.channelUrl },
+      channelAvatarUrl = bundle.channelAvatarUrl.ifBlank { existing.channelAvatarUrl },
     )
     if (updated != existing) {
       val copy = current.toMutableList()
@@ -342,6 +370,7 @@ class ShortsViewModel(
   override fun onCleared() {
     activeLoadJob?.cancel()
     prefetchDebounceJob?.cancel()
+    playbackController.onPlaybackSourceError = null
     playbackController.cancelPendingCloudJob()
     playbackController.setLooping(false)
     super.onCleared()

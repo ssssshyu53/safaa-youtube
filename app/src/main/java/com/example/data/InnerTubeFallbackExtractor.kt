@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.player.SafaaYoutubeHttpDataSource
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -489,27 +490,48 @@ object InnerTubeFallbackExtractor {
   ): Boolean {
     if (!isAllowedStreamUrl(streamUrl)) return false
     val isHls = isHlsUrl(streamUrl)
+    val isVideoPlayback = !isHls && streamUrl.contains("/videoplayback")
+    val resolvedUa = if (isVideoPlayback) {
+      SafaaYoutubeHttpDataSource.resolveUserAgentForUrl(streamUrl).ifBlank { userAgent }
+    } else {
+      userAgent
+    }
+    val probeUrl = if (isVideoPlayback && !streamUrl.contains("&rn=")) {
+      "$streamUrl${if ('?' in streamUrl) '&' else '?'}rn=0"
+    } else {
+      streamUrl
+    }
+
     val reqBuilder = Request.Builder()
-      .url(streamUrl)
-      .get()
-      .header("User-Agent", userAgent)
+      .url(probeUrl)
+      .header("User-Agent", resolvedUa)
+      .header("TE", "trailers")
+    if (isVideoPlayback) {
+      // Match Sawn's YoutubeHttpDataSource POST {0x78, 0} protocol on /videoplayback
+      reqBuilder.post(byteArrayOf(0x78, 0).toRequestBody(null))
+    } else {
+      reqBuilder.get()
+    }
     if (!isHls) {
       reqBuilder.header("Range", "bytes=0-1023")
     }
-    if (sendOriginHeaders) {
+    if (sendOriginHeaders || SafaaYoutubeHttpDataSource.isWebOrTvStreamingUrl(probeUrl)) {
       val cleanOrigin = originUrl.trimEnd('/')
       reqBuilder
         .header("Origin", cleanOrigin)
         .header("Referer", "$cleanOrigin/")
+        .header("Sec-Fetch-Dest", "empty")
+        .header("Sec-Fetch-Mode", "cors")
+        .header("Sec-Fetch-Site", "cross-site")
     }
-    if (!cookieHeader.isNullOrBlank() && OkHttpDownloader.isEligibleForYouTubeCookie(streamUrl)) {
+    if (!cookieHeader.isNullOrBlank() && OkHttpDownloader.isEligibleForYouTubeCookie(probeUrl)) {
       reqBuilder.header("Cookie", cookieHeader)
     }
     return runCatching {
       client.newCall(reqBuilder.build()).execute().use { resp ->
         val ok = resp.code == 200 || resp.code == 206
         if (!ok) {
-          Log.w(TAG, "Stream URL probe rejected with HTTP ${resp.code} (hls=$isHls)")
+          Log.w(TAG, "Stream URL probe rejected with HTTP ${resp.code} (hls=$isHls, ua=$resolvedUa)")
         }
         ok
       }
@@ -684,6 +706,8 @@ object InnerTubeFallbackExtractor {
 
     val title = videoDetails?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "فيديو يوتيوب" }
     val author = videoDetails?.get("author")?.jsonPrimitive?.contentOrNull.orEmpty()
+    val channelId = videoDetails?.get("channelId")?.jsonPrimitive?.contentOrNull.orEmpty()
+    val channelUrl = if (channelId.isNotBlank()) "https://www.youtube.com/channel/$channelId" else ""
     val lengthSeconds = videoDetails?.get("lengthSeconds")?.jsonPrimitive?.longOrNull ?: 0L
     val thumbnailUrl = extractBestThumbnailUrl(videoDetails)
       ?: "https://i.ytimg.com/vi/$expectedVideoId/hqdefault.jpg"
@@ -693,6 +717,8 @@ object InnerTubeFallbackExtractor {
 
     val videoOnlyOptions = parseVideoOptions(adaptiveFormats, isVideoOnly = true)
     val progressiveOptions = parseVideoOptions(progressiveFormats, isVideoOnly = false)
+    val audioTracks = parseAudioTrackOptionsFromFormats(adaptiveFormats)
+    val preferredTrack = NewPipeRepository.selectPreferredAudioTrack(audioTracks, disableAutoDubbing = true)
     val bestAudioAdaptive = parseBestAudioFormat(adaptiveFormats)
     val lightestAudioAdaptive = parseLightestUploadAudioFormat(adaptiveFormats, lengthSeconds * 1000L)
     val bestAudioProgressive = parseBestAudioFormat(progressiveFormats)
@@ -718,9 +744,9 @@ object InnerTubeFallbackExtractor {
           durationMs = durationMs,
           videoOptions = videoOnlyOptions,
           selectedVideo = defaultVideo,
-          audioStreamUrl = bestAudioAdaptive.url,
-          audioBitrateKbps = bestAudioAdaptive.bitrateKbps.coerceAtLeast(48),
-          audioMimeType = bestAudioAdaptive.mimeType,
+          audioStreamUrl = preferredTrack?.url ?: bestAudioAdaptive.url,
+          audioBitrateKbps = preferredTrack?.bitrateKbps ?: bestAudioAdaptive.bitrateKbps.coerceAtLeast(48),
+          audioMimeType = preferredTrack?.mimeType ?: bestAudioAdaptive.mimeType,
           uploadAudioUrl = lightestAudioAdaptive?.url ?: bestAudioAdaptive.url,
           uploadAudioBitrateKbps = lightestAudioAdaptive?.bitrateKbps ?: bestAudioAdaptive.bitrateKbps,
           uploadAudioMimeType = lightestAudioAdaptive?.mimeType ?: bestAudioAdaptive.mimeType,
@@ -730,6 +756,9 @@ object InnerTubeFallbackExtractor {
           sendOriginHeaders = sendOriginHeaders,
           originUrl = originUrl,
           analysisVideoOptions = videoOnlyOptions,
+          channelUrl = channelUrl,
+          audioTracks = audioTracks,
+          selectedAudioTrack = preferredTrack,
         )
       )
     }
@@ -765,6 +794,9 @@ object InnerTubeFallbackExtractor {
           sendOriginHeaders = sendOriginHeaders,
           originUrl = originUrl,
           analysisVideoOptions = videoOnlyOptions.ifEmpty { progressiveOptions },
+          channelUrl = channelUrl,
+          audioTracks = audioTracks,
+          selectedAudioTrack = preferredTrack,
         )
       )
     }
@@ -796,6 +828,7 @@ object InnerTubeFallbackExtractor {
           attachCookies = attachCookies,
           sendOriginHeaders = sendOriginHeaders,
           originUrl = originUrl,
+          channelUrl = channelUrl,
         )
       )
     }
@@ -891,6 +924,81 @@ object InnerTubeFallbackExtractor {
     val mimeType: String,
     val durationMs: Long,
   )
+
+  private fun parseAudioTrackOptionsFromFormats(
+    formats: List<kotlinx.serialization.json.JsonElement>,
+  ): List<AudioTrackOption> {
+    data class RawAudioTrack(
+      val trackId: String,
+      val displayName: String,
+      val locale: String,
+      val isOriginal: Boolean,
+      val isDubbed: Boolean,
+      val url: String,
+      val bitrateKbps: Int,
+      val mimeType: String,
+    )
+
+    val parsed = formats.mapNotNull { elem ->
+      val obj = elem as? JsonObject ?: return@mapNotNull null
+      val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+      if (!isAllowedStreamUrl(url)) return@mapNotNull null
+      val mimeFull = obj["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+      if (!mimeFull.startsWith("audio/", ignoreCase = true)) return@mapNotNull null
+      val audioTrack = obj["audioTrack"] as? JsonObject
+      val rawId = audioTrack?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+      val rawName = audioTrack?.get("displayName")?.jsonPrimitive?.contentOrNull.orEmpty()
+      val isDefault = audioTrack?.get("audioIsDefault")?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+      val isOriginal = rawName.contains("original", ignoreCase = true) ||
+        rawName.contains("أصلي") ||
+        rawId.endsWith(".4") ||
+        (audioTrack == null && rawId.isBlank()) ||
+        (isDefault && !rawName.contains("auto", ignoreCase = true) && !rawName.contains("dubbed", ignoreCase = true))
+      val isDubbed = !isOriginal && audioTrack != null && (
+        rawName.contains("dubbed", ignoreCase = true) ||
+          rawName.contains("auto", ignoreCase = true) ||
+          rawName.contains("مدبلج") ||
+          rawId.endsWith(".3") ||
+          !isDefault
+        )
+      val bitrate = ((obj["averageBitrate"]?.jsonPrimitive?.intOrNull
+        ?: obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 128_000) / 1000).coerceAtLeast(48)
+      val locale = rawId.substringBefore('.').takeIf { it.length in 2..6 }.orEmpty()
+      RawAudioTrack(
+        trackId = rawId.ifBlank { if (isDubbed) "dubbed_$locale" else "original" },
+        displayName = rawName.ifBlank { if (isDubbed) "مدبلج ($locale)" else "الصوت الأصلي" },
+        locale = locale,
+        isOriginal = isOriginal && !isDubbed,
+        isDubbed = isDubbed,
+        url = url,
+        bitrateKbps = bitrate,
+        mimeType = mimeFull.substringBefore(';').trim(),
+      )
+    }
+
+    return parsed
+      .groupBy { "${it.trackId}|${it.isOriginal}|${it.isDubbed}" }
+      .values
+      .mapNotNull { group ->
+        val m4a = group.filter { it.mimeType.contains("mp4", true) || it.mimeType.contains("m4a", true) }
+        val chosen = (if (m4a.isNotEmpty()) m4a else group).maxByOrNull { it.bitrateKbps } ?: return@mapNotNull null
+        AudioTrackOption(
+          id = chosen.trackId,
+          displayName = chosen.displayName,
+          locale = chosen.locale,
+          isOriginal = chosen.isOriginal,
+          isDubbed = chosen.isDubbed,
+          url = chosen.url,
+          bitrateKbps = chosen.bitrateKbps,
+          mimeType = chosen.mimeType,
+        )
+      }
+      .sortedWith(
+        compareByDescending<AudioTrackOption> { it.isOriginal }
+          .thenBy { it.isDubbed }
+          .thenBy { it.displayName }
+      )
+  }
 
   private fun parseBestAudioFormat(
     formats: List<kotlinx.serialization.json.JsonElement>,
@@ -1309,6 +1417,13 @@ object InnerTubeFallbackExtractor {
       .substringBefore("•")
       .trim()
 
+    val channelUrl = extractChannelUrlFromByline(obj["ownerText"])
+      ?: extractChannelUrlFromByline(obj["longBylineText"])
+      ?: extractChannelUrlFromByline(obj["shortBylineText"])
+      ?: ""
+
+    val channelAvatarUrl = extractChannelAvatarUrl(obj)
+
     val viewsRaw = extractInnerTubeText(obj["viewCountText"])
       .ifBlank { extractInnerTubeText(obj["shortViewCountText"]) }
     val viewCount = parseViewCountText(viewsRaw)
@@ -1337,7 +1452,41 @@ object InnerTubeFallbackExtractor {
       durationSeconds = if (durationSec > 0L) durationSec else if (isShort) 45L else 0L,
       viewCount = viewCount,
       isShort = isShort,
+      channelUrl = channelUrl,
+      channelAvatarUrl = channelAvatarUrl,
     )
+  }
+
+  private fun extractChannelUrlFromByline(element: kotlinx.serialization.json.JsonElement?): String? {
+    val obj = element as? JsonObject ?: return null
+    val runs = obj["runs"] as? JsonArray ?: return null
+    for (run in runs) {
+      val runObj = run as? JsonObject ?: continue
+      val browse = (runObj["navigationEndpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject ?: continue
+      val canonicalBase = browse["canonicalBaseUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      if (canonicalBase.startsWith("/")) {
+        return "https://www.youtube.com$canonicalBase"
+      }
+      val browseId = browse["browseId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      if (browseId.startsWith("UC")) {
+        return "https://www.youtube.com/channel/$browseId"
+      }
+    }
+    return null
+  }
+
+  private fun extractChannelAvatarUrl(obj: JsonObject): String {
+    val avatarRenderer = ((obj["channelThumbnailSupportedRenderers"] as? JsonObject)
+      ?.get("channelThumbnailWithLinkRenderer") as? JsonObject)
+      ?.get("thumbnail") as? JsonObject
+      ?: return ""
+    val thumbs = avatarRenderer["thumbnails"] as? JsonArray ?: return ""
+    val url = thumbs
+      .mapNotNull { it as? JsonObject }
+      .maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+      ?.get("url")?.jsonPrimitive?.contentOrNull
+      .orEmpty()
+    return if (url.startsWith("//")) "https:$url" else url
   }
 
   private fun extractInnerTubeText(element: kotlinx.serialization.json.JsonElement?): String {

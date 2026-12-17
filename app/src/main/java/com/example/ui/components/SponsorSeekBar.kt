@@ -49,8 +49,8 @@ fun SponsorSeekBar(
   accentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
   val safeDuration = durationMs.coerceAtLeast(1L)
-  val trackBgColor = MaterialTheme.colorScheme.surfaceContainerHighest
-  val bufferedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+  val trackBgColor = Color.White.copy(alpha = 0.22f)
+  val bufferedTrackColor = Color.White.copy(alpha = 0.42f)
   val layoutDirection = LocalLayoutDirection.current
   var isDragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -189,12 +189,12 @@ fun SponsorSeekBar(
       Text(
         text = formatDurationMs(displayedMs),
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-        color = MaterialTheme.colorScheme.onSurface,
+        color = Color.White.copy(alpha = 0.94f),
       )
       Text(
         text = formatDurationMs(durationMs),
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = Color.White.copy(alpha = 0.74f),
       )
     }
   }

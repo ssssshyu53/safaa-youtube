@@ -30,6 +30,9 @@ public final class NsfwDetector implements AutoCloseable {
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
             options.setIntraOpNumThreads(1);
             options.setInterOpNumThreads(1);
+            options.addConfigEntry("session.intra_op.allow_spinning", "0");
+            options.addConfigEntry("session.set_denormal_as_zero", "1");
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
             session = env.createSession(SafaaModelStores.modesty(context).pathByName("nsfw_mnv2_140_int8.onnx"), options);
         }
     }

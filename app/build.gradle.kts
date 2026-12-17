@@ -17,11 +17,13 @@ android {
     applicationId = "com.aistudio.safaavocal.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "6.0.0"
+    versionCode = 7
+    versionName = "7.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    val ciBuildNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    buildConfigField("int", "BUILD_RUN_NUMBER", "$ciBuildNum")
     buildConfigField("String", "SAFAA_API_URL", "\"https://safaa-api.brightpixelsbp.workers.dev\"")
   }
 
@@ -147,11 +149,12 @@ dependencies {
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
 
-  // Media3 (ExoPlayer + HLS + UI + Background MediaSessionService + OkHttp DataSource)
+  // Media3 (ExoPlayer + HLS + UI + Background MediaSessionService + Transformer + OkHttp DataSource)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.transformer)
   implementation(libs.androidx.media3.datasource.okhttp)
 
   // Ad-free YouTube extraction

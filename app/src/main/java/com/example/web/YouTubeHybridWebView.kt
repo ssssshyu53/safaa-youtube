@@ -1,6 +1,7 @@
 package com.example.web
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -19,6 +21,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebView.WebViewTransport
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +100,14 @@ class HybridWebViewController(
   var activeChannelHandle: String by mutableStateOf("")
     internal set
 
+  internal var hadYouTubeAuthBeforeLogin: Boolean = false
+
+  fun hasAuthenticatedYouTubeCookies(): Boolean {
+    val cm = CookieManager.getInstance()
+    val combined = "${cm.getCookie("https://m.youtube.com").orEmpty()};${cm.getCookie("https://www.youtube.com").orEmpty()}"
+    return combined.contains("SAPISID=") || combined.contains("__Secure-3PAPISID=")
+  }
+
   fun saveSessionSnapshot() {
     val wv = webView ?: return
     runCatching {
@@ -127,15 +138,18 @@ class HybridWebViewController(
   }
 
   /**
-   * Immediately silences/strips any WebView HTML5 `<video>/<audio>` elements AND calls
-   * `webView.onPause()` so Chromium releases MediaCodec decoders and RAM whenever native
-   * ExoPlayer (Watch/Shorts) or another tab takes focus.
+   * Silences WebView HTML5 `<video>/<audio>` elements AND calls `webView.onPause()` whenever native
+   * ExoPlayer takes focus. Crucially preserves Google 2FA polling when [isOnGoogleAuthPage] is
+   * active so users returning from external 2FA prompts (Gmail / Google app) stay authenticated!
    */
   fun pauseAllMediaAndWebView() {
     saveSessionSnapshot()
     val wv = webView ?: return
+    if (isOnGoogleAuthPage) {
+      return
+    }
     wv.post {
-      if (webView === wv) {
+      if (webView === wv && !isOnGoogleAuthPage) {
         runCatching {
           wv.evaluateJavascript(
             "window.__safaaStopWebVideo && window.__safaaStopWebVideo();",
@@ -147,14 +161,19 @@ class HybridWebViewController(
     }
   }
 
-  /** Resumes WebView smoothly without reloading the page or resetting scroll position. */
+  /** Resumes WebView smoothly and auto-returns to YouTube when Google 2FA login completes. */
   fun resumeWebView() {
     val wv = webView ?: return
     wv.post {
       if (webView === wv) {
         runCatching {
+          CookieManager.getInstance().flush()
           wv.onResume()
           canGoBack = wv.canGoBack()
+          if (isOnGoogleAuthPage && !hadYouTubeAuthBeforeLogin && hasAuthenticatedYouTubeCookies()) {
+            isOnGoogleAuthPage = false
+            wv.loadUrl(YOUTUBE_MOBILE_HOME)
+          }
         }
       }
     }
@@ -367,10 +386,18 @@ fun YouTubeHybridWebView(
       val wv = controller.webView
       if (wv != null) {
         wv.setBackgroundColor(if (isDarkTheme) Color.parseColor("#0F0F0F") else Color.parseColor("#FFFFFF"))
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+          WebSettingsCompat.setAlgorithmicDarkeningAllowed(wv.settings, isDarkTheme)
+        }
         val cm = CookieManager.getInstance()
-        val pref = if (isDarkTheme) "f6=400&hl=ar" else "f6=0&hl=ar"
+        val pref = if (isDarkTheme) "f6=400&hl=ar" else "f6=80000&hl=ar"
         cm.setCookie("https://m.youtube.com", "PREF=$pref; Domain=.youtube.com; Path=/; Secure")
+        cm.setCookie("https://www.youtube.com", "PREF=$pref; Domain=.youtube.com; Path=/; Secure")
         cm.flush()
+        wv.evaluateJavascript(
+          "window.__safaaIsDarkTheme = $isDarkTheme; window.__safaaSetTheme && window.__safaaSetTheme($isDarkTheme);",
+          null,
+        )
         wv.reload()
       }
     } else if (prev == null) {
@@ -448,8 +475,9 @@ fun YouTubeHybridWebView(
               cookieManager.setAcceptCookie(true)
               cookieManager.setAcceptThirdPartyCookies(this, true)
               val existingCookies = cookieManager.getCookie("https://m.youtube.com").orEmpty()
-              val desiredPref = if (isDarkTheme) "f6=400&hl=ar" else "f6=0&hl=ar"
+              val desiredPref = if (isDarkTheme) "f6=400&hl=ar" else "f6=80000&hl=ar"
               cookieManager.setCookie("https://m.youtube.com", "PREF=$desiredPref; Domain=.youtube.com; Path=/; Secure")
+              cookieManager.setCookie("https://www.youtube.com", "PREF=$desiredPref; Domain=.youtube.com; Path=/; Secure")
               var cookiesModified = true
               if (!existingCookies.contains("SOCS=")) {
                 cookieManager.setCookie(
@@ -481,8 +509,12 @@ fun YouTubeHybridWebView(
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 useWideViewPort = true
                 loadWithOverviewMode = true
-                setSupportMultipleWindows(false)
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
                 userAgentString = activeUaRef.value
+              }
+              if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, isDarkTheme)
               }
 
               @Suppress("DEPRECATION")
@@ -543,6 +575,65 @@ fun YouTubeHybridWebView(
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                   controller.loadingProgress = newProgress
                 }
+
+                override fun onCreateWindow(
+                  view: WebView?,
+                  isDialog: Boolean,
+                  isUserGesture: Boolean,
+                  resultMsg: Message?,
+                ): Boolean {
+                  val transport = resultMsg?.obj as? WebViewTransport ?: return false
+                  val popupDialog = Dialog(context, android.R.style.Theme_DeviceDefault_NoActionBar)
+                  val popupWebView = WebView(context).apply {
+                    val darkPopup = appliedDarkThemeRef.value != false
+                    setBackgroundColor(if (darkPopup) Color.parseColor("#0F0F0F") else Color.parseColor("#FFFFFF"))
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      allowFileAccess = false
+                      allowContentAccess = false
+                      mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                      setSupportMultipleWindows(false)
+                      userAgentString = activeUaRef.value
+                    }
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                      WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, darkPopup)
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                      override fun onCloseWindow(window: WebView?) {
+                        runCatching { popupDialog.dismiss() }
+                        safelyDestroyWebView(this@apply)
+                      }
+                    }
+                    webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(
+                        subView: WebView?,
+                        request: WebResourceRequest?,
+                      ): Boolean {
+                        val urlStr = request?.url?.toString() ?: return false
+                        WebViewAdBlocker.extractIntentFallbackUrl(urlStr)?.let { fallback ->
+                          subView?.loadUrl(fallback)
+                          return true
+                        }
+                        if (WebViewAdBlocker.isYouTubeHost(urlStr)) {
+                          runCatching { popupDialog.dismiss() }
+                          view?.loadUrl(urlStr)
+                          safelyDestroyWebView(this@apply)
+                          return true
+                        }
+                        return !WebViewAdBlocker.isAllowedInWebView(urlStr)
+                      }
+                    }
+                  }
+                  popupDialog.setContentView(popupWebView)
+                  popupDialog.setOnDismissListener { safelyDestroyWebView(popupWebView) }
+                  popupDialog.show()
+                  transport.webView = popupWebView
+                  resultMsg.sendToTarget()
+                  return true
+                }
               }
 
               webViewClient = object : WebViewClient() {
@@ -564,6 +655,14 @@ fun YouTubeHybridWebView(
                   request: WebResourceRequest?,
                 ): Boolean {
                   val targetUrl = request?.url?.toString() ?: return false
+
+                  // 0. Keep Google 2FA / Sign-In intent:// redirects strictly inside our WebView
+                  WebViewAdBlocker.extractIntentFallbackUrl(targetUrl)?.let { fallbackUrl ->
+                    if (WebViewAdBlocker.isAllowedInWebView(fallbackUrl)) {
+                      view?.loadUrl(fallbackUrl)
+                      return true
+                    }
+                  }
 
                   // 1. Intercept ONLY YouTube video/Shorts playback URLs -> native ExoPlayer
                   val playbackRoute = WebViewAdBlocker.parseYouTubePlaybackRoute(targetUrl)
@@ -595,8 +694,13 @@ fun YouTubeHybridWebView(
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                   super.onPageStarted(view, url, favicon)
                   if (!url.isNullOrBlank()) {
+                    val wasAuth = controller.isOnGoogleAuthPage
+                    val isNowAuth = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
+                    if (!wasAuth && isNowAuth) {
+                      controller.hadYouTubeAuthBeforeLogin = controller.hasAuthenticatedYouTubeCookies()
+                    }
                     controller.currentUrl = url
-                    controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
+                    controller.isOnGoogleAuthPage = isNowAuth
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.extractChannelHandleOrPath(url) == null) {
                       controller.activeChannelName = ""
@@ -608,16 +712,24 @@ fun YouTubeHybridWebView(
                 override fun onPageFinished(view: WebView?, url: String?) {
                   super.onPageFinished(view, url)
                   if (!url.isNullOrBlank()) {
+                    CookieManager.getInstance().flush()
+                    val isNowAuth = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
                     controller.currentUrl = url
-                    controller.isOnGoogleAuthPage = WebViewAdBlocker.isGoogleAccountAuthUrl(url)
+                    controller.isOnGoogleAuthPage = isNowAuth
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.isYouTubeHost(url)) {
+                      controller.hadYouTubeAuthBeforeLogin = controller.hasAuthenticatedYouTubeCookies()
                       val shieldFlag = latestEffectiveShield.value
+                      val darkFlag = appliedDarkThemeRef.value != false
                       view?.evaluateJavascript(
                         "window.__safaaInitialVisualShield = $shieldFlag;" +
+                          "window.__safaaIsDarkTheme = $darkFlag;" +
                           WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS,
                         null,
                       )
+                    } else if (isNowAuth && !controller.hadYouTubeAuthBeforeLogin && controller.hasAuthenticatedYouTubeCookies() && url.contains("CheckCookie", ignoreCase = true)) {
+                      controller.isOnGoogleAuthPage = false
+                      view?.loadUrl(HybridWebViewController.YOUTUBE_MOBILE_HOME)
                     }
                   }
                 }
@@ -630,8 +742,10 @@ fun YouTubeHybridWebView(
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.isYouTubeHost(url)) {
                       val shieldFlag = latestEffectiveShield.value
+                      val darkFlag = appliedDarkThemeRef.value != false
                       view?.evaluateJavascript(
                         "window.__safaaInitialVisualShield = $shieldFlag;" +
+                          "window.__safaaIsDarkTheme = $darkFlag;" +
                           WebViewAdBlocker.AD_BLOCK_AND_SPA_BRIDGE_JS,
                         null,
                       )

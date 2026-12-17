@@ -7,6 +7,7 @@ import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
+import com.example.data.MusicSuppressionStrength
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorCategory
@@ -14,6 +15,8 @@ import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.player.PlaybackController
+import com.example.update.SafaaUpdateManager
+import com.example.update.SafaaUpdateState
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.modesty.ModelStoreState
 import com.example.web.WebViewUserAgentMode
@@ -37,6 +40,7 @@ class SettingsViewModel(
   private val cloudVocalRepository: CloudVocalRepository,
   private val playbackController: PlaybackController,
   private val visualShieldEngine: SafaaVisualShieldEngine,
+  private val updateManager: SafaaUpdateManager? = null,
 ) : ViewModel() {
 
   val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
@@ -44,6 +48,8 @@ class SettingsViewModel(
 
   val musiclessModelState: StateFlow<ModelStoreState> = playbackController.musiclessModelState
   val modestyModelState: StateFlow<ModelStoreState> = playbackController.modestyModelState
+  val updateState: StateFlow<SafaaUpdateState> =
+    updateManager?.state ?: MutableStateFlow(SafaaUpdateState.Idle)
 
   private val _feedback = MutableStateFlow(SettingsFeedbackState())
   val feedback: StateFlow<SettingsFeedbackState> = _feedback.asStateFlow()
@@ -77,6 +83,38 @@ class SettingsViewModel(
         playbackController.retryOnDeviceVocalModels()
       }
     }
+  }
+
+  fun setMusicSuppressionStrength(strength: MusicSuppressionStrength) {
+    viewModelScope.launch {
+      settingsRepository.setMusicSuppressionStrength(strength)
+    }
+  }
+
+  fun setDisableAutoDubbing(disabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setDisableAutoDubbing(disabled)
+    }
+  }
+
+  fun setAutoUpdateEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setAutoUpdateEnabled(enabled)
+    }
+  }
+
+  fun setMandatoryUpdateEnforced(enforced: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setMandatoryUpdateEnforced(enforced)
+    }
+  }
+
+  fun checkForUpdatesNow() {
+    val cur = settings.value
+    updateManager?.checkForUpdates(
+      autoDownload = true,
+      mandatory = cur.mandatoryUpdateEnforced,
+    )
   }
 
   fun retryMusiclessModelsDownload() {
@@ -236,6 +274,7 @@ class SettingsViewModel(
     private val cloudVocalRepository: CloudVocalRepository,
     private val playbackController: PlaybackController,
     private val visualShieldEngine: SafaaVisualShieldEngine,
+    private val updateManager: SafaaUpdateManager? = null,
   ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -244,6 +283,7 @@ class SettingsViewModel(
         cloudVocalRepository = cloudVocalRepository,
         playbackController = playbackController,
         visualShieldEngine = visualShieldEngine,
+        updateManager = updateManager,
       ) as T
     }
   }

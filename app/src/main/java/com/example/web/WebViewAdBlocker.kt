@@ -13,8 +13,14 @@ object WebViewAdBlocker {
   private val NEVER_BLOCK_HOSTS = listOf(
     "accounts.google.com",
     "accounts.youtube.com",
+    "signin.google.com",
+    "id.google.com",
+    "challenges.google.com",
     "myaccount.google.com",
     "gstatic.com",
+    "www.gstatic.com",
+    "ssl.gstatic.com",
+    "fonts.gstatic.com",
     "i.ytimg.com",
     "yt3.ggpht.com",
     "fonts.googleapis.com",
@@ -56,6 +62,9 @@ object WebViewAdBlocker {
     "youtu.be",
     "accounts.google.com",
     "accounts.youtube.com",
+    "signin.google.com",
+    "id.google.com",
+    "challenges.google.com",
     "myaccount.google.com",
     "gds.google.com",
     "consent.youtube.com",
@@ -66,8 +75,13 @@ object WebViewAdBlocker {
 
   private val GOOGLE_ACCOUNT_HOSTS = listOf(
     "accounts.google.com",
+    "signin.google.com",
+    "id.google.com",
+    "challenges.google.com",
     "myaccount.google.com",
     "accounts.youtube.com",
+    "gds.google.com",
+    "consent.google.com",
   )
 
   private val VALID_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
@@ -187,12 +201,46 @@ object WebViewAdBlocker {
     return CHANNEL_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
   }
 
-  /** Returns true when the user is on a Google Sign-In or Account page to display the safety banner. */
+  /** Returns true when the user is on a Google Sign-In, 2FA Challenge, or Account page. */
   fun isGoogleAccountAuthUrl(url: String?): Boolean {
     val host = extractHostLower(url) ?: return false
     return GOOGLE_ACCOUNT_HOSTS.any { authHost ->
       host == authHost || host.endsWith(".$authHost")
     }
+  }
+
+  /**
+   * Safely extracts an HTTP/HTTPS fallback URL (or reconstructed HTTPS destination) from Android
+   * `intent://...` URIs emitted during Google 2FA / WebAuthn / YouTube redirects so sign-in stays
+   * strictly inside the app's WebView rather than leaking to external browsers.
+   */
+  fun extractIntentFallbackUrl(intentUrl: String?): String? {
+    if (intentUrl.isNullOrBlank()) return null
+    val trimmed = intentUrl.trim()
+    if (!trimmed.startsWith("intent://", ignoreCase = true)) return null
+
+    val fallbackRegex = Regex("""(?:;|#)S\.browser_fallback_url=([^;]+)(?:;|$)""", RegexOption.IGNORE_CASE)
+    fallbackRegex.find(trimmed)?.groupValues?.getOrNull(1)?.let { encoded ->
+      val decoded = runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrNull()
+      val scheme = runCatching { URI(decoded).scheme?.lowercase() }.getOrNull()
+      if (!decoded.isNullOrBlank() && (scheme == "https" || scheme == "http")) {
+        return decoded
+      }
+    }
+
+    val fragmentIdx = trimmed.indexOf("#Intent", ignoreCase = true)
+    val body = if (fragmentIdx > "intent://".length) {
+      trimmed.substring("intent://".length, fragmentIdx)
+    } else {
+      trimmed.substring("intent://".length)
+    }
+    val schemeMatch = Regex("""(?:;|#)scheme=([a-z0-9+.-]+)(?:;|$)""", RegexOption.IGNORE_CASE)
+      .find(trimmed)?.groupValues?.getOrNull(1)?.lowercase()
+    if ((schemeMatch == "https" || schemeMatch == "http") && body.isNotBlank()) {
+      val candidate = "$schemeMatch://$body"
+      if (isAllowedInWebView(candidate)) return candidate
+    }
+    return null
   }
 
   /** Returns true when the host is an official YouTube domain eligible to invoke AndroidBridge. */
@@ -223,6 +271,33 @@ object WebViewAdBlocker {
    */
   val AD_BLOCK_AND_SPA_BRIDGE_JS: String = """
     (function() {
+      function applySafaaTheme(isDark) {
+        try {
+          if (typeof isDark !== 'boolean') return;
+          var root = document.documentElement;
+          if (!root) return;
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          if (isDark) {
+            root.setAttribute('dark', '');
+          } else {
+            root.removeAttribute('dark');
+          }
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (!meta) {
+            meta = document.createElement('meta');
+            meta.name = 'color-scheme';
+            document.head && document.head.appendChild(meta);
+          }
+          if (meta) {
+            meta.content = isDark ? 'dark' : 'light';
+          }
+        } catch (e) {}
+      }
+      window.__safaaSetTheme = applySafaaTheme;
+      if (typeof window.__safaaIsDarkTheme === 'boolean') {
+        applySafaaTheme(window.__safaaIsDarkTheme);
+      }
+
       if (window.__safaaHybridInjected) {
         if (typeof window.__safaaEvaluateRoute === 'function') {
           window.__safaaEvaluateRoute();

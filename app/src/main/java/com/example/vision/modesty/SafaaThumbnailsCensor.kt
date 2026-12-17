@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
+import android.util.LruCache
 import androidx.annotation.WorkerThread
 import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
@@ -24,6 +25,9 @@ import java.util.concurrent.TimeoutException
 object SafaaThumbnailsCensor {
   private const val GRID = CensorRenderer.MASK_W
   private const val TIMEOUT_MS = 900L
+  private const val CACHE_SIZE = 256
+
+  private val coverCache = LruCache<String, Cover>(CACHE_SIZE)
 
   private val worker = ThreadPoolExecutor(
     1,
@@ -107,13 +111,26 @@ object SafaaThumbnailsCensor {
     return cover.needed
   }
 
-  /** Returns a surgically pixelated copy of [bitmap] according to [policy]. */
+  /** Returns a surgically pixelated copy of [bitmap] according to [policy], caching decisions when [cacheKey] is provided. */
+  @JvmOverloads
   @WorkerThread
-  fun cover(context: Context, bitmap: Bitmap, policy: Policy): Bitmap {
+  fun cover(
+    context: Context,
+    bitmap: Bitmap,
+    policy: Policy,
+    cacheKey: String? = null,
+  ): Bitmap {
     if (!policy.enabled) return bitmap
     val readable = ensureReadableArgb8888(bitmap)
     val frame = Pixels(readable)
-    val cover = decide(policy) { analyzeWithinBudget(context.applicationContext, policy, frame) }
+    val fullKey = if (!cacheKey.isNullOrBlank() && policy.ready) "${policy.signature}|$cacheKey" else null
+    val cached = fullKey?.let { synchronized(coverCache) { coverCache.get(it) } }
+    val cover = cached ?: decide(policy) { analyzeWithinBudget(context.applicationContext, policy, frame) }.also { result ->
+      // Cache only definitive results when the models are ready (never cache loading/timeout fallbacks permanently).
+      if (fullKey != null && policy.ready && result.boxes !== FaceTimeline.ALL) {
+        synchronized(coverCache) { coverCache.put(fullKey, result) }
+      }
+    }
     if (!cover.needed) return readable
     val pixels = if (policy.ready && cover.boxes === FaceTimeline.ALL) frame.pixels.clone() else frame.pixels
     return mosaic(readable, pixels, cover)

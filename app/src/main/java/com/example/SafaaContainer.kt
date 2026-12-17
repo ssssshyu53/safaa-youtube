@@ -16,7 +16,9 @@ import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorBlockManager
+import com.example.download.SafaaDownloadManager
 import com.example.player.PlaybackController
+import com.example.update.SafaaUpdateManager
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.modesty.SafaaModelStores
 import com.example.vision.modesty.SafaaModestyManager
@@ -86,6 +88,7 @@ class SafaaContainer private constructor(appContext: Context) {
     }
     containerScope.launch {
       settingsRepository.settingsFlow.collect { settings ->
+        MusiclessModelHolder.setSuppressionExponent(settings.musicSuppressionStrength.exponent)
         if (settings.aiVocalsByDefault && settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
           SafaaModelStores.musicless(applicationContext).start()
           MusiclessModelHolder.preload(applicationContext)
@@ -108,6 +111,13 @@ class SafaaContainer private constructor(appContext: Context) {
   )
 
   val webSessionPersistence: WebSessionPersistence = WebSessionPersistence()
+
+  val downloadManager: SafaaDownloadManager = SafaaDownloadManager(applicationContext)
+
+  val updateManager: SafaaUpdateManager = SafaaUpdateManager(
+    appContext = applicationContext,
+    httpClient = OkHttpDownloader.getInstance().client,
+  )
 
   val playbackController: PlaybackController = PlaybackController(
     context = appContext,

@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MusicNote
@@ -83,6 +84,7 @@ import com.example.data.CloudVocalState
 import com.example.data.VideoQualityOption
 import com.example.data.VideoSearchResult
 import com.example.data.VisualShieldMode
+import com.example.download.SafaaDownloadManager
 import com.example.player.AudioMode
 import com.example.player.OnDeviceVocalState
 import com.example.player.PlaybackUiSnapshot
@@ -91,6 +93,7 @@ import com.example.ui.components.SafaaVideoViewport
 import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.ui.downloads.DownloadOptionsSheet
 import com.example.vision.ShieldTriggerReason
 import com.example.vision.modesty.ModelStoreState
 import com.example.vision.modesty.VerifiedModelStore
@@ -100,8 +103,10 @@ import kotlinx.coroutines.delay
 @Composable
 fun ShortsScreen(
   viewModel: ShortsViewModel,
+  downloadManager: SafaaDownloadManager? = null,
   showBackButton: Boolean = false,
   onNavigateBack: () -> Unit = {},
+  onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -118,6 +123,7 @@ fun ShortsScreen(
   val settings by viewModel.settings.collectAsStateWithLifecycle()
 
   var showQualitySheet by remember { mutableStateOf(false) }
+  var showDownloadSheet by remember { mutableStateOf(false) }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -214,6 +220,11 @@ fun ShortsScreen(
             onDeviceVocalState = onDeviceVocalState,
             modestyModelState = modestyModelState,
             onOpenQualitySheet = { showQualitySheet = true },
+            onOpenDownloadSheet = if (downloadManager != null) ({ showDownloadSheet = true }) else null,
+            onOpenChannel = {
+              val url = ((activeItemState as? ShortsItemLoadState.Ready)?.bundle?.channelUrl ?: item.channelUrl)
+              onOpenChannel(url, item.uploaderName)
+            },
             onShare = {
               val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -300,6 +311,28 @@ fun ShortsScreen(
       onDismiss = { showQualitySheet = false },
     )
   }
+
+  if (showDownloadSheet && activeBundle != null && downloadManager != null) {
+    DownloadOptionsSheet(
+      bundle = activeBundle,
+      initialRemoveMusic = playbackSnapshot.audioMode == AudioMode.AI_VOCALS,
+      onStartDownload = { chosenVideo, chosenAudio, audioOnly, removeMusic ->
+        downloadManager.enqueueDownload(
+          bundle = activeBundle,
+          selectedVideo = chosenVideo,
+          selectedAudio = chosenAudio,
+          audioOnly = audioOnly,
+          removeMusic = removeMusic,
+        )
+        android.widget.Toast.makeText(
+          context,
+          if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
+          android.widget.Toast.LENGTH_SHORT,
+        ).show()
+      },
+      onDismiss = { showDownloadSheet = false },
+    )
+  }
 }
 
 @OptIn(UnstableApi::class)
@@ -315,6 +348,8 @@ private fun ShortsPageItem(
   onDeviceVocalState: OnDeviceVocalState,
   modestyModelState: ModelStoreState,
   onOpenQualitySheet: () -> Unit,
+  onOpenDownloadSheet: (() -> Unit)? = null,
+  onOpenChannel: () -> Unit = {},
   onShare: () -> Unit,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -597,6 +632,36 @@ private fun ShortsPageItem(
           fontWeight = FontWeight.Medium,
         )
       }
+
+      if (onOpenDownloadSheet != null) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Surface(
+            onClick = onOpenDownloadSheet,
+            shape = CircleShape,
+            color = colors.primary.copy(alpha = 0.28f),
+            border = BorderStroke(1.dp, colors.primary),
+            modifier = Modifier
+              .size(48.dp)
+              .testTag("shorts_download_button"),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.Download,
+                contentDescription = "تحميل",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            text = "تحميل",
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+          )
+        }
+      }
     }
 
     // 7. Bottom channel name + Direct Whitelist Channel Pill + title + audio badge
@@ -608,30 +673,38 @@ private fun ShortsPageItem(
     ) {
       if (item.uploaderName.isNotBlank()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          Box(
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-              .size(28.dp)
-              .clip(CircleShape)
-              .background(colors.primary.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center,
+              .weight(1f, fill = false)
+              .clip(RoundedCornerShape(8.dp))
+              .clickable(onClick = onOpenChannel)
+              .padding(vertical = 2.dp),
           ) {
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(colors.primary.copy(alpha = 0.22f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = item.uploaderName.firstOrNull()?.toString() ?: "ص",
+                color = colors.primary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = item.uploaderName.firstOrNull()?.toString() ?: "ص",
-              color = colors.primary,
+              text = "@${item.uploaderName}",
+              style = MaterialTheme.typography.titleSmall,
+              color = Color.White,
               fontWeight = FontWeight.Bold,
-              fontSize = 13.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = "@${item.uploaderName}",
-            style = MaterialTheme.typography.titleSmall,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-          )
           Spacer(modifier = Modifier.width(8.dp))
           Surface(
             onClick = { viewModel.toggleWhitelistChannel(item.uploaderName) },

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -71,10 +72,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AudioSeparationEngine
+import com.example.data.MusicSuppressionStrength
 import com.example.data.SponsorCategory
 import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
+import com.example.update.SafaaUpdateState
 import com.example.vision.modesty.ModelStoreState
 import com.example.vision.modesty.VerifiedModelStore
 import com.example.web.WebViewUserAgentMode
@@ -89,6 +92,7 @@ fun SettingsScreen(
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
   val musiclessModelState by viewModel.musiclessModelState.collectAsStateWithLifecycle()
   val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
+  val updateState by viewModel.updateState.collectAsStateWithLifecycle()
   val colors = MaterialTheme.colorScheme
 
   var versionTapCount by remember { mutableIntStateOf(0) }
@@ -430,6 +434,45 @@ fun SettingsScreen(
           }
 
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+          Text(
+            text = "قوة عزل الموسيقى (Spleeter AI)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            MusicSuppressionStrength.entries.forEach { level ->
+              QualityChip(
+                label = level.arabicLabel,
+                selected = settings.musicSuppressionStrength == level,
+                onClick = { viewModel.setMusicSuppressionStrength(level) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("music_strength_${level.id}"),
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = settings.musicSuppressionStrength.arabicDescription,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
+
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = "إلغاء الدبلجة التلقائية (الصوت الأصلي دائماً)",
+            description = "يختار اللغة الأصلية للفيديو عند توفر مسارات صوتية مدبلجة آلياً من يوتيوب.",
+            checked = settings.disableAutoDubbing,
+            onCheckedChange = viewModel::setDisableAutoDubbing,
+            testTag = "toggle_disable_auto_dubbing",
+          )
+
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           SettingsToggleRow(
             title = stringResource(R.string.ai_default_toggle_title),
             description = stringResource(R.string.ai_default_toggle_desc),
@@ -609,6 +652,52 @@ fun SettingsScreen(
             onCheckedChange = viewModel::setPassCookiesToExtractor,
             testTag = "toggle_pass_cookies",
           )
+        }
+      }
+
+      // 7b. GitHub Releases Auto-Update & Mandatory Version Guard
+      item(key = "section_updates") {
+        SettingsSectionCard(
+          icon = Icons.Filled.SystemUpdate,
+          title = "التحديثات التلقائية (GitHub Releases)",
+        ) {
+          SettingsToggleRow(
+            title = "التحقق والتنزيل التلقائي للتحديثات",
+            description = "يفحص أحدث إصدار رسمي على GitHub عند تشغيل التطبيق ويُنزّله تلقائياً.",
+            checked = settings.autoUpdateEnabled,
+            onCheckedChange = viewModel::setAutoUpdateEnabled,
+            testTag = "toggle_auto_update",
+          )
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+          SettingsToggleRow(
+            title = "التحديث الإجباري عند توفر نسخة أحدث",
+            description = "يُلزم بتثبيت النسخة الأحدث لضمان عمل محركات يوتيوب والعزل دون أعطال.",
+            checked = settings.mandatoryUpdateEnforced,
+            onCheckedChange = viewModel::setMandatoryUpdateEnforced,
+            testTag = "toggle_mandatory_update",
+          )
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+          Spacer(modifier = Modifier.height(6.dp))
+          OutlinedButton(
+            onClick = { viewModel.checkForUpdatesNow() },
+            border = BorderStroke(1.dp, colors.primary),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("check_updates_now_button"),
+          ) {
+            Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = when (val st = updateState) {
+                is SafaaUpdateState.Checking -> "جاري الفحص من GitHub..."
+                is SafaaUpdateState.UpToDate -> "أنت على أحدث إصدار — فحص مجدداً"
+                is SafaaUpdateState.Downloading -> "جاري التنزيل ${st.progressPercent}%..."
+                else -> "التحقق من التحديثات الآن"
+              },
+              color = colors.primary,
+              fontWeight = FontWeight.Bold,
+            )
+          }
         }
       }
 

@@ -42,9 +42,11 @@
 -dontwarn okio.**
 -keep class androidx.webkit.** { *; }
 
-# 5. On-Device Visual Shield + On-Device Musicless Audio Separation
+# 5. On-Device Visual Shield + On-Device Musicless Audio Separation + Downloads + Updater
 -keep class com.example.vision.** { *; }
 -keep class com.example.audio.** { *; }
+-keep class com.example.download.** { *; }
+-keep class com.example.update.** { *; }
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -keep class ai.onnxruntime.** { *; }

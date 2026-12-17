@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettings
 import com.example.data.CloudVocalState
+import com.example.data.AudioTrackOption
 import com.example.data.ExtractedStreamBundle
 import com.example.data.NewPipeRepository
 import com.example.data.SettingsRepository
@@ -17,6 +18,7 @@ import com.example.player.PlaybackController
 import com.example.player.PlaybackUiSnapshot
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.modesty.ModelStoreState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,8 +62,28 @@ class PlayerViewModel(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
   private var loadJob: Job? = null
+  private var autoRecoveryAttemptsForVideo: Int = 0
+  private var autoRecoveryVideoId: String? = null
 
   init {
+    playbackController.onPlaybackSourceError = { videoId, httpStatus, _ ->
+      if ((httpStatus == 403 || httpStatus == 410) &&
+        playbackController.snapshot.value.currentBundle?.videoId == videoId &&
+        !playbackController.snapshot.value.isShortsMode
+      ) {
+        val attempts = if (autoRecoveryVideoId == videoId) autoRecoveryAttemptsForVideo else 0
+        if (attempts < 2) {
+          autoRecoveryVideoId = videoId
+          autoRecoveryAttemptsForVideo = attempts + 1
+          newPipeRepository.invalidateCachedBundle(videoId)
+          loadVideo(
+            url = currentVideoUrl,
+            forceReload = true,
+            skipNewPipe = attempts >= 1,
+          )
+        }
+      }
+    }
     loadVideoIfNeeded(currentVideoUrl)
     startProgressTicker()
   }
@@ -76,11 +98,13 @@ class PlayerViewModel(
   }
 
   fun openAnotherVideo(videoUrl: String) {
+    autoRecoveryAttemptsForVideo = 0
     currentVideoUrl = videoUrl
     loadVideo(url = videoUrl, forceReload = false)
   }
 
   fun retryLoad() {
+    autoRecoveryAttemptsForVideo = 0
     loadVideo(url = currentVideoUrl, forceReload = true)
   }
 
@@ -99,7 +123,11 @@ class PlayerViewModel(
     loadVideo(url = url, forceReload = false)
   }
 
-  private fun loadVideo(url: String, forceReload: Boolean) {
+  private fun loadVideo(
+    url: String,
+    forceReload: Boolean,
+    skipNewPipe: Boolean = false,
+  ) {
     loadJob?.cancel()
     playbackController.resetForNewMedia()
 
@@ -107,12 +135,12 @@ class PlayerViewModel(
       _loadState.value = StreamLoadState.Loading
       val currentSettings = settingsRepository.settingsFlow.first()
 
-      runCatching {
-        newPipeRepository.extractStreamBundleResilient(
+      try {
+        val bundle = newPipeRepository.extractStreamBundleResilient(
           urlOrId = url,
+          skipNewPipe = skipNewPipe,
           forceFresh = forceReload,
         )
-      }.onSuccess { bundle ->
         _loadState.value = StreamLoadState.Ready(bundle)
         val isWhitelisted = currentSettings.isChannelWhitelisted(bundle.uploaderName)
         val defaultAudioMode = when {
@@ -140,7 +168,9 @@ class PlayerViewModel(
           val segments = sponsorBlockManager.fetchSegments(bundle.videoId, categories)
           playbackController.applySponsorSegments(segments)
         }
-      }.onFailure { err ->
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (err: Throwable) {
         _loadState.value = StreamLoadState.Error(
           err.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "تعذّر استخراج روابط الفيديو. جرّب فيديو آخر أو أعد المحاولة."
@@ -197,6 +227,21 @@ class PlayerViewModel(
     playbackController.selectVideoQuality(option)
   }
 
+  fun selectAudioTrack(track: AudioTrackOption) {
+    playbackController.selectAudioTrack(track)
+  }
+
+  fun setDisableAutoDubbing(disabled: Boolean) {
+    viewModelScope.launch {
+      settingsRepository.setDisableAutoDubbing(disabled)
+      val tracks = playbackController.snapshot.value.currentBundle?.audioTracks.orEmpty()
+      val chosen = NewPipeRepository.selectPreferredAudioTrack(tracks, disabled)
+      if (chosen != null) {
+        playbackController.selectAudioTrack(chosen)
+      }
+    }
+  }
+
   fun togglePlayPause() = playbackController.togglePlayPause()
   fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
   fun seekBy(deltaMs: Long) = playbackController.seekBy(deltaMs)
@@ -205,6 +250,7 @@ class PlayerViewModel(
 
   override fun onCleared() {
     loadJob?.cancel()
+    playbackController.onPlaybackSourceError = null
     super.onCleared()
   }
 

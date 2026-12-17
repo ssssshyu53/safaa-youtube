@@ -36,10 +36,12 @@ import com.example.audio.MusiclessSeparationException
 import com.example.audio.MusiclessSource
 import com.example.audio.SafaaRenderersFactory
 import com.example.data.AudioSeparationEngine
+import com.example.data.AudioTrackOption
 import com.example.data.CloudVocalRepository
 import com.example.data.CloudVocalState
 import com.example.data.ExtractedStreamBundle
 import com.example.data.InnerTubeFallbackExtractor
+import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
 import com.example.data.SponsorSegment
@@ -55,6 +57,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -132,10 +135,10 @@ class PlaybackController(
     .setLoadControl(
       DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-          /* minBufferMs = */ 15_000,
-          /* maxBufferMs = */ 30_000,
-          /* bufferForPlaybackMs = */ 1_500,
-          /* bufferForPlaybackAfterRebufferMs = */ 2_000,
+          /* minBufferMs = */ 12_000,
+          /* maxBufferMs = */ 28_000,
+          /* bufferForPlaybackMs = */ 1_000,
+          /* bufferForPlaybackAfterRebufferMs = */ 1_500,
         )
         .build()
     )
@@ -160,6 +163,7 @@ class PlaybackController(
 
   private val downloadGate = MusiclessDownloadGate()
   private var separationWaiting = false
+  private var modestyWaiting = false
   private var activeAudioEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE
   private var desiredAudioMode: AudioMode = AudioMode.AI_VOCALS
 
@@ -171,6 +175,8 @@ class PlaybackController(
   private var activeMetadata: MediaMetadata = MediaMetadata.EMPTY
   private var activeModestyToken: ModestySource.Token? = null
   private var cloudPrepJob: Job? = null
+  private var loadBundleJob: Job? = null
+  private var modestyHoldJob: Job? = null
 
   @Volatile
   var onPlaybackSourceError: ((videoId: String, httpStatusCode: Int?, errorMessage: String) -> Unit)? = null
@@ -225,7 +231,9 @@ class PlaybackController(
       if (reason == Player.DISCONTINUITY_REASON_SEEK ||
         reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
       ) {
-        modestyManager.observeSeek(newPosition.positionMs.coerceAtLeast(0L) * 1_000L)
+        val seekUs = newPosition.positionMs.coerceAtLeast(0L) * 1_000L
+        modestyManager.observeSeek(seekUs)
+        beginModestyHold(positionUs = seekUs, isSeek = true)
       }
     }
 
@@ -307,21 +315,20 @@ class PlaybackController(
       activeAudioEngine == AudioSeparationEngine.ON_DEVICE &&
       activeBundle != null
 
-    if (!isOnDeviceAi) {
-      downloadGate.reset()
-      _onDeviceVocalState.value = OnDeviceVocalState.Idle
-      return
-    }
-
     val modelStatus = musiclessModels.status
-    val waitingModels = modelStatus != VerifiedModelStore.Status.READY
-    val shouldHold = waitingModels || separationWaiting
+    val waitingModels = isOnDeviceAi && modelStatus != VerifiedModelStore.Status.READY
+    val shouldHold = waitingModels || (isOnDeviceAi && separationWaiting) || modestyWaiting
 
     if (player.mediaItemCount > 0 && player.playbackState != Player.STATE_IDLE) {
       val nextPlay = downloadGate.update(shouldHold, player.playWhenReady)
       if (player.playWhenReady != nextPlay) {
         player.playWhenReady = nextPlay
       }
+    }
+
+    if (!isOnDeviceAi) {
+      _onDeviceVocalState.value = OnDeviceVocalState.Idle
+      return
     }
 
     _onDeviceVocalState.value = when {
@@ -332,6 +339,31 @@ class PlaybackController(
       waitingModels -> OnDeviceVocalState.DownloadingModels(musiclessModels.progress)
       separationWaiting -> OnDeviceVocalState.PreparingAudio
       else -> OnDeviceVocalState.Active
+    }
+  }
+
+  private fun beginModestyHold(positionUs: Long, isSeek: Boolean) {
+    modestyHoldJob?.cancel()
+    if (activeModestyToken == null || modestyManager.isReadyForPlayback(positionUs, isSeek)) {
+      if (modestyWaiting) {
+        modestyWaiting = false
+        updateOnDeviceHoldAndState()
+      }
+      return
+    }
+    modestyWaiting = true
+    updateOnDeviceHoldAndState()
+    modestyHoldJob = controllerScope.launch {
+      val deadline = android.os.SystemClock.uptimeMillis() + 2_400L
+      while (android.os.SystemClock.uptimeMillis() < deadline) {
+        val currentPosUs = player.currentPosition.coerceAtLeast(0L) * 1_000L
+        if (activeModestyToken == null || modestyManager.isReadyForPlayback(currentPosUs, isSeek)) {
+          break
+        }
+        delay(40L)
+      }
+      modestyWaiting = false
+      updateOnDeviceHoldAndState()
     }
   }
 
@@ -367,6 +399,10 @@ class PlaybackController(
    * codecs, Modesty analyzers, and audio buffers never overlap or freeze.
    */
   fun resetForNewMedia() {
+    loadBundleJob?.cancel()
+    loadBundleJob = null
+    modestyHoldJob?.cancel()
+    modestyHoldJob = null
     cloudPrepJob?.cancel()
     cloudPrepJob = null
     clearSponsorMessages()
@@ -374,6 +410,7 @@ class PlaybackController(
     activeModestyToken = null
     downloadGate.reset()
     separationWaiting = false
+    modestyWaiting = false
     player.stop()
     player.clearMediaItems()
   }
@@ -424,11 +461,25 @@ class PlaybackController(
       defaultProps["Cookie"] = effectiveCookie
     }
 
-    val youtubeHttpFactory = DefaultHttpDataSource.Factory()
-      .setUserAgent(effectiveUserAgent)
+    // Sawn's YoutubeHttpDataSource protocol: POST {0x78, 0} + rn= + matched UA on /videoplayback
+    val youtubeHttpFactory = SafaaYoutubeHttpDataSource.Factory()
       .setAllowCrossProtocolRedirects(true)
       .setConnectTimeoutMs(15_000)
       .setReadTimeoutMs(20_000)
+      .setRnParameterEnabled(true)
+      .setRangeParameterEnabled(false)
+      .apply {
+        if (defaultProps.isNotEmpty()) {
+          setDefaultRequestProperties(defaultProps)
+        }
+      }
+
+    val dashHttpFactory = SafaaYoutubeHttpDataSource.Factory()
+      .setAllowCrossProtocolRedirects(true)
+      .setConnectTimeoutMs(15_000)
+      .setReadTimeoutMs(20_000)
+      .setRnParameterEnabled(true)
+      .setRangeParameterEnabled(true)
       .apply {
         if (defaultProps.isNotEmpty()) {
           setDefaultRequestProperties(defaultProps)
@@ -450,18 +501,39 @@ class PlaybackController(
     activeRequestHeaders = defaultProps.toMap()
     activeMetadata = metadata
 
-    controllerScope.launch {
+    loadBundleJob = controllerScope.launch {
       val currentSettings = settingsRepository.settingsFlow.first()
       if (activeBundle?.videoId != bundle.videoId) return@launch
 
+      // Honor user's auto-dubbing preference unless bundle already carries a user-pinned track
+      val resolvedTrack = bundle.selectedAudioTrack ?: NewPipeRepository.selectPreferredAudioTrack(
+        tracks = bundle.audioTracks,
+        disableAutoDubbing = currentSettings.disableAutoDubbing,
+      )
+      val effectiveBundle = if (resolvedTrack != null && qualityOption.isVideoOnly &&
+        resolvedTrack.url != bundle.audioStreamUrl
+      ) {
+        bundle.copy(
+          audioStreamUrl = resolvedTrack.url,
+          audioBitrateKbps = resolvedTrack.bitrateKbps,
+          audioMimeType = resolvedTrack.mimeType,
+          selectedAudioTrack = resolvedTrack,
+        )
+      } else if (resolvedTrack != null && bundle.selectedAudioTrack == null) {
+        bundle.copy(selectedAudioTrack = resolvedTrack)
+      } else {
+        bundle
+      }
+      activeBundle = effectiveBundle
+
       activeAudioEngine = currentSettings.audioSeparationEngine
-      val isWhitelisted = currentSettings.isChannelWhitelisted(bundle.uploaderName)
+      val isWhitelisted = currentSettings.isChannelWhitelisted(effectiveBundle.uploaderName)
       val modestyToken = if (!isWhitelisted &&
         currentSettings.visualShieldMode != VisualShieldMode.MANUAL_ONLY
       ) {
         modestyManager.startAnalysis(
-          bundle = bundle,
-          youtubeHttpFactory = youtubeHttpFactory,
+          bundle = effectiveBundle,
+          youtubeHttpFactory = dashHttpFactory,
           mode = currentSettings.visualShieldMode,
           coverStyle = currentSettings.visualShieldCoverStyle,
           strictness = currentSettings.visualShieldStrictness,
@@ -475,9 +547,9 @@ class PlaybackController(
 
       _snapshot.update {
         it.copy(
-          currentBundle = bundle,
+          currentBundle = effectiveBundle,
           selectedVideoQuality = qualityOption,
-          durationMs = bundle.durationMs,
+          durationMs = effectiveBundle.durationMs,
           currentPositionMs = startPositionMs,
           audioMode = desiredAudioMode,
           audioEngine = activeAudioEngine,
@@ -488,6 +560,10 @@ class PlaybackController(
           videoHeight = 0,
           hasDashModestyAnalysis = modestyToken != null,
         )
+      }
+
+      if (modestyToken != null) {
+        beginModestyHold(positionUs = startPositionMs.coerceAtLeast(0L) * 1_000L, isSeek = false)
       }
 
       if (desiredAudioMode == AudioMode.AI_VOCALS) {
@@ -664,7 +740,9 @@ class PlaybackController(
     )
     player.setMediaSource(source, positionMs.coerceAtLeast(0L))
     player.prepare()
-    player.playWhenReady = shouldAutoPlay
+    val holdNow = modestyWaiting
+    player.playWhenReady = if (holdNow) downloadGate.update(true, shouldAutoPlay) else shouldAutoPlay
+    if (holdNow) updateOnDeviceHoldAndState()
 
     val segments = _snapshot.value.sponsorSegments
     if (segments.isNotEmpty()) {
@@ -694,7 +772,7 @@ class PlaybackController(
     )
     downloadGate.reset()
     val waitingModels = musiclessModels.status != VerifiedModelStore.Status.READY
-    val initialPlay = downloadGate.update(waitingModels || separationWaiting, shouldAutoPlay)
+    val initialPlay = downloadGate.update(waitingModels || separationWaiting || modestyWaiting, shouldAutoPlay)
     player.setMediaSource(source, positionMs.coerceAtLeast(0L))
     player.prepare()
     player.playWhenReady = initialPlay
@@ -834,6 +912,36 @@ class PlaybackController(
     loadStreamBundle(
       bundle = bundle,
       qualityOption = option,
+      startPositionMs = currentPos,
+      preserveAudioMode = true,
+      isShortsMode = _snapshot.value.isShortsMode,
+      preserveIgnoredSponsors = true,
+    )
+    applySponsorSegments(segments)
+  }
+
+  /** Switches active audio track (e.g. Original vs Dubbed) while preserving current playback second. */
+  fun selectAudioTrack(track: AudioTrackOption) {
+    val bundle = _snapshot.value.currentBundle ?: return
+    if (track.url == bundle.audioStreamUrl) return
+    val currentPos = player.currentPosition.coerceAtLeast(0L)
+    val segments = _snapshot.value.sponsorSegments
+    val updatedBundle = bundle.copy(
+      audioStreamUrl = track.url,
+      audioBitrateKbps = track.bitrateKbps,
+      audioMimeType = track.mimeType,
+      selectedAudioTrack = track,
+    )
+    val adaptiveQuality = if (activeQualityOption?.isVideoOnly == false) {
+      updatedBundle.videoOptions.firstOrNull { it.isVideoOnly }
+        ?: activeQualityOption
+        ?: updatedBundle.selectedVideo
+    } else {
+      activeQualityOption ?: updatedBundle.selectedVideo
+    }
+    loadStreamBundle(
+      bundle = updatedBundle,
+      qualityOption = adaptiveQuality,
       startPositionMs = currentPos,
       preserveAudioMode = true,
       isShortsMode = _snapshot.value.isShortsMode,

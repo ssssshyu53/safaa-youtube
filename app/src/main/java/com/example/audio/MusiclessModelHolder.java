@@ -34,6 +34,15 @@ public class MusiclessModelHolder {
             new java.util.concurrent.atomic.AtomicInteger();
     private long loadMs;
 
+    /** Controls how aggressively music magnitude suppresses vocal energy (2.0 = balanced, 2.6 = strong, 3.2 = maximum). */
+    public static volatile float suppressionExponent = 2.6f;
+
+    public static void setSuppressionExponent(float exponent) {
+        if (Float.isFinite(exponent) && exponent >= 1.0f && exponent <= 4.0f) {
+            suppressionExponent = exponent;
+        }
+    }
+
     public static void preload(Context context) {
         VerifiedModelStore models = SafaaModelStores.musicless(context);
         models.start();
@@ -134,8 +143,14 @@ public class MusiclessModelHolder {
             options.setCPUArenaAllocator(false);
             options.setMemoryPatternOptimization(false);
             options.addConfigEntry("session.intra_op.allow_spinning", "0");
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT);
+            options.addConfigEntry("session.set_denormal_as_zero", "1");
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
             options.setSymbolicDimensionValue("num_splits", 1);
+            try {
+                options.addXnnpack(java.util.Collections.emptyMap());
+            } catch (Throwable ignored) {
+                // Fall back to default CPU execution provider on older devices.
+            }
             OrtEnvironment environment = OrtEnvironment.getEnvironment();
             environment.setTelemetry(false);
             vocals = environment.createSession(models.path(0), options);

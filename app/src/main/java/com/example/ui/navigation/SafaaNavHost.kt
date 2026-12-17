@@ -9,6 +9,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.SafaaContainer
 import com.example.data.NewPipeRepository
+import com.example.ui.channel.ChannelScreen
+import com.example.ui.channel.ChannelViewModel
 import com.example.ui.home.HomeViewModel
 import com.example.ui.hybrid.HybridMainScreen
 import com.example.ui.player.PlayerScreen
@@ -26,6 +28,9 @@ data class PlayerRoute(val videoUrl: String)
 
 @Serializable
 data class ShortsRoute(val videoId: String)
+
+@Serializable
+data class ChannelRoute(val channelUrl: String, val channelName: String = "")
 
 @Composable
 fun SafaaNavHost(
@@ -70,6 +75,7 @@ fun SafaaNavHost(
           cloudVocalRepository = container.cloudVocalRepository,
           playbackController = container.playbackController,
           visualShieldEngine = container.visualShieldEngine,
+          updateManager = container.updateManager,
         )
       )
       HybridMainScreen(
@@ -84,6 +90,13 @@ fun SafaaNavHost(
         onOpenStandaloneShorts = { videoId ->
           navController.navigate(ShortsRoute(videoId = videoId)) {
             launchSingleTop = true
+          }
+        },
+        onOpenChannel = { channelUrl, channelName ->
+          if (channelUrl.isNotBlank() || channelName.isNotBlank()) {
+            navController.navigate(ChannelRoute(channelUrl = channelUrl, channelName = channelName)) {
+              launchSingleTop = true
+            }
           }
         },
       )
@@ -104,10 +117,18 @@ fun SafaaNavHost(
       )
       PlayerScreen(
         viewModel = playerViewModel,
+        downloadManager = container.downloadManager,
         onNavigateBack = { navController.popBackStack() },
         onOpenShorts = { videoId ->
           navController.navigate(ShortsRoute(videoId = videoId)) {
             launchSingleTop = true
+          }
+        },
+        onOpenChannel = { channelUrl, channelName ->
+          if (channelUrl.isNotBlank() || channelName.isNotBlank()) {
+            navController.navigate(ChannelRoute(channelUrl = channelUrl, channelName = channelName)) {
+              launchSingleTop = true
+            }
           }
         },
       )
@@ -129,8 +150,45 @@ fun SafaaNavHost(
       )
       ShortsScreen(
         viewModel = shortsViewModel,
+        downloadManager = container.downloadManager,
         showBackButton = true,
         onNavigateBack = { navController.popBackStack() },
+        onOpenChannel = { channelUrl, channelName ->
+          if (channelUrl.isNotBlank() || channelName.isNotBlank()) {
+            navController.navigate(ChannelRoute(channelUrl = channelUrl, channelName = channelName)) {
+              launchSingleTop = true
+            }
+          }
+        },
+      )
+    }
+
+    composable<ChannelRoute> { backStackEntry ->
+      val route = backStackEntry.toRoute<ChannelRoute>()
+      val channelViewModel: ChannelViewModel = viewModel(
+        key = "channel_${route.channelUrl}_${route.channelName}",
+        factory = ChannelViewModel.Factory(
+          channelUrl = route.channelUrl,
+          initialChannelName = route.channelName,
+          repository = container.newPipeRepository,
+          settingsRepository = container.settingsRepository,
+          visualShieldEngine = container.visualShieldEngine,
+        ),
+      )
+      ChannelScreen(
+        viewModel = channelViewModel,
+        initialChannelName = route.channelName,
+        onNavigateBack = { navController.popBackStack() },
+        onOpenVideo = { videoUrl ->
+          navController.navigate(PlayerRoute(videoUrl = videoUrl)) {
+            launchSingleTop = true
+          }
+        },
+        onOpenShorts = { videoId ->
+          navController.navigate(ShortsRoute(videoId = videoId)) {
+            launchSingleTop = true
+          }
+        },
       )
     }
   }

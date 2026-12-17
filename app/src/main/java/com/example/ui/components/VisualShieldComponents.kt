@@ -101,11 +101,12 @@ enum class ManualVisualOverride {
 private class SafaaModestyCoilTransformation(
   private val appContext: Context,
   private val policy: SafaaThumbnailsCensor.Policy,
+  private val sourceKey: String,
 ) : Transformation {
-  override val cacheKey: String = "safaa_modesty_${policy.signature}"
+  override val cacheKey: String = "safaa_modesty_${policy.signature}|$sourceKey"
 
   override suspend fun transform(input: Bitmap, size: Size): Bitmap =
-    SafaaThumbnailsCensor.cover(appContext, input, policy)
+    SafaaThumbnailsCensor.cover(appContext, input, policy, sourceKey)
 }
 
 /**
@@ -182,7 +183,7 @@ fun VisualShieldThumbnail(
         strictness = strictness,
         nsfwEnabled = nsfwEnabled,
       )
-      val transform = SafaaModestyCoilTransformation(appContext, policy)
+      val transform = SafaaModestyCoilTransformation(appContext, policy, imageUrl)
       ImageRequest.Builder(context)
         .data(imageUrl)
         .allowHardware(false)
