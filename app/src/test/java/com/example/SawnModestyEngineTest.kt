@@ -21,8 +21,8 @@ import org.junit.Test
 class SawnModestyEngineTest {
 
   private fun box(type: String, body: ByteArray): ByteArray =
-    ByteBuffer.allocate(8 + body.length)
-      .putInt(8 + body.length)
+    ByteBuffer.allocate(8 + body.size)
+      .putInt(8 + body.size)
       .put(type.toByteArray())
       .put(body)
       .array()
@@ -84,7 +84,7 @@ class SawnModestyEngineTest {
     val t5 = 400_000L
     val ids5 = timeline.add(t5, box, person, false)
     timeline.vote(ids5[0], +1)
-    assertEquals(0, timeline.boxesAt(t5).size)
+    assertSame(FaceTimeline.NONE, timeline.boxesAt(t5))
 
     // Any female vote contests the track immediately -> covered again!
     val t6 = 500_000L
@@ -103,17 +103,16 @@ class SawnModestyEngineTest {
   @Test
   fun faceTimeline_nsfwCoversWindowBeforeAndAfter() {
     val timeline = FaceTimeline(FaceTimeline.WOMEN, FaceTimeline.FACE, true)
-    timeline.add(0L, floatArrayOf(), emptyList(), false)
-    timeline.add(500_000L, floatArrayOf(), emptyList(), false)
-    timeline.add(1_500_000L, floatArrayOf(), emptyList(), true)
-    timeline.add(3_500_000L, floatArrayOf(), emptyList(), false)
+    for (t in 0L..3_500_000L step 250_000L) {
+      timeline.add(t, floatArrayOf(), emptyList(), t == 1_500_000L)
+    }
 
     // 1.1s is within 500ms before the 1.5s flagged frame -> full cover!
     assertSame(FaceTimeline.ALL, timeline.boxesAt(1_100_000L))
     // 2.5s is within 1.5s after the 1.5s flagged frame -> full cover!
     assertSame(FaceTimeline.ALL, timeline.boxesAt(2_500_000L))
     // 0.2s is well before -> clear!
-    assertEquals(0, timeline.boxesAt(200_000L).size)
+    assertSame(FaceTimeline.NONE, timeline.boxesAt(200_000L))
   }
 
   @Test

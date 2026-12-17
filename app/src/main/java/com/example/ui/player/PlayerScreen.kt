@@ -517,7 +517,7 @@ fun PlayerScreen(
       }
 
       // Double-tap ±10s seek badge
-      AnimatedVisibility(
+      androidx.compose.animation.AnimatedVisibility(
         visible = doubleTapSeekBadge != null,
         enter = fadeIn(),
         exit = fadeOut(),
@@ -548,7 +548,7 @@ fun PlayerScreen(
       }
 
       // Transport Controls Overlay
-      AnimatedVisibility(
+      androidx.compose.animation.AnimatedVisibility(
         visible = showControls && !isCloudWaiting && !isOnDeviceWaiting && loadState is StreamLoadState.Ready,
         enter = fadeIn(),
         exit = fadeOut(),
