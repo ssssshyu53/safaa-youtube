@@ -3,35 +3,35 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
 
 export const SAFAA_LINKS = {
-  version: "8.0.0",
-  releaseTag: "v8.0.0-25",
+  version: "8.1.0",
+  releaseTag: "v8.1.0-26",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.0.0-25",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.1.0-26",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.0.0-25/app-release.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.0.0-25/app-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.1.0-26/Safaa-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
-    "https://github.com/TRvlvr/model_repo/releases/tag/all_public_uvr_models",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
 } as const;
 
 export const SAFAA_METRICS = [
   {
-    value: "6144 FFT",
-    label: "نموذج UVR MDX-Net HQ الخفيف (28.3 MB) مع خيار Spleeter السريع",
+    value: "عزل فوري",
+    label: "فصل الصوت البشري وإزالة الموسيقى مباشرة على هاتفك بدقة عالية",
   },
   {
-    value: "5/5 أصوات",
-    label: "إجماع إطارات لرفع التعتيم دون إيجابيات كاذبة",
+    value: "تحقق ذكي",
+    label: "تأكيد من عدة لقطات لرفع التعتيم عن وجوه الرجال والمشايخ دون خطأ",
   },
   {
-    value: "65.3 MB",
-    label: "حجم APK موقّع وجاهز مع محدّث تلقائي مرن من 3 مصادر",
+    value: "Safaa.apk",
+    label: "تطبيق موقّع بحجم 65.3 MB مع تحديث تلقائي متوافق دائماً",
   },
   {
     value: "0 تتبع",
-    label: "تخصيص لحسابك في يوتيوب وتصفح غير محدود للقنوات والريلز",
+    label: "خصوصية تامة على جهازك مع تصفح مخصّص لحسابك واشتراكاتك",
   },
 ] as const;
 
@@ -45,66 +45,66 @@ export const AUDIO_STAGES: Record<
   }
 > = {
   ON_DEVICE: {
-    title: "العزل الفوري المحلي (UVR\u00A0MDX-Net\u00A0HQ + Spleeter)",
+    title: "العزل الفوري المحلي (على الجهاز)",
     subtitle:
-      "يعمل الصوت الأصلي منزوع الموسيقى محلياً بنموذج UVR_MDXNET_1_9703 الأخف والأدق (أو Spleeter Fast) بدون رفع الصوت لأي خادم.",
-    latencyLabel: "ONNX Runtime 1.32.0 · محلي 100%",
+      "يفصل الموسيقى عن الكلام مباشرة على هاتفك بخيارَي العزل الاحترافي الدقيق أو الوضع السريع الخفيف بدون رفع الصوت لأي خادم.",
+    latencyLabel: "معالجة محلية 100% على جهازك",
     steps: [
       {
         code: "01",
-        title: "Media3 AudioSink",
+        title: "التقاط الصوت قبل العرض",
         detail:
-          "استلام تدفق PCM قبل الإخراج الصوتي عبر MusiclessAudioSink المعزول.",
+          "استلام تدفق الصوت مباشرة قبل خروجه لضمان أقصى سرعة استجابة.",
       },
       {
         code: "02",
-        title: "STFT 6144 + Hann",
+        title: "تحليل طيفي متقدم",
         detail:
-          "تحويل سريع مختلط الجذور 6144=3×2048 مع تداخل متقاطع ناعم لإعادة بناء نقية.",
+          "تقطيع الإشارة الصوتية ومعالجتها بنعومة تمنع التقطيع وتبقي مخارج الحروف واضحة.",
       },
       {
         code: "03",
-        title: "UVR MDX-Net HQ / Spleeter",
+        title: "احترافي أو سريع",
         detail:
-          "عزل عميق للموسيقى والإبقاء على الصوت البشري الصافي عبر نموذج 28.3 MB موثّق.",
+          "وضع احترافي يزيل الموسيقى والإيقاعات الكثيفة، ووضع سريع أخف للأجهزة المتوسطة.",
       },
       {
         code: "04",
-        title: "MusiclessLead & Gate",
+        title: "حفظ الفيديو والصوت",
         detail:
-          "تخزين مسبق ذكي لمنع التقطيع مع دعم التحميل الصوتي والفيديو بدون موسيقى.",
+          "حفظ المقاطع أو الصوتيات بدون موسيقى مباشرة داخل مجلد التنزيلات.",
       },
     ],
   },
   CLOUD_HLS: {
-    title: "العزل السحابي الاحتياطي (BS-RoFormer\u00A0HLS)",
+    title: "العزل السحابي (أخف على البطارية)",
     subtitle:
-      "خيار بديل لأجهزة المعالجة المحدودة؛ يرفع أخف مسار صوتي (48–70 kbps) ويستلم بث HLS مخزّن.",
-    latencyLabel: "Cloudflare Worker + ZeroGPU · احتياطي",
+      "خيار بديل لأجهزة المعالجة المحدودة؛ يرفع الصوت فقط ويستلم بثاً نقياً خالياً من الموسيقى.",
+    latencyLabel: "معالجة سحابية سريعة · خيار احتياطي",
     steps: [
       {
         code: "01",
-        title: "فحص الكاش الفوري",
+        title: "فحص التجهيز الفوري",
         detail:
-          "طلب الحالة /status/{videoId} لإعادة بث HLS المجهز مسبقاً في أقل من ثانية.",
+          "التحقق إن كان المقطع مجهزاً مسبقاً لتشغيل الصوت الصافي في أقل من ثانية.",
       },
       {
         code: "02",
-        title: "رفع متدفق خفيف",
+        title: "رفع الصوت الخفيف فقط",
         detail:
-          "اختيار أخف مسار صوتي فقط (بحد 44 MB) دون استهلاك الذاكرة العشوائية.",
+          "اختيار أخف جودة صوتية للرفع فقط لتوفير الباقة وذاكرة الهاتف.",
       },
       {
         code: "03",
-        title: "BS-RoFormer 2-Stem",
+        title: "عزل سحابي مزدوج",
         detail:
-          "معالجة عالية الدقة بالذكاء الاصطناعي مع استطلاع دوري مقاوم لانقطاع الشبكة.",
+          "فصل الكلام عن الخلفيات الموسيقية بدقة عالية حتى في المقاطع الطويلة.",
       },
       {
         code: "04",
-        title: "دمج MergingMediaSource",
+        title: "دمج ومزامنة تلقائية",
         detail:
-          "مزامنة الفيديو عالي الجودة H.264 مع الصوت المعزول في نفس الثانية.",
+          "تشغيل الفيديو بأعلى جودة صورة مع المسار الصوتي الصافي في نفس الثانية.",
       },
     ],
   },
@@ -119,28 +119,28 @@ export const COVER_STYLES: {
   {
     id: "OUTLINE",
     label: "حدود الجسم",
-    engineTag: "YOLO11n-seg Contour Mask",
+    engineTag: "تظليل دقيق للحدود",
     description:
-      "تتبع دقيق لحدود الجسم الفعلية عبر شبكة تجزئة 32x32 دون حجب كامل الشاشة.",
+      "تتبع دقيق لحدود الجسم الفعلية مع بقاء بقية المشهد والخلفية واضحة.",
   },
   {
     id: "BODY",
     label: "كامل الجسم",
-    engineTag: "YOLO Person Box",
+    engineTag: "تغطية كاملة للجسم",
     description:
-      "حجب الصندوق المحيط الكامل للوجه والجسد المرتبط به عند الاشتباه.",
+      "حجب الإطار الكامل للوجه والجسد المرتبط به فور ظهوره.",
   },
   {
     id: "FACE",
     label: "الوجه فقط",
-    engineTag: "YuNet Face ROI",
+    engineTag: "تغطية منطقة الوجه",
     description:
-      "تغطية منطقة الوجه المكتشفة مع هامش أمان إضافي %25 عبر YuNet.",
+      "تغطية منطقة الوجه المكتشفة مع هامش أمان إضافي حولها.",
   },
   {
     id: "FRAME",
     label: "كامل الإطار",
-    engineTag: "Full Scene Fail-Safe",
+    engineTag: "حماية شاملة للشاشة",
     description:
       "تعتيم الشاشة كاملة فور رصد أي وجه نسائي أو مشهد غير لائق.",
   },
@@ -149,71 +149,65 @@ export const COVER_STYLES: {
 export const MODESTY_PIPELINE_STEPS = [
   {
     code: "01",
-    title: "قراءة مسبقة لـ DASH Index",
+    title: "فحص استباقي قبل العرض",
     detail:
-      "فك مقاطع الفيديو القادمة (sidx + moov) قبل وصول مؤشر التشغيل بـ 3–10 ثوانٍ.",
+      "فحص مقاطع الفيديو القادمة قبل وصول مؤشر التشغيل بـ 3 إلى 10 ثوانٍ.",
   },
   {
     code: "02",
-    title: "YuNet + 5-Vote InsightFace",
+    title: "تمييز مؤكد متعدد اللقطات",
     detail:
-      "رصد الوجوه ثم اشتراط 5 أصوات متطابقة لكون الشخص ذكراً قبل السماح بالظهور.",
+      "رصد الوجوه والتحقق من عدة لقطات متتالية قبل رفع التعتيم عن وجوه الرجال.",
   },
   {
     code: "03",
-    title: "YOLO11n-seg + NSFW",
+    title: "تظليل الحدود والمشاهد",
     detail:
-      "عزل حدود الجسم مع كاشف MobileNetV2 الذي يغطي نافذة زمنية قبل وبعد اللقطة.",
+      "عزل حدود الجسم وحجب المشاهد غير اللائقة تلقائياً قبل ظهورها.",
   },
   {
     code: "04",
-    title: "OpenGL ES 2.0 CensorRenderer",
+    title: "حجب فوري على الشاشة",
     detail:
-      "تطبيق التعتيم على بطاقة الرسوميات مباشرة قبل عرض أي إطار (Fail-Closed).",
+      "تطبيق التمويه مباشرة قبل رسم أي إطار لضمان عدم تسرب أي لقطة غير محجوبة.",
   },
 ] as const;
 
 export const VERIFIED_MODELS = [
   {
-    name: "UVR_MDXNET_1_9703.onnx",
-    role: "عزل الموسيقى الاحترافي (افتراضي 28.3 MB)",
-    shaPrefix: "229ad3bb96a0",
+    name: "عزل الموسيقى الاحترافي",
+    role: "إزالة الإيقاعات والموسيقى الكثيفة (28.3 MB)",
+    shaPrefix: "محلي ✓",
     group: "audio",
   },
   {
-    name: "vocals.onnx",
-    role: "عزل الصوت البشري (Spleeter السريع)",
-    shaPrefix: "f6fce89a06c9",
+    name: "عزل الموسيقى السريع",
+    role: "بديل خفيف وسريع للأجهزة الاقتصادية",
+    shaPrefix: "محلي ✓",
     group: "audio",
   },
   {
-    name: "accompaniment.onnx",
-    role: "حساب قناع الموسيقى (Spleeter)",
-    shaPrefix: "5e3f3048bf29",
-    group: "audio",
-  },
-  {
-    name: "yunet.onnx",
-    role: "كشف الوجوه السريع",
-    shaPrefix: "8f2383e4dd3c",
+    name: "كشف الوجوه الفوري",
+    role: "رصد سريع ودقيق لوجوه الفيديو والصور",
+    shaPrefix: "محلي ✓",
     group: "vision",
   },
   {
-    name: "genderage.onnx",
-    role: "تصنيف الجنس 5/5 (مدمج مسبقاً)",
-    shaPrefix: "4fde69b1c810",
+    name: "تمييز الوجوه المدمج",
+    role: "تحقق تلقائي جاهز منذ لحظة التثبيت",
+    shaPrefix: "مدمج ✓",
     group: "vision",
   },
   {
-    name: "yolo11n-seg.onnx",
-    role: "تحديد حدود الجسم",
-    shaPrefix: "868986795800",
+    name: "تحديد حدود الجسم",
+    role: "تمويه دقيق لحدود الجسم بدون إخفاء الخلفية",
+    shaPrefix: "محلي ✓",
     group: "vision",
   },
   {
-    name: "nsfw_mnv2_140_int8.onnx",
-    role: "فلتر المحتوى غير اللائق",
-    shaPrefix: "6070dd6da875",
+    name: "فلتر المشاهد غير اللائقة",
+    role: "حماية استباقية طوال مدة المشاهدة",
+    shaPrefix: "مدمج ✓",
     group: "vision",
   },
 ] as const;

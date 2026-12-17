@@ -85,7 +85,7 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
                 تبديل فوري بين الداكن، النهاري، أو حسب إعداد النظام مع مزامنة شاشة
-                المشغّل والمتصفح الهجين (<span className="font-mono-tech">WebView PREF</span>).
+                المشغّل والمتصفح الداخلي بالكامل.
               </p>
             </div>
 
@@ -131,17 +131,17 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
                 <span>تجربة هجينة بدون إعلانات</span>
               </span>
               <h3 className="mt-4 text-xl font-bold text-[var(--text-primary)]">
-                تصفح حسابك واشتراكاتك مع تخطي SponsorBlock التلقائي
+                تصفح حسابك واشتراكاتك مع التخطي التلقائي للمقاطع الدعائية
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                حظر الإعلانات على مستوى الشبكة والـ DOM قبل تحميلها، تشغيل مستمر في
-                الخلفية عبر MediaSession، ومشغّل مقاطع قصيرة Shorts بسرعة التمرير.
+                حظر كامل للإعلانات قبل تحميلها، تشغيل مستمر في الخلفية، ومشغّل مقاطع قصيرة
+                سريع التمرير مع حفظ مباشر في التنزيلات.
               </p>
             </div>
 
             <div className="mt-6 space-y-2.5 border-t border-[var(--border)] pt-4 text-xs">
               <div className="flex items-center justify-between text-[var(--text-primary)]">
-                <span>حظر إعلانات الشبكة و DOM</span>
+                <span>حظر تلقائي للإعلانات</span>
                 <CheckCircle size={16} weight="fill" className="text-[var(--accent)]" />
               </div>
               <div className="flex items-center justify-between text-[var(--text-primary)]">
@@ -149,13 +149,13 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
                 <CheckCircle size={16} weight="fill" className="text-[var(--accent)]" />
               </div>
               <div className="flex items-center justify-between text-[var(--text-primary)]">
-                <span>مشغّل مصغّر و Shorts عمودي سريع</span>
+                <span>مشغّل مصغّر وتصفح القنوات كاملاً</span>
                 <CheckCircle size={16} weight="fill" className="text-[var(--accent)]" />
               </div>
             </div>
           </motion.article>
 
-          {/* Cell 3 (5 cols): 4-Layer Stream Extraction */}
+          {/* Cell 3 (5 cols): Multi-layer Smooth Playback */}
           <motion.article
             initial={reduceMotion ? false : { opacity: 0, y: 18 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -166,31 +166,31 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
             <div>
               <span className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--accent)]">
                 <SlidersHorizontal size={15} weight="bold" aria-hidden="true" />
-                <span>ثبات البث H.264</span>
+                <span>ثبات وسلاسة التشغيل</span>
               </span>
               <h3 className="mt-4 text-xl font-bold text-[var(--text-primary)]">
-                استخراج بـ 4 طبقات يمنع الشاشة السوداء وأخطاء 403
+                جلب فوري مستقر يمنع انقطاع الصوت أو توقف البث
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                أولوية تلقائية لترميز H.264 وتبديل فك التشفير البرمجي عند الحاجة لضمان
-                عمل البث والتظليل بسلاسة على جميع الأجهزة.
+                أولوية تلقائية لأكثر صيغ الفيديو توافقاً لضمان عمل البث والتظليل والتنزيل
+                بسلاسة على جميع أجهزة الأندرويد.
               </p>
             </div>
 
-            <div className="font-mono-tech mt-6 flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)]">
+            <div className="mt-6 flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)]">
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                WebView Capture
+                جلب فوري للمقاطع
               </span>
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                NewPipe v0.27
+                قنوات وريلز كاملة
               </span>
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                Multi-Client InnerTube
+                مزامنة الحساب المسجّل
               </span>
             </div>
           </motion.article>
 
-          {/* Cell 4 (7 cols): SHA-256 Verified On-Device Models */}
+          {/* Cell 4 (7 cols): Verified On-Device Protection */}
           <motion.article
             initial={reduceMotion ? false : { opacity: 0, y: 18 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -201,15 +201,15 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-xs font-semibold text-[var(--accent)]">
                 <LockKey size={15} weight="bold" aria-hidden="true" />
-                <span>تحقق تشفيري SHA-256</span>
+                <span>حماية وأمان محلي موثّق</span>
               </span>
-              <span className="font-mono-tech text-xs text-[var(--text-secondary)]">
-                noBackupFilesDir · Atomic Publish
+              <span className="text-xs text-[var(--text-secondary)]">
+                يعمل بالكامل على جهازك
               </span>
             </div>
 
             <h3 className="mt-4 text-xl font-bold text-[var(--text-primary)]">
-              6 نماذج ذكاء اصطناعي موثّقة البصمة وقابلة للاستئناف
+              6 قدرات حماية متكاملة تعمل محلياً على هاتفك
             </h3>
 
             <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">

@@ -28,7 +28,7 @@ export function EnginesSection() {
     <section id="engines" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-24">
       <div className="mb-14 max-w-2xl">
         <p className="font-mono-tech text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
-          SAFAA V8.0 CORE PIPELINE
+          SAFAA V8.1 PROTECTION ENGINE
         </p>
         <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
           محرّكان مستقلان يعملان في الخلفية قبل أن يصل الصوت والصورة إليك
@@ -66,7 +66,7 @@ export function EnginesSection() {
               }`}
             >
               <Cpu size={16} weight="bold" aria-hidden="true" />
-              <span>محلي فوري · ONNX</span>
+              <span>محلي فوري · على جهازك</span>
             </button>
             <button
               type="button"
@@ -78,7 +78,7 @@ export function EnginesSection() {
               }`}
             >
               <CloudArrowDown size={16} weight="bold" aria-hidden="true" />
-              <span>سحابي · BS-RoFormer</span>
+              <span>عزل سحابي · بديل</span>
             </button>
           </div>
         </div>
@@ -90,7 +90,7 @@ export function EnginesSection() {
                 {currentAudio.latencyLabel}
               </span>
               <span className="text-xs text-[var(--text-secondary)]">
-                44.1 kHz Stereo PCM16
+                صوت ستيريو عالي النقاء
               </span>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -128,7 +128,7 @@ export function EnginesSection() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--accent)]">
                 <ShieldCheck size={16} weight="fill" aria-hidden="true" />
-                <span>الوضع المغلق افتراضياً (Fail-Closed)</span>
+                <span>الوضع الآمن المغلق افتراضياً</span>
               </span>
               <span className="font-mono-tech text-xs text-[var(--text-secondary)]">
                 {currentCover.engineTag}
@@ -155,7 +155,7 @@ export function EnginesSection() {
             </div>
 
             <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--elevated)]/60 px-4 py-3 text-xs text-[var(--text-secondary)]">
-              تعمل نماذج <span className="font-mono-tech font-semibold text-[var(--text-primary)]">NudeNet v3 + InsightFace</span> المدمجة فوراً من أول ثانية حتى قبل اكتمال تنزيل نماذج <span className="font-mono-tech font-semibold text-[var(--text-primary)]">YOLO11n-seg</span>.
+              تعمل الحماية الأساسية المدمجة فوراً منذ اللحظة الأولى للتثبيت حتى قبل اكتمال تجهيز ملفات التظليل الدقيق.
             </div>
           </div>
         </div>
@@ -163,7 +163,7 @@ export function EnginesSection() {
         <div className="order-1 lg:order-2 lg:col-span-5">
           <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--accent)]">
             <EyeSlash size={16} weight="bold" aria-hidden="true" />
-            <span>02 · صَون البصري وتظليل الصور المصغرة</span>
+            <span>02 · صفاء البصري وتظليل الصور المصغرة</span>
           </div>
           <h3 className="mt-4 text-2xl font-bold text-[var(--text-primary)] sm:text-3xl">
             تظليل جراحي على حدود الجسم وتعتيم فوري للصور المصغّرة

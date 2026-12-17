@@ -9,18 +9,18 @@ import { SAFAA_LINKS } from "../data/safaaData";
 const INSTALL_STEPS = [
   {
     num: "01",
-    title: "نزّل ملف APK الموقّع",
-    detail: "اضغط زر التحميل لتنزيل حزمة الإصدار الرسمي مباشرة من GitHub Releases.",
+    title: "نزّل ملف Safaa.apk",
+    detail: "اضغط زر التحميل لتنزيل حزمة التطبيق الرسمية الموقّعة مباشرة.",
   },
   {
     num: "02",
     title: "تفعيل التثبيت من المتصفح",
-    detail: "عند الطلب، اسمح بتثبيت التطبيقات غير المعروفة لمرة واحدة على هاتفك.",
+    detail: "عند الطلب، اسمح بتثبيت التطبيقات من هذا المصدر لمرة واحدة فقط.",
   },
   {
     num: "03",
-    title: "فعّل النماذج من الإعدادات",
-    detail: "بعد التثبيت تبدأ النماذج بالتحميل التلقائي بمساعدة NudeNet المدمج من أول لحظة.",
+    title: "تحديث تلقائي متوافق دائماً",
+    detail: "ملاحظة لمرّة واحدة: لو مثبت عندك إصدار أقدم احذفه أولاً قبل تثبيت v8.1، وبعدها كل التحديثات القادمة تتثبت فوقه تلقائياً.",
   },
 ] as const;
 
@@ -32,15 +32,15 @@ export function DownloadSection() {
           <div className="lg:col-span-7">
             <span className="font-mono-tech inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent)]">
               <AndroidLogo size={16} weight="fill" aria-hidden="true" />
-              <span>{SAFAA_LINKS.releaseTag} · Android 7.0+ (API 24–36)</span>
+              <span>{SAFAA_LINKS.releaseTag} · أندرويد 7.0 والأحدث</span>
             </span>
 
             <h2 className="mt-5 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
               جاهز للتثبيت المباشر على هاتفك الآن
             </h2>
             <p className="mt-3 max-w-[52ch] text-base leading-relaxed text-[var(--text-secondary)]">
-              ملف موقّع ومتوافق مع معماريات arm64-v8a و armeabi-v7a ومحاذاة صفحات
-              16KB، بدون حسابات أو اشتراكات مدفوعة.
+              تطبيق موقّع بمفتاح دائم يدعم جميع الهواتف الحديثة والمتوسطة، بدون حسابات
+              إجبارية أو اشتراكات مدفوعة.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3.5">
@@ -49,7 +49,7 @@ export function DownloadSection() {
                 className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
               >
                 <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-                <span>حمّل صفاء v8.0</span>
+                <span>حمّل Safaa.apk (v8.1)</span>
               </a>
 
               <a
@@ -58,7 +58,7 @@ export function DownloadSection() {
                 rel="noreferrer"
                 className="btn-tactile inline-flex h-12 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-5 text-sm font-semibold whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)]"
               >
-                <span>صفحة الإصدار على GitHub</span>
+                <span>صفحة الإصدار الرسمي</span>
                 <ArrowUpLeft size={16} weight="bold" aria-hidden="true" />
               </a>
             </div>
@@ -66,17 +66,17 @@ export function DownloadSection() {
             <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
-                <span>Release APK · 65.3 MB</span>
+                <span>Safaa.apk · 65.3 MB</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
-                <span>توقيع apksigner موثّق</span>
+                <span>توقيع دائم متوافق مع التحديث التلقائي</span>
               </span>
               <a
                 href={SAFAA_LINKS.debugApkUrl}
                 className="font-mono-tech underline decoration-[var(--border)] underline-offset-4 hover:text-[var(--text-primary)]"
               >
-                app-debug.apk (118.5 MB)
+                Safaa-debug.apk (118.5 MB)
               </a>
             </div>
           </div>
