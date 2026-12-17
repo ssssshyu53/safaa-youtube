@@ -46,6 +46,7 @@ import androidx.media3.transformer.InAppMp4Muxer
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.example.audio.MusiclessAudioProcessor
+import com.example.audio.MusiclessModelHolder
 import com.example.data.AudioTrackOption
 import com.example.data.ExtractedStreamBundle
 import com.example.data.VideoQualityOption
@@ -358,7 +359,11 @@ class SafaaDownloadManager(
   }
 
   private fun awaitMusiclessModels(checkCancelled: () -> Unit) {
-    val models = SafaaModelStores.musicless(appContext)
+    val models = if (MusiclessModelHolder.preferMdxNet) {
+      SafaaModelStores.mdxNet(appContext)
+    } else {
+      SafaaModelStores.musicless(appContext)
+    }
     models.start()
     val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
     while (models.status == VerifiedModelStore.Status.DOWNLOADING && System.nanoTime() < deadline) {
@@ -366,7 +371,7 @@ class SafaaDownloadManager(
       Thread.sleep(200)
     }
     if (models.status != VerifiedModelStore.Status.READY) {
-      throw IOException(models.error ?: "نماذج عزل الموسيقى غير جاهزة بعد — يرجى المحاولة بعد اكتمال التنزيل من الإعدادات")
+      throw IOException(models.error ?: "نموذج عزل الموسيقى غير جاهز بعد — يرجى المحاولة بعد اكتمال التنزيل من الإعدادات")
     }
   }
 

@@ -17,7 +17,11 @@ import kotlinx.coroutines.launch
 
 sealed interface ChannelUiState {
   data object Loading : ChannelUiState
-  data class Ready(val details: ChannelDetails) : ChannelUiState
+  data class Ready(
+    val details: ChannelDetails,
+    val isLoadingMoreVideos: Boolean = false,
+    val isLoadingMoreShorts: Boolean = false,
+  ) : ChannelUiState
   data class Error(val message: String) : ChannelUiState
 }
 
@@ -64,6 +68,56 @@ class ChannelViewModel(
         settingsRepository.removeWhitelistedChannel(channelName)
       } else {
         settingsRepository.addWhitelistedChannel(channelName)
+      }
+    }
+  }
+
+  fun loadMoreVideos() {
+    val ready = _uiState.value as? ChannelUiState.Ready ?: return
+    if (ready.isLoadingMoreVideos || !ready.details.hasMoreVideos) return
+    _uiState.value = ready.copy(isLoadingMoreVideos = true)
+    viewModelScope.launch {
+      try {
+        val page = repository.loadMoreChannelTab(ready.details.channelUrl, isShorts = false)
+        val current = _uiState.value as? ChannelUiState.Ready ?: return@launch
+        val mergedVideos = (current.details.videos + page.items).distinctBy { it.videoId }
+        _uiState.value = current.copy(
+          details = current.details.copy(
+            videos = mergedVideos,
+            hasMoreVideos = page.hasMore,
+          ),
+          isLoadingMoreVideos = false,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        val current = _uiState.value as? ChannelUiState.Ready ?: return@launch
+        _uiState.value = current.copy(isLoadingMoreVideos = false)
+      }
+    }
+  }
+
+  fun loadMoreShorts() {
+    val ready = _uiState.value as? ChannelUiState.Ready ?: return
+    if (ready.isLoadingMoreShorts || !ready.details.hasMoreShorts) return
+    _uiState.value = ready.copy(isLoadingMoreShorts = true)
+    viewModelScope.launch {
+      try {
+        val page = repository.loadMoreChannelTab(ready.details.channelUrl, isShorts = true)
+        val current = _uiState.value as? ChannelUiState.Ready ?: return@launch
+        val mergedShorts = (current.details.shorts + page.items).distinctBy { it.videoId }
+        _uiState.value = current.copy(
+          details = current.details.copy(
+            shorts = mergedShorts,
+            hasMoreShorts = page.hasMore,
+          ),
+          isLoadingMoreShorts = false,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        val current = _uiState.value as? ChannelUiState.Ready ?: return@launch
+        _uiState.value = current.copy(isLoadingMoreShorts = false)
       }
     }
   }

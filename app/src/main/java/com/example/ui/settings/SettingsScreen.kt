@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AudioSeparationEngine
+import com.example.data.LocalVocalModel
 import com.example.data.MusicSuppressionStrength
 import com.example.data.SponsorCategory
 import com.example.data.VisualShieldCoverStyle
@@ -91,6 +92,7 @@ fun SettingsScreen(
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
   val musiclessModelState by viewModel.musiclessModelState.collectAsStateWithLifecycle()
+  val mdxNetModelState by viewModel.mdxNetModelState.collectAsStateWithLifecycle()
   val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
   val colors = MaterialTheme.colorScheme
@@ -422,15 +424,47 @@ fun SettingsScreen(
           }
 
           if (settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
-            Spacer(modifier = Modifier.height(8.dp))
-            ModelStatusBanner(
-              readyTitle = "نماذج عزل الموسيقى الفورية جاهزة محلياً (Spleeter ONNX)",
-              downloadingPrefix = "جاري تحميل نماذج عزل الموسيقى (~36 MB)",
-              notDownloadedText = "جاهز لتحميل نماذج عزل الموسيقى المحلية (~36 MB)",
-              state = musiclessModelState,
-              fallbackReady = false,
-              onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
+            HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+            Text(
+              text = "نموذج العزل المحلي (على الجهاز)",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = colors.onSurface,
+              modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
             )
+            LocalVocalModel.entries.forEachIndexed { index, vocalModel ->
+              UserAgentRadioRow(
+                title = vocalModel.arabicLabel,
+                description = vocalModel.arabicDescription,
+                selected = settings.localVocalModel == vocalModel,
+                onClick = { viewModel.setLocalVocalModel(vocalModel) },
+                testTag = "local_vocal_model_${vocalModel.id}",
+              )
+              if (index < LocalVocalModel.entries.lastIndex) {
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
+              }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            if (settings.localVocalModel == LocalVocalModel.MDX_NET_HQ) {
+              ModelStatusBanner(
+                readyTitle = "نموذج UVR MDX-Net 9703 جاهز محلياً (عزل احترافي)",
+                downloadingPrefix = "جاري تحميل نموذج MDX-Net (~28 MB)",
+                notDownloadedText = "جاهز لتحميل نموذج MDX-Net الاحترافي (~28 MB)",
+                state = mdxNetModelState,
+                fallbackReady = false,
+                onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
+              )
+            } else {
+              ModelStatusBanner(
+                readyTitle = "نماذج Spleeter ONNX جاهزة محلياً (عزل سريع)",
+                downloadingPrefix = "جاري تحميل نماذج Spleeter (~36 MB)",
+                notDownloadedText = "جاهز لتحميل نماذج Spleeter السريعة (~36 MB)",
+                state = musiclessModelState,
+                fallbackReady = false,
+                onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
+              )
+            }
           }
 
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
@@ -689,13 +723,26 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
               text = when (val st = updateState) {
-                is SafaaUpdateState.Checking -> "جاري الفحص من GitHub..."
+                is SafaaUpdateState.Checking -> "جاري الفحص عن التحديثات..."
                 is SafaaUpdateState.UpToDate -> "أنت على أحدث إصدار — فحص مجدداً"
                 is SafaaUpdateState.Downloading -> "جاري التنزيل ${st.progressPercent}%..."
+                is SafaaUpdateState.ReadyToInstall -> "تثبيت التحديث v${st.release.displayVersion}"
+                is SafaaUpdateState.PermissionRequired -> "منح صلاحية التثبيت ثم المتابعة"
+                is SafaaUpdateState.Available -> "تحديث متوفر v${st.release.displayVersion} — تنزيل"
                 else -> "التحقق من التحديثات الآن"
               },
               color = colors.primary,
               fontWeight = FontWeight.Bold,
+            )
+          }
+          if (updateState is SafaaUpdateState.Error) {
+            val err = updateState as SafaaUpdateState.Error
+            Spacer(Modifier.height(6.dp))
+            Text(
+              text = err.message,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.padding(horizontal = 4.dp),
             )
           }
         }

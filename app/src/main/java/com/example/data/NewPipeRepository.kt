@@ -11,10 +11,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -58,6 +60,19 @@ data class ChannelDetails(
   val description: String = "",
   val videos: List<VideoSearchResult> = emptyList(),
   val shorts: List<VideoSearchResult> = emptyList(),
+  val hasMoreVideos: Boolean = false,
+  val hasMoreShorts: Boolean = false,
+)
+
+data class ChannelTabPage(
+  val items: List<VideoSearchResult>,
+  val hasMore: Boolean,
+)
+
+data class FeedPageResult(
+  val videos: List<VideoSearchResult>,
+  val hasMore: Boolean,
+  val isPersonalized: Boolean = false,
 )
 
 data class VideoQualityOption(
@@ -122,8 +137,25 @@ class NewPipeRepository(
     val bundle: ExtractedStreamBundle,
   )
 
+  private data class ChannelPaginationCursor(
+    val tabHandler: ListLinkHandler? = null,
+    val nextPage: Page? = null,
+    val innerTubeBrowseId: String? = null,
+    val innerTubeContinuation: String? = null,
+    val channelName: String = "",
+    val canonicalChannelUrl: String = "",
+  ) {
+    fun hasMore(): Boolean =
+      (tabHandler != null && Page.isValid(nextPage)) || !innerTubeContinuation.isNullOrBlank()
+  }
+
   private val preExtractedBundles = ConcurrentHashMap<String, CachedBundleEntry>()
   private val homeCategoryCache = ConcurrentHashMap<String, List<VideoSearchResult>>()
+  private val homeContinuationTokens = ConcurrentHashMap<String, String>()
+  private val homeGuestTopicIndex = ConcurrentHashMap<String, Int>()
+  private val channelPaginationCache = ConcurrentHashMap<String, ChannelPaginationCursor>()
+  @Volatile private var shortsSequenceContinuation: String? = null
+  @Volatile private var shortsDiscoveryOffset: Int = (System.currentTimeMillis() % 14L).toInt()
   private val diskCacheLock = Any()
   private val cacheJson = Json {
     ignoreUnknownKeys = true
@@ -167,69 +199,314 @@ class NewPipeRepository(
     }
   }
 
-  /** Returns cached videos for [categoryQuery] (or empty if never fetched yet). */
-  fun getCachedHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> {
-    val key = cacheKeyForCategory(categoryQuery)
+  private fun mergedAccountCookies(): String? {
+    val provider = OkHttpDownloader.getInstance().cookieProvider ?: return null
+    val www = runCatching { provider("https://www.youtube.com") }.getOrNull().orEmpty()
+    val m = runCatching { provider("https://m.youtube.com") }.getOrNull().orEmpty()
+    val cookieMap = LinkedHashMap<String, String>()
+    for (raw in listOf(www, m)) {
+      if (raw.isBlank()) continue
+      for (part in raw.split(';')) {
+        val trimmed = part.trim()
+        val eq = trimmed.indexOf('=')
+        if (eq <= 0) continue
+        val key = trimmed.substring(0, eq).trim()
+        val value = trimmed.substring(eq + 1).trim()
+        if (key.isNotEmpty() && value.isNotEmpty()) {
+          cookieMap[key] = value
+        }
+      }
+    }
+    if (cookieMap.isEmpty()) return null
+    return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+  }
+
+  /** True when the embedded browser session currently holds valid signed-in Google/YouTube cookies. */
+  fun isUserSignedIn(): Boolean =
+    InnerTubeFallbackExtractor.hasSignedInSessionCookie(mergedAccountCookies())
+
+  /** Clears stale Home/Feed continuations after sign-in/sign-out changes so account feeds load immediately. */
+  fun invalidateFeedStateForAuthChange() {
+    homeContinuationTokens.clear()
+    homeCategoryCache.remove("all_auth")
+    homeCategoryCache.remove("subscriptions")
+    homeCategoryCache.remove("history")
+    shortsSequenceContinuation = null
+  }
+
+  private fun effectiveHomeCacheKey(categoryId: String, categoryQuery: String?, signedIn: Boolean): String =
+    when (categoryId) {
+      "all" -> if (signedIn) "all_auth" else "all"
+      "subscriptions" -> "subscriptions"
+      "history" -> "history"
+      else -> cacheKeyForCategory(categoryQuery ?: categoryId)
+    }
+
+  /** Returns cached videos for [categoryQuery] / [categoryId] (or empty if never fetched yet). */
+  fun getCachedHomeFeed(categoryQuery: String? = null, categoryId: String = "all"): List<VideoSearchResult> {
+    val key = effectiveHomeCacheKey(categoryId, categoryQuery, isUserSignedIn())
     return homeCategoryCache[key].orEmpty()
   }
 
-  /**
-   * Fetches the native YouTube Home feed using reliable InnerTube JSON search/discovery first,
-   * falling back to NewPipeExtractor, and finally returning the last successful cached results so
-   * Home tabs (`الكل`, `قرآن وتلاوات`, `بودكاست`, `تقنية`, `وثائقيات`, `محاضرات`) stay populated.
-   */
-  suspend fun fetchHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> = withContext(Dispatchers.IO) {
-    ensureInitialized()
-    val cacheKey = cacheKeyForCategory(categoryQuery)
+  /** Backward-compatible single-list Home feed fetcher. */
+  suspend fun fetchHomeFeed(categoryQuery: String? = null): List<VideoSearchResult> =
+    fetchHomeFeedPage(categoryId = if (categoryQuery.isNullOrBlank()) "all" else cacheKeyForCategory(categoryQuery), categoryQuery = categoryQuery).videos
 
-    val fetched: List<VideoSearchResult> = if (!categoryQuery.isNullOrBlank()) {
-      runCatching { searchVideos(categoryQuery) }.getOrDefault(emptyList())
-    } else {
-      // Primary: InnerTube JSON Arabic discovery feed (immune to NewPipe Kiosk HTML breakages)
-      val discoveryQueries = listOf(
-        "بودكاست عربي وثائقيات تلاوات تقنية",
-        "محاضرات وثائقيات عربية هادفة",
+  /**
+   * Fetches a dynamic Home / Subscriptions / History / Topic feed page:
+   * - Signed-in users receive their real YouTube personalized `FEwhat_to_watch`, `FEsubscriptions`,
+   *   and `FEhistory` feeds via InnerTube (`SAPISIDHASH`) with true continuation pagination.
+   * - Guests receive rotated, shuffled multi-topic Arabic & global discovery + YouTube Trending so
+   *   pull-to-refresh and reopen never stay stuck on the same static videos.
+   */
+  suspend fun fetchHomeFeedPage(
+    categoryId: String = "all",
+    categoryQuery: String? = null,
+    forceRefresh: Boolean = false,
+    loadMore: Boolean = false,
+    excludeIds: Set<String> = emptySet(),
+  ): FeedPageResult = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    val cookies = mergedAccountCookies()
+    val signedIn = InnerTubeFallbackExtractor.hasSignedInSessionCookie(cookies)
+    val cacheKey = effectiveHomeCacheKey(categoryId, categoryQuery, signedIn)
+    val httpClient = OkHttpDownloader.getInstance().client
+
+    if (forceRefresh && !loadMore) {
+      homeContinuationTokens.remove(cacheKey)
+      homeCategoryCache.remove(cacheKey)
+    }
+
+    // 1. Account-specific feeds: Subscriptions & Watch History
+    if (categoryId == "subscriptions" || categoryId == "history") {
+      if (!signedIn || cookies.isNullOrBlank()) {
+        return@withContext FeedPageResult(videos = emptyList(), hasMore = false, isPersonalized = false)
+      }
+      val browseId = if (categoryId == "subscriptions") "FEsubscriptions" else "FEhistory"
+      val token = if (loadMore) homeContinuationTokens[cacheKey] else null
+      if (loadMore && token.isNullOrBlank()) {
+        return@withContext FeedPageResult(videos = emptyList(), hasMore = false, isPersonalized = true)
+      }
+      val page = runCatching {
+        InnerTubeFallbackExtractor.browseInnerTubeFeed(
+          browseId = if (token == null) browseId else null,
+          continuation = token,
+          cookieHeader = cookies,
+          client = httpClient,
+        )
+      }.getOrDefault(InnerTubeBrowsePage(isPersonalized = true))
+
+      if (!page.continuationToken.isNullOrBlank()) {
+        homeContinuationTokens[cacheKey] = page.continuationToken
+      } else {
+        homeContinuationTokens.remove(cacheKey)
+      }
+      val filtered = page.videos.filter { it.videoId !in excludeIds }.distinctBy { it.videoId }
+      if (!loadMore && filtered.isNotEmpty()) {
+        homeCategoryCache[cacheKey] = filtered
+        persistHomeCacheToDisk()
+      }
+      return@withContext FeedPageResult(
+        videos = filtered,
+        hasMore = !page.continuationToken.isNullOrBlank(),
+        isPersonalized = true,
       )
-      var found = emptyList<VideoSearchResult>()
-      for (q in discoveryQueries) {
-        val items = runCatching { searchVideos(q) }.getOrDefault(emptyList())
-        if (items.isNotEmpty()) {
-          found = items
-          break
+    }
+
+    // 2. Main "All" / Home Feed
+    if (categoryId == "all" && categoryQuery.isNullOrBlank()) {
+      if (signedIn && !cookies.isNullOrBlank()) {
+        val token = if (loadMore) homeContinuationTokens[cacheKey] else null
+        if (!loadMore || !token.isNullOrBlank()) {
+          val page = runCatching {
+            InnerTubeFallbackExtractor.browseInnerTubeFeed(
+              browseId = if (token == null) "FEwhat_to_watch" else null,
+              continuation = token,
+              cookieHeader = cookies,
+              client = httpClient,
+            )
+          }.getOrNull()
+          val combined = page?.videos.orEmpty().filter { it.videoId !in excludeIds }.distinctBy { it.videoId }
+          if (combined.isNotEmpty()) {
+            if (!page?.continuationToken.isNullOrBlank()) {
+              homeContinuationTokens[cacheKey] = page!!.continuationToken!!
+            } else {
+              homeContinuationTokens.remove(cacheKey)
+            }
+            if (!loadMore) {
+              homeCategoryCache[cacheKey] = combined
+              persistHomeCacheToDisk()
+            }
+            return@withContext FeedPageResult(
+              videos = combined,
+              hasMore = !page?.continuationToken.isNullOrBlank(),
+              isPersonalized = true,
+            )
+          }
         }
       }
-      if (found.isEmpty()) {
-        found = runCatching {
+
+      // Guest rotating discovery pool + Trending mix so feeds always vary
+      val discoveryPool = listOf(
+        "بودكاست عربي وثائقيات تلاوات",
+        "تقنية ذكاء اصطناعي مراجعات 2026",
+        "أفلام وثائقية تاريخ وعلوم",
+        "محاضرات مؤثرة وتزكية النفس",
+        "اقتصاد ومشاريع وريادة أعمال",
+        "مراجعة هواتف وأحدث الأجهزة",
+        "ملخصات كتب وتطوير الذات",
+        "قصص من التاريخ الإسلامي",
+        "برمجة وتصميم مواقع وتطبيقات",
+        "طبيعة وفضاء وأسرار الكون",
+      )
+      val currentStep = homeGuestTopicIndex.compute(cacheKey) { _, prev ->
+        val seed = prev ?: (System.currentTimeMillis() % discoveryPool.size).toInt()
+        if (forceRefresh || loadMore) (seed + 1) % discoveryPool.size else seed
+      } ?: 0
+
+      val collected = mutableListOf<VideoSearchResult>()
+      val trendingItems = if (!loadMore || forceRefresh) {
+        runCatching {
           val youtube = ServiceList.YouTube
           val kioskLink = youtube.kioskList.defaultKioskExtractor.linkHandler
           val info = KioskInfo.getInfo(youtube, kioskLink.url)
           mapStreamInfoItems(info.relatedItems.filterIsInstance<StreamInfoItem>())
         }.getOrDefault(emptyList())
+      } else {
+        emptyList()
       }
-      found
+
+      val queryA = discoveryPool[currentStep]
+      val queryB = discoveryPool[(currentStep + 3) % discoveryPool.size]
+      val itemsA = runCatching { searchVideos(queryA) }.getOrDefault(emptyList())
+      val itemsB = runCatching { searchVideos(queryB) }.getOrDefault(emptyList())
+      collected += itemsA.shuffled()
+      collected += itemsB.shuffled()
+      collected += trendingItems.shuffled()
+
+      val fresh = collected
+        .filter { it.videoId !in excludeIds }
+        .distinctBy { it.videoId }
+        .take(30)
+
+      if (fresh.isNotEmpty()) {
+        if (!loadMore) {
+          homeCategoryCache[cacheKey] = fresh
+          persistHomeCacheToDisk()
+        }
+        return@withContext FeedPageResult(videos = fresh, hasMore = true, isPersonalized = false)
+      }
+
+      val fallback = if (!loadMore) homeCategoryCache[cacheKey].orEmpty() else emptyList()
+      return@withContext FeedPageResult(videos = fallback, hasMore = false, isPersonalized = false)
     }
+
+    // 3. Topic Category Chips ("quran", "podcast", "tech", "docs", "lectures")
+    val baseQuery = categoryQuery.orEmpty().trim()
+    val topicModifiers = listOf("", " جديد", " كامل", " مختارات", " الأفضل")
+    val modStep = if (loadMore || forceRefresh) {
+      homeGuestTopicIndex.compute(cacheKey) { _, prev -> ((prev ?: 0) + 1) % topicModifiers.size } ?: 0
+    } else {
+      0
+    }
+    val effectiveQuery = (baseQuery + topicModifiers[modStep]).trim()
+    val fetched = runCatching { searchVideos(effectiveQuery) }.getOrDefault(emptyList())
+      .filter { it.videoId !in excludeIds }
+      .let { list -> if (forceRefresh) list.shuffled() else list }
+      .distinctBy { it.videoId }
 
     if (fetched.isNotEmpty()) {
-      homeCategoryCache[cacheKey] = fetched
-      persistHomeCacheToDisk()
-      return@withContext fetched
+      if (!loadMore) {
+        homeCategoryCache[cacheKey] = fetched
+        persistHomeCacheToDisk()
+      }
+      return@withContext FeedPageResult(videos = fetched, hasMore = true, isPersonalized = false)
     }
 
-    // Fallback to last successful cached results for this category (or general "all" cache)
-    homeCategoryCache[cacheKey]?.takeIf { it.isNotEmpty() }
-      ?: homeCategoryCache["all"]?.takeIf { it.isNotEmpty() }
-      ?: emptyList()
+    val cachedFallback = if (!loadMore) {
+      homeCategoryCache[cacheKey]?.takeIf { it.isNotEmpty() } ?: emptyList()
+    } else {
+      emptyList()
+    }
+    FeedPageResult(videos = cachedFallback, hasMore = false, isPersonalized = false)
   }
 
   /**
-   * Fetches native vertical YouTube Shorts candidates (`duration in 1..70` seconds) using resilient
-   * InnerTube JSON search (with NewPipe fallback) for seamless infinite `VerticalPager` pagination.
+   * Fetches native vertical YouTube Shorts using signed-in `FEwhat_to_watch` Shorts +
+   * `/reel/reel_watch_sequence` when available, otherwise randomized multi-topic Shorts discovery
+   * so opening or refreshing Shorts always surfaces new clips rather than repeating the same list.
    */
   suspend fun fetchShortsFeed(
     pageIndex: Int = 0,
     excludeIds: Set<String> = emptySet(),
+    seedVideoId: String? = null,
+    forceRefresh: Boolean = false,
   ): List<VideoSearchResult> = withContext(Dispatchers.IO) {
     ensureInitialized()
+    val cookies = mergedAccountCookies()
+    val signedIn = InnerTubeFallbackExtractor.hasSignedInSessionCookie(cookies)
+    val httpClient = OkHttpDownloader.getInstance().client
+
+    if (forceRefresh) {
+      shortsSequenceContinuation = null
+      shortsDiscoveryOffset = (shortsDiscoveryOffset + 1 + (System.nanoTime() and 3L).toInt()).mod(14)
+    }
+
+    val prioritized = mutableListOf<VideoSearchResult>()
+
+    // 1. Account personalized Shorts from Home shelf or reel_watch_sequence continuation
+    if (signedIn && !cookies.isNullOrBlank()) {
+      val token = shortsSequenceContinuation
+      if (token != null || !seedVideoId.isNullOrBlank()) {
+        val seqPage = runCatching {
+          InnerTubeFallbackExtractor.fetchShortsSequenceViaInnerTube(
+            seedVideoId = if (token == null) seedVideoId else null,
+            continuation = token,
+            cookieHeader = cookies,
+            client = httpClient,
+          )
+        }.getOrNull()
+        if (seqPage != null) {
+          shortsSequenceContinuation = seqPage.continuationToken
+          prioritized += seqPage.shorts
+        }
+      }
+      if (pageIndex == 0 || forceRefresh) {
+        val homeBrowse = runCatching {
+          InnerTubeFallbackExtractor.browseInnerTubeFeed(
+            browseId = "FEwhat_to_watch",
+            cookieHeader = cookies,
+            client = httpClient,
+          )
+        }.getOrNull()
+        if (homeBrowse != null) {
+          prioritized += homeBrowse.shorts
+        }
+      }
+    } else if (!seedVideoId.isNullOrBlank() || shortsSequenceContinuation != null) {
+      val seqPage = runCatching {
+        InnerTubeFallbackExtractor.fetchShortsSequenceViaInnerTube(
+          seedVideoId = if (shortsSequenceContinuation == null) seedVideoId else null,
+          continuation = shortsSequenceContinuation,
+          cookieHeader = null,
+          client = httpClient,
+        )
+      }.getOrNull()
+      if (seqPage != null) {
+        shortsSequenceContinuation = seqPage.continuationToken
+        prioritized += seqPage.shorts
+      }
+    }
+
+    val cleanPrioritized = prioritized
+      .filter { it.videoId.isNotBlank() && it.videoId !in excludeIds }
+      .map { it.copy(isShort = true, url = "https://www.youtube.com/shorts/${it.videoId}") }
+      .distinctBy { it.videoId }
+    if (cleanPrioritized.size >= 8) {
+      return@withContext cleanPrioritized.shuffled()
+    }
+
+    // 2. Dynamic randomized multi-topic Shorts queries (offset rotates each session & refresh)
     val queries = listOf(
       "#shorts مقاطع قصيرة هادفة",
       "#shorts معلومات ثقافية سريعة",
@@ -237,9 +514,17 @@ class NewPipeRepository(
       "#shorts تقنية وذكاء اصطناعي",
       "#shorts وثائقيات قصيرة وتاريخ",
       "#shorts نصائح وتطوير الذات",
+      "#shorts حقائق علمية مذهلة",
+      "#shorts تجربة وأدوات ذكية",
+      "#shorts قصص مؤثرة في دقيقة",
+      "#shorts تعلم الإنجليزية بسهولة",
+      "#shorts غرائب وعجائب الطبيعة",
+      "#shorts برمجة وتطبيقات",
+      "#shorts ملخص فكرة كتاب",
+      "#shorts فنون إبداعية وتصميم",
     )
-    val query = queries[pageIndex.mod(queries.size)]
-    val allItems = searchVideos(query)
+    val query = queries[(shortsDiscoveryOffset + pageIndex).mod(queries.size)]
+    val allItems = runCatching { searchVideos(query) }.getOrDefault(emptyList())
     val shortsOnly = allItems
       .filter { item ->
         item.videoId.isNotBlank() &&
@@ -249,14 +534,19 @@ class NewPipeRepository(
       .map { it.copy(isShort = true, url = "https://www.youtube.com/shorts/${it.videoId}") }
       .distinctBy { it.videoId }
 
-    if (shortsOnly.isNotEmpty()) {
-      shortsOnly
+    val merged = (cleanPrioritized + shortsOnly)
+      .distinctBy { it.videoId }
+      .shuffled()
+
+    if (merged.isNotEmpty()) {
+      merged
     } else {
       allItems
         .filter { it.videoId.isNotBlank() && it.videoId !in excludeIds }
         .take(10)
         .map { it.copy(isShort = true, url = "https://www.youtube.com/shorts/${it.videoId}") }
         .distinctBy { it.videoId }
+        .shuffled()
     }
   }
 
@@ -336,24 +626,31 @@ class NewPipeRepository(
     )
   }
 
-  private fun mapStreamInfoItems(items: List<StreamInfoItem>): List<VideoSearchResult> {
+  private fun mapStreamInfoItems(
+    items: List<StreamInfoItem>,
+    forceShorts: Boolean = false,
+  ): List<VideoSearchResult> {
     return items
-      .filter { !it.url.isNullOrBlank() && it.duration > 0 }
+      .filter { item ->
+        !item.url.isNullOrBlank() &&
+          (item.duration > 0 || forceShorts || item.isShortFormContent || isShortsUrl(item.url))
+      }
       .mapNotNull { item ->
         val vid = extractYouTubeVideoId(item.url).orEmpty()
         if (vid.isBlank()) return@mapNotNull null
         val thumb = item.thumbnails.maxByOrNull { it.width }?.url
           ?: item.thumbnails.lastOrNull()?.url
           ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+        val isShort = forceShorts || isShortsUrl(item.url) || item.isShortFormContent
         VideoSearchResult(
           videoId = vid,
-          url = item.url,
+          url = if (isShort) "https://www.youtube.com/shorts/$vid" else item.url,
           title = item.name.orEmpty(),
           uploaderName = item.uploaderName.orEmpty(),
           thumbnailUrl = thumb,
-          durationSeconds = item.duration,
+          durationSeconds = if (item.duration > 0L) item.duration else if (isShort) 45L else 0L,
           viewCount = item.viewCount,
-          isShort = isShortsUrl(item.url) || item.isShortFormContent,
+          isShort = isShort,
           channelUrl = runCatching { item.uploaderUrl.orEmpty() }.getOrDefault(""),
           channelAvatarUrl = runCatching {
             item.uploaderAvatars.maxByOrNull { it.width }?.url.orEmpty()
@@ -697,13 +994,33 @@ class NewPipeRepository(
       )
   }
 
-  /** Fetches native channel profile, videos tab, and shorts tab with search fallback. */
+  /**
+   * Fetches native channel profile, full paginated Videos tab, and full paginated Shorts tab,
+   * automatically falling back to InnerTube `browse` (`EgZ2aWRlb3PyBgQKAjoA` Videos /
+   * `EgZzaG9ydHPyBgUKA5oBAA%3D%3D` Shorts) whenever NewPipe omits Shorts or continuation tokens.
+   */
   suspend fun fetchChannelDetails(
     channelUrl: String,
     channelName: String = "",
   ): ChannelDetails = withContext(Dispatchers.IO) {
     ensureInitialized()
     val normalizedUrl = normalizeChannelUrl(channelUrl)
+    val httpClient = OkHttpDownloader.getInstance().client
+    val cookies = mergedAccountCookies()
+
+    var resolvedUrl = normalizedUrl
+    var resolvedName = channelName.trim()
+    var resolvedAvatar = ""
+    var resolvedBanner = ""
+    var resolvedSubscribers = -1L
+    var resolvedDescription = ""
+    var resolvedBrowseId: String? = null
+
+    val videos = mutableListOf<VideoSearchResult>()
+    val shorts = mutableListOf<VideoSearchResult>()
+    var videosCursor: ChannelPaginationCursor? = null
+    var shortsCursor: ChannelPaginationCursor? = null
+
     if (normalizedUrl.isNotBlank()) {
       val info = runCatching {
         ChannelInfo.getInfo(ServiceList.YouTube, normalizedUrl)
@@ -713,25 +1030,43 @@ class NewPipeRepository(
 
       if (info != null) {
         val youtube = ServiceList.YouTube
-        val videos = mutableListOf<VideoSearchResult>()
-        val shorts = mutableListOf<VideoSearchResult>()
+        resolvedUrl = info.url.orEmpty().ifBlank { normalizedUrl }
+        resolvedName = info.name.orEmpty().ifBlank { resolvedName }
+        resolvedAvatar = runCatching { info.avatars.maxByOrNull { it.width }?.url.orEmpty() }.getOrDefault("")
+        resolvedBanner = runCatching { info.banners.maxByOrNull { it.width }?.url.orEmpty() }.getOrDefault("")
+        resolvedSubscribers = info.subscriberCount
+        resolvedDescription = info.description.orEmpty()
+        resolvedBrowseId = info.id?.takeIf { it.startsWith("UC") }
 
         for (tab in info.tabs) {
           val tabUrl = tab.url.orEmpty().lowercase()
-          val filterName = runCatching {
-            tab.contentFilters.firstOrNull()?.toString().orEmpty().lowercase()
-          }.getOrDefault("")
-          val isShortsTab = tabUrl.endsWith("/shorts") || filterName.contains("shorts")
-          val isVideosTab = tabUrl.endsWith("/videos") || filterName.contains("videos") || (!isShortsTab && videos.isEmpty())
+          val filters = runCatching {
+            tab.contentFilters.map { it.toString().lowercase() }
+          }.getOrDefault(emptyList())
+          val isShortsTab = filters.any { it == "shorts" || it.contains("short") } ||
+            tabUrl.endsWith("/shorts")
+          val isVideosTab = !isShortsTab && (
+            filters.any { it == "videos" || it.contains("video") } ||
+              tabUrl.endsWith("/videos") ||
+              videos.isEmpty()
+            )
 
           if (isShortsTab && shorts.isEmpty()) {
             val tabInfo = runCatching { ChannelTabInfo.getInfo(youtube, tab) }.getOrNull()
             val items = tabInfo?.relatedItems?.filterIsInstance<StreamInfoItem>().orEmpty()
-            shorts += mapStreamInfoItems(items).map {
+            shorts += mapStreamInfoItems(items, forceShorts = true).map {
               it.copy(
                 isShort = true,
-                channelUrl = normalizedUrl,
-                uploaderName = it.uploaderName.ifBlank { info.name.orEmpty() },
+                channelUrl = resolvedUrl,
+                uploaderName = it.uploaderName.ifBlank { resolvedName },
+              )
+            }
+            if (tabInfo != null) {
+              shortsCursor = ChannelPaginationCursor(
+                tabHandler = tab,
+                nextPage = tabInfo.nextPage,
+                channelName = resolvedName,
+                canonicalChannelUrl = resolvedUrl,
               )
             }
           } else if (isVideosTab && videos.isEmpty()) {
@@ -739,58 +1074,210 @@ class NewPipeRepository(
             val items = tabInfo?.relatedItems?.filterIsInstance<StreamInfoItem>().orEmpty()
             videos += mapStreamInfoItems(items).map {
               it.copy(
-                channelUrl = normalizedUrl,
-                uploaderName = it.uploaderName.ifBlank { info.name.orEmpty() },
+                channelUrl = resolvedUrl,
+                uploaderName = it.uploaderName.ifBlank { resolvedName },
+              )
+            }
+            if (tabInfo != null) {
+              videosCursor = ChannelPaginationCursor(
+                tabHandler = tab,
+                nextPage = tabInfo.nextPage,
+                channelName = resolvedName,
+                canonicalChannelUrl = resolvedUrl,
               )
             }
           }
         }
+      }
 
-        val avatar = runCatching {
-          info.avatars.maxByOrNull { it.width }?.url.orEmpty()
-        }.getOrDefault("")
-        val banner = runCatching {
-          info.banners.maxByOrNull { it.width }?.url.orEmpty()
-        }.getOrDefault("")
-        val resolvedUrl = info.url.orEmpty().ifBlank { normalizedUrl }
-        val resolvedHandle = resolvedUrl
-          .substringAfter("youtube.com/", "")
-          .substringBefore('/')
-          .substringBefore('?')
-          .takeIf { it.startsWith("@") }
-          .orEmpty()
-
-        if (videos.isNotEmpty() || shorts.isNotEmpty()) {
-          return@withContext ChannelDetails(
-            channelUrl = resolvedUrl,
-            name = info.name.orEmpty().ifBlank { channelName },
-            handle = resolvedHandle,
-            avatarUrl = avatar,
-            bannerUrl = banner,
-            subscriberCount = info.subscriberCount,
-            description = info.description.orEmpty(),
-            videos = videos.distinctBy { it.videoId },
-            shorts = shorts.distinctBy { it.videoId },
-          )
+      // InnerTube Channel Tab fallback when Videos or Shorts is missing (or lacks Shorts altogether)
+      if (videos.isEmpty() || shorts.isEmpty()) {
+        val browseId = resolvedBrowseId
+          ?: InnerTubeFallbackExtractor.resolveChannelBrowseId(normalizedUrl, cookies, httpClient)
+        if (!browseId.isNullOrBlank()) {
+          if (videos.isEmpty()) {
+            val ytVideos = runCatching {
+              InnerTubeFallbackExtractor.browseInnerTubeFeed(
+                browseId = browseId,
+                params = INNER_TUBE_CHANNEL_VIDEOS_PARAMS,
+                cookieHeader = cookies,
+                client = httpClient,
+              )
+            }.getOrNull()
+            if (ytVideos != null && ytVideos.videos.isNotEmpty()) {
+              videos += ytVideos.videos.map {
+                it.copy(
+                  channelUrl = resolvedUrl,
+                  uploaderName = it.uploaderName.ifBlank { resolvedName },
+                )
+              }
+              videosCursor = ChannelPaginationCursor(
+                innerTubeBrowseId = browseId,
+                innerTubeContinuation = ytVideos.continuationToken,
+                channelName = resolvedName,
+                canonicalChannelUrl = resolvedUrl,
+              )
+            }
+          }
+          if (shorts.isEmpty()) {
+            val ytShorts = runCatching {
+              InnerTubeFallbackExtractor.browseInnerTubeFeed(
+                browseId = browseId,
+                params = INNER_TUBE_CHANNEL_SHORTS_PARAMS,
+                cookieHeader = cookies,
+                client = httpClient,
+              )
+            }.getOrNull()
+            val foundShorts = (ytShorts?.shorts.orEmpty() + ytShorts?.videos.orEmpty())
+              .distinctBy { it.videoId }
+            if (foundShorts.isNotEmpty()) {
+              shorts += foundShorts.map {
+                it.copy(
+                  isShort = true,
+                  url = "https://www.youtube.com/shorts/${it.videoId}",
+                  channelUrl = resolvedUrl,
+                  uploaderName = it.uploaderName.ifBlank { resolvedName },
+                )
+              }
+              shortsCursor = ChannelPaginationCursor(
+                innerTubeBrowseId = browseId,
+                innerTubeContinuation = ytShorts?.continuationToken,
+                channelName = resolvedName,
+                canonicalChannelUrl = resolvedUrl,
+              )
+            }
+          }
         }
       }
     }
 
-    // Fallback: search by channel name so clicking any channel always displays content
-    val fallbackQuery = channelName.ifBlank {
+    val dedupVideos = videos.distinctBy { it.videoId }
+    val dedupShorts = shorts.distinctBy { it.videoId }
+
+    fun storeCursor(suffix: String, cursor: ChannelPaginationCursor?) {
+      val keys = setOf(normalizedUrl, resolvedUrl).filter { it.isNotBlank() }
+      for (k in keys) {
+        if (cursor != null) {
+          channelPaginationCache["$k|$suffix"] = cursor
+        } else {
+          channelPaginationCache.remove("$k|$suffix")
+        }
+      }
+    }
+    storeCursor("videos", videosCursor)
+    storeCursor("shorts", shortsCursor)
+
+    val resolvedHandle = resolvedUrl
+      .substringAfter("youtube.com/", "")
+      .substringBefore('/')
+      .substringBefore('?')
+      .takeIf { it.startsWith("@") }
+      .orEmpty()
+
+    if (dedupVideos.isNotEmpty() || dedupShorts.isNotEmpty() || resolvedName.isNotBlank()) {
+      if (dedupVideos.isNotEmpty() || dedupShorts.isNotEmpty()) {
+        return@withContext ChannelDetails(
+          channelUrl = resolvedUrl,
+          name = resolvedName.ifBlank { "القناة" },
+          handle = resolvedHandle,
+          avatarUrl = resolvedAvatar,
+          bannerUrl = resolvedBanner,
+          subscriberCount = resolvedSubscribers,
+          description = resolvedDescription,
+          videos = dedupVideos,
+          shorts = dedupShorts,
+          hasMoreVideos = videosCursor?.hasMore() == true,
+          hasMoreShorts = shortsCursor?.hasMore() == true,
+        )
+      }
+    }
+
+    // Last-resort fallback: search by channel name so clicking any channel always displays content
+    val fallbackQuery = resolvedName.ifBlank {
       normalizedUrl.substringAfterLast('/').removePrefix("@")
     }.trim()
     val found = if (fallbackQuery.isNotBlank()) {
-      runCatching { searchVideos(fallbackQuery) }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+      runCatching { searchVideos(fallbackQuery) }
+        .onFailure { if (it is CancellationException) throw it }
+        .getOrDefault(emptyList())
     } else {
       emptyList()
     }
     ChannelDetails(
-      channelUrl = normalizedUrl,
-      name = channelName.ifBlank { fallbackQuery.ifBlank { "القناة" } },
+      channelUrl = resolvedUrl,
+      name = resolvedName.ifBlank { fallbackQuery.ifBlank { "القناة" } },
+      handle = resolvedHandle,
+      avatarUrl = resolvedAvatar,
+      bannerUrl = resolvedBanner,
+      subscriberCount = resolvedSubscribers,
+      description = resolvedDescription,
       videos = found.filterNot { it.isShort },
       shorts = found.filter { it.isShort },
+      hasMoreVideos = false,
+      hasMoreShorts = false,
     )
+  }
+
+  /** Loads the next page of Videos or Shorts for [channelUrl] (no longer capped at 30 items). */
+  suspend fun loadMoreChannelTab(
+    channelUrl: String,
+    isShorts: Boolean,
+  ): ChannelTabPage = withContext(Dispatchers.IO) {
+    ensureInitialized()
+    val normalized = normalizeChannelUrl(channelUrl)
+    val suffix = if (isShorts) "shorts" else "videos"
+    val cacheKey = "$normalized|$suffix"
+    val cursor = channelPaginationCache[cacheKey]
+      ?: return@withContext ChannelTabPage(emptyList(), hasMore = false)
+
+    if (cursor.tabHandler != null && Page.isValid(cursor.nextPage)) {
+      val infoPage = runCatching {
+        ChannelTabInfo.getMoreItems(ServiceList.YouTube, cursor.tabHandler, cursor.nextPage)
+      }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+
+      if (infoPage != null) {
+        val nextCursor = cursor.copy(nextPage = infoPage.nextPage)
+        channelPaginationCache[cacheKey] = nextCursor
+        val mapped = mapStreamInfoItems(
+          items = infoPage.items.filterIsInstance<StreamInfoItem>(),
+          forceShorts = isShorts,
+        ).map {
+          it.copy(
+            isShort = if (isShorts) true else it.isShort,
+            channelUrl = cursor.canonicalChannelUrl.ifBlank { normalized },
+            uploaderName = it.uploaderName.ifBlank { cursor.channelName },
+          )
+        }
+        return@withContext ChannelTabPage(items = mapped, hasMore = nextCursor.hasMore())
+      }
+    }
+
+    val contToken = cursor.innerTubeContinuation
+    if (!contToken.isNullOrBlank()) {
+      val ytPage = runCatching {
+        InnerTubeFallbackExtractor.browseInnerTubeFeed(
+          continuation = contToken,
+          cookieHeader = mergedAccountCookies(),
+          client = OkHttpDownloader.getInstance().client,
+        )
+      }.getOrNull()
+      if (ytPage != null) {
+        val rawItems = if (isShorts) (ytPage.shorts + ytPage.videos) else ytPage.videos
+        val nextCursor = cursor.copy(innerTubeContinuation = ytPage.continuationToken)
+        channelPaginationCache[cacheKey] = nextCursor
+        val mapped = rawItems.distinctBy { it.videoId }.map {
+          it.copy(
+            isShort = if (isShorts) true else it.isShort,
+            url = if (isShorts) "https://www.youtube.com/shorts/${it.videoId}" else it.url,
+            channelUrl = cursor.canonicalChannelUrl.ifBlank { normalized },
+            uploaderName = it.uploaderName.ifBlank { cursor.channelName },
+          )
+        }
+        return@withContext ChannelTabPage(items = mapped, hasMore = nextCursor.hasMore())
+      }
+    }
+
+    ChannelTabPage(items = emptyList(), hasMore = false)
   }
 
   private fun normalizeChannelUrl(raw: String): String {
@@ -842,6 +1329,8 @@ class NewPipeRepository(
 
   companion object {
     private const val BUNDLE_CACHE_TTL_MS = 12L * 60L * 1000L // 12 minutes
+    private const val INNER_TUBE_CHANNEL_VIDEOS_PARAMS = "EgZ2aWRlb3PyBgQKAjoA"
+    private const val INNER_TUBE_CHANNEL_SHORTS_PARAMS = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D"
 
     @Volatile
     private var initialized = false

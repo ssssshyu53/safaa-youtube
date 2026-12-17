@@ -102,6 +102,8 @@ class HybridWebViewController(
 
   internal var hadYouTubeAuthBeforeLogin: Boolean = false
 
+  var onAuthCookiesUpdated: (() -> Unit)? = null
+
   fun hasAuthenticatedYouTubeCookies(): Boolean {
     val cm = CookieManager.getInstance()
     val combined = "${cm.getCookie("https://m.youtube.com").orEmpty()};${cm.getCookie("https://www.youtube.com").orEmpty()}"
@@ -172,6 +174,8 @@ class HybridWebViewController(
           canGoBack = wv.canGoBack()
           if (isOnGoogleAuthPage && !hadYouTubeAuthBeforeLogin && hasAuthenticatedYouTubeCookies()) {
             isOnGoogleAuthPage = false
+            hadYouTubeAuthBeforeLogin = true
+            onAuthCookiesUpdated?.invoke()
             wv.loadUrl(YOUTUBE_MOBILE_HOME)
           }
         }
@@ -718,7 +722,11 @@ fun YouTubeHybridWebView(
                     controller.isOnGoogleAuthPage = isNowAuth
                     controller.canGoBack = view?.canGoBack() == true
                     if (WebViewAdBlocker.isYouTubeHost(url)) {
-                      controller.hadYouTubeAuthBeforeLogin = controller.hasAuthenticatedYouTubeCookies()
+                      val isSignedInNow = controller.hasAuthenticatedYouTubeCookies()
+                      if (!controller.hadYouTubeAuthBeforeLogin && isSignedInNow) {
+                        controller.onAuthCookiesUpdated?.invoke()
+                      }
+                      controller.hadYouTubeAuthBeforeLogin = isSignedInNow
                       val shieldFlag = latestEffectiveShield.value
                       val darkFlag = appliedDarkThemeRef.value != false
                       view?.evaluateJavascript(
@@ -729,6 +737,8 @@ fun YouTubeHybridWebView(
                       )
                     } else if (isNowAuth && !controller.hadYouTubeAuthBeforeLogin && controller.hasAuthenticatedYouTubeCookies() && url.contains("CheckCookie", ignoreCase = true)) {
                       controller.isOnGoogleAuthPage = false
+                      controller.hadYouTubeAuthBeforeLogin = true
+                      controller.onAuthCookiesUpdated?.invoke()
                       view?.loadUrl(HybridWebViewController.YOUTUBE_MOBILE_HOME)
                     }
                   }

@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.example.audio.MusiclessDownloadGate
 import com.example.audio.MusiclessHold
+import com.example.audio.MusiclessModelHolder
 import com.example.audio.MusiclessSeparationException
 import com.example.audio.MusiclessSource
 import com.example.audio.SafaaRenderersFactory
@@ -145,8 +146,13 @@ class PlaybackController(
     .build()
 
   private val musiclessModels: VerifiedModelStore = SafaaModelStores.musicless(context)
+  private val mdxNetModels: VerifiedModelStore = SafaaModelStores.mdxNet(context)
   val musiclessModelState: StateFlow<ModelStoreState> = musiclessModels.stateFlow
+  val mdxNetModelState: StateFlow<ModelStoreState> = mdxNetModels.stateFlow
   val modestyModelState: StateFlow<ModelStoreState> = modestyManager.modelStore.stateFlow
+
+  private fun activeVocalModelStore(): VerifiedModelStore =
+    if (MusiclessModelHolder.preferMdxNet) mdxNetModels else musiclessModels
 
   private val _snapshot = MutableStateFlow(PlaybackUiSnapshot())
   val snapshot: StateFlow<PlaybackUiSnapshot> = _snapshot.asStateFlow()
@@ -308,6 +314,7 @@ class PlaybackController(
     player.addListener(playerListener)
     MusiclessHold.addListener(holdListener)
     musiclessModels.addListener(musiclessStoreListener)
+    mdxNetModels.addListener(musiclessStoreListener)
   }
 
   private fun updateOnDeviceHoldAndState() {
@@ -315,7 +322,8 @@ class PlaybackController(
       activeAudioEngine == AudioSeparationEngine.ON_DEVICE &&
       activeBundle != null
 
-    val modelStatus = musiclessModels.status
+    val store = activeVocalModelStore()
+    val modelStatus = store.status
     val waitingModels = isOnDeviceAi && modelStatus != VerifiedModelStore.Status.READY
     val shouldHold = waitingModels || (isOnDeviceAi && separationWaiting) || modestyWaiting
 
@@ -334,9 +342,9 @@ class PlaybackController(
     _onDeviceVocalState.value = when {
       modelStatus == VerifiedModelStore.Status.FAILED ->
         OnDeviceVocalState.Error(
-          musiclessModels.error ?: "فشل تحميل نماذج عزل الموسيقى (~36 MB). أعد المحاولة.",
+          store.error ?: "فشل تحميل نموذج عزل الموسيقى المحلي. أعد المحاولة.",
         )
-      waitingModels -> OnDeviceVocalState.DownloadingModels(musiclessModels.progress)
+      waitingModels -> OnDeviceVocalState.DownloadingModels(store.progress)
       separationWaiting -> OnDeviceVocalState.PreparingAudio
       else -> OnDeviceVocalState.Active
     }
@@ -368,7 +376,7 @@ class PlaybackController(
   }
 
   fun retryOnDeviceVocalModels() {
-    musiclessModels.retry()
+    activeVocalModelStore().retry()
     updateOnDeviceHoldAndState()
   }
 
@@ -759,7 +767,8 @@ class PlaybackController(
     val factory = activeYoutubeDataSourceFactory ?: return
 
     _cloudVocalState.value = CloudVocalState.Idle
-    musiclessModels.start()
+    val store = activeVocalModelStore()
+    store.start()
     modestyManager.observeSeek(positionMs.coerceAtLeast(0L) * 1_000L)
 
     val source = buildStandardYouTubeMediaSource(
@@ -771,7 +780,7 @@ class PlaybackController(
       modestyToken = activeModestyToken,
     )
     downloadGate.reset()
-    val waitingModels = musiclessModels.status != VerifiedModelStore.Status.READY
+    val waitingModels = store.status != VerifiedModelStore.Status.READY
     val initialPlay = downloadGate.update(waitingModels || separationWaiting || modestyWaiting, shouldAutoPlay)
     player.setMediaSource(source, positionMs.coerceAtLeast(0L))
     player.prepare()

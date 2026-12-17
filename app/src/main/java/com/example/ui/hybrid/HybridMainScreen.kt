@@ -148,8 +148,10 @@ fun HybridMainScreen(
         it.status == DownloadStatus.MUXING
     }
   }
-  val webController = remember(container.webSessionPersistence) {
-    HybridWebViewController(container.webSessionPersistence)
+  val webController = remember(container.webSessionPersistence, homeViewModel) {
+    HybridWebViewController(container.webSessionPersistence).apply {
+      onAuthCookiesUpdated = { homeViewModel.onAuthCookiesUpdated() }
+    }
   }
 
   fun showToast(message: String) {
@@ -354,6 +356,7 @@ fun HybridMainScreen(
                 onOpenVideo = onOpenWatchScreen,
                 onOpenShorts = onOpenStandaloneShorts,
                 onOpenChannel = onOpenChannel,
+                onOpenWebSignIn = { selectedTab = SafaaBottomTab.WEB },
                 onShowToast = ::showToast,
               )
             }

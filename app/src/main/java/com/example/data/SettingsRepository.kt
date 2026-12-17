@@ -53,6 +53,28 @@ enum class AudioSeparationEngine(
   }
 }
 
+enum class LocalVocalModel(
+  val id: String,
+  val arabicLabel: String,
+  val arabicDescription: String,
+) {
+  MDX_NET_HQ(
+    id = "mdx_net_hq",
+    arabicLabel = "UVR MDX-Net 9703 (الأقوى · 28 MB)",
+    arabicDescription = "عزل محلي فائق النقاء (9.7 dB SDR) يزيل الإيقاعات والموسيقى الكثيفة بوضوح عالٍ.",
+  ),
+  SPLEETER_FAST(
+    id = "spleeter_fast",
+    arabicLabel = "Spleeter السريع (خفيف · 36 MB)",
+    arabicDescription = "الأسرع على الأجهزة الاقتصادية والمتوسطة مع بدء تشغيل شبه فوري.",
+  );
+
+  companion object {
+    fun fromId(id: String?): LocalVocalModel =
+      entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MDX_NET_HQ
+  }
+}
+
 enum class MusicSuppressionStrength(
   val id: String,
   val arabicLabel: String,
@@ -173,6 +195,7 @@ enum class VisualShieldStrictness(
 data class AppSettings(
   val themeMode: AppThemeMode = AppThemeMode.DARK,
   val audioSeparationEngine: AudioSeparationEngine = AudioSeparationEngine.ON_DEVICE,
+  val localVocalModel: LocalVocalModel = LocalVocalModel.MDX_NET_HQ,
   val musicSuppressionStrength: MusicSuppressionStrength = MusicSuppressionStrength.STRONG,
   val aiVocalsByDefault: Boolean = true,
   val disableAutoDubbing: Boolean = true,
@@ -232,6 +255,7 @@ class SettingsRepository(private val context: Context) {
     AppSettings(
       themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE]),
       audioSeparationEngine = AudioSeparationEngine.fromId(prefs[KEY_AUDIO_SEPARATION_ENGINE]),
+      localVocalModel = LocalVocalModel.fromId(prefs[KEY_LOCAL_VOCAL_MODEL]),
       musicSuppressionStrength = MusicSuppressionStrength.fromId(prefs[KEY_MUSIC_SUPPRESSION_STRENGTH]),
       aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
       disableAutoDubbing = prefs[KEY_DISABLE_AUTO_DUBBING] ?: true,
@@ -264,6 +288,10 @@ class SettingsRepository(private val context: Context) {
 
   suspend fun setAudioSeparationEngine(engine: AudioSeparationEngine) {
     context.safaaDataStore.edit { it[KEY_AUDIO_SEPARATION_ENGINE] = engine.id }
+  }
+
+  suspend fun setLocalVocalModel(model: LocalVocalModel) {
+    context.safaaDataStore.edit { it[KEY_LOCAL_VOCAL_MODEL] = model.id }
   }
 
   suspend fun setMusicSuppressionStrength(strength: MusicSuppressionStrength) {
@@ -420,6 +448,7 @@ class SettingsRepository(private val context: Context) {
   companion object {
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
     private val KEY_AUDIO_SEPARATION_ENGINE = stringPreferencesKey("audio_separation_engine")
+    private val KEY_LOCAL_VOCAL_MODEL = stringPreferencesKey("local_vocal_model")
     private val KEY_MUSIC_SUPPRESSION_STRENGTH = stringPreferencesKey("music_suppression_strength")
     private val KEY_AI_VOCALS_BY_DEFAULT = booleanPreferencesKey("ai_vocals_by_default")
     private val KEY_DISABLE_AUTO_DUBBING = booleanPreferencesKey("disable_auto_dubbing")

@@ -147,6 +147,8 @@ class ShortsViewModel(
         val more = newPipeRepository.fetchShortsFeed(
           pageIndex = nextPageIndex++,
           excludeIds = seeded.map { it.videoId }.toSet(),
+          seedVideoId = cleanSeedId,
+          forceRefresh = true,
         )
         val merged = (seeded + more).distinctBy { it.videoId }
         _feed.value = merged
@@ -281,16 +283,27 @@ class ShortsViewModel(
     }
   }
 
+  fun refreshFeed() {
+    activeLoadJob?.cancel()
+    prefetchDebounceJob?.cancel()
+    playbackController.resetForNewMedia()
+    currentLoadedVideoId = null
+    _activeIndex.value = 0
+    bootstrapFeed()
+  }
+
   private fun loadMoreShorts() {
     if (isPaginating) return
     isPaginating = true
     viewModelScope.launch {
       try {
         val existingIds = _feed.value.map { it.videoId }.toSet()
+        val lastId = _feed.value.lastOrNull()?.videoId
         val more = runCatching {
           newPipeRepository.fetchShortsFeed(
             pageIndex = nextPageIndex++,
             excludeIds = existingIds,
+            seedVideoId = lastId,
           )
         }.getOrDefault(emptyList())
         if (more.isNotEmpty()) {

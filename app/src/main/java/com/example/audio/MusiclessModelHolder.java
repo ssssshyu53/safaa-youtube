@@ -34,8 +34,11 @@ public class MusiclessModelHolder {
             new java.util.concurrent.atomic.AtomicInteger();
     private long loadMs;
 
-    /** Controls how aggressively music magnitude suppresses vocal energy (2.0 = balanced, 2.6 = strong, 3.2 = maximum). */
+    /** Controls how aggressively Spleeter music magnitude suppresses vocal energy (2.0 = balanced, 2.6 = strong, 3.2 = maximum). */
     public static volatile float suppressionExponent = 2.6f;
+
+    /** When true (default), prefers UVR MDX-Net 9703 local separation model over Spleeter. */
+    public static volatile boolean preferMdxNet = true;
 
     public static void setSuppressionExponent(float exponent) {
         if (Float.isFinite(exponent) && exponent >= 1.0f && exponent <= 4.0f) {

@@ -24,7 +24,13 @@ data class HomeCategoryChip(
 
 sealed interface HomeFeedState {
   data object Loading : HomeFeedState
-  data class Success(val videos: List<VideoSearchResult>) : HomeFeedState
+  data class Success(
+    val videos: List<VideoSearchResult>,
+    val isPersonalized: Boolean = false,
+    val hasMore: Boolean = false,
+    val isLoadingMore: Boolean = false,
+  ) : HomeFeedState
+  data class SignInRequired(val message: String) : HomeFeedState
   data class Error(val message: String) : HomeFeedState
 }
 
@@ -42,6 +48,8 @@ class HomeViewModel(
 
   val categories: List<HomeCategoryChip> = listOf(
     HomeCategoryChip(id = "all", label = "الكل", query = null),
+    HomeCategoryChip(id = "subscriptions", label = "الاشتراكات", query = null),
+    HomeCategoryChip(id = "history", label = "السجل", query = null),
     HomeCategoryChip(id = "quran", label = "قرآن وتلاوات", query = "تلاوات خاشعة القرآن الكريم"),
     HomeCategoryChip(id = "podcast", label = "بودكاست", query = "بودكاست عربي ثمانية فنجان"),
     HomeCategoryChip(id = "tech", label = "تقنية", query = "مراجعة تقنية ذكاء اصطناعي"),
@@ -55,6 +63,9 @@ class HomeViewModel(
   private val _homeFeedState = MutableStateFlow<HomeFeedState>(HomeFeedState.Loading)
   val homeFeedState: StateFlow<HomeFeedState> = _homeFeedState.asStateFlow()
 
+  private val _isRefreshing = MutableStateFlow(false)
+  val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
   private val _query = MutableStateFlow("")
   val query: StateFlow<String> = _query.asStateFlow()
 
@@ -66,36 +77,84 @@ class HomeViewModel(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   private var feedJob: Job? = null
+  private var loadMoreJob: Job? = null
   private var searchJob: Job? = null
 
   init {
-    loadHomeFeed()
+    loadHomeFeed(categories.first(), forceRefresh = false)
   }
 
   fun selectCategory(chip: HomeCategoryChip) {
-    if (_selectedCategoryId.value == chip.id && _homeFeedState.value is HomeFeedState.Success) return
+    if (_selectedCategoryId.value == chip.id && _homeFeedState.value is HomeFeedState.Success) {
+      refreshHomeFeed(forceRefresh = true)
+      return
+    }
     _selectedCategoryId.value = chip.id
-    loadHomeFeed(chip.query)
+    loadHomeFeed(chip, forceRefresh = false)
   }
 
-  fun refreshHomeFeed() {
-    val activeChip = categories.firstOrNull { it.id == _selectedCategoryId.value }
-    loadHomeFeed(activeChip?.query)
+  fun refreshHomeFeed(forceRefresh: Boolean = true) {
+    val activeChip = categories.firstOrNull { it.id == _selectedCategoryId.value } ?: categories.first()
+    loadHomeFeed(activeChip, forceRefresh = forceRefresh)
   }
 
-  private fun loadHomeFeed(categoryQuery: String? = null) {
+  /** Called right after Google Sign-In completes in the embedded browser so personalized feeds load immediately. */
+  fun onAuthCookiesUpdated() {
+    repository.invalidateFeedStateForAuthChange()
+    refreshHomeFeed(forceRefresh = true)
+  }
+
+  private fun loadHomeFeed(chip: HomeCategoryChip, forceRefresh: Boolean = false) {
     feedJob?.cancel()
+    loadMoreJob?.cancel()
     feedJob = viewModelScope.launch {
-      val cached = repository.getCachedHomeFeed(categoryQuery)
-      if (cached.isNotEmpty()) {
-        _homeFeedState.value = HomeFeedState.Success(cached)
+      if (chip.id in setOf("subscriptions", "history") && !repository.isUserSignedIn()) {
+        _isRefreshing.value = false
+        _homeFeedState.value = HomeFeedState.SignInRequired(
+          if (chip.id == "subscriptions") {
+            "سجّل الدخول بحسابك في تبويب \"متصفح يوتيوب\" لعرض فيديوهات القنوات المشترك بها هنا."
+          } else {
+            "سجّل الدخول بحسابك في تبويب \"متصفح يوتيوب\" لعرض سجل مشاهداتك هنا."
+          }
+        )
+        return@launch
+      }
+
+      val cached = if (!forceRefresh) {
+        repository.getCachedHomeFeed(categoryQuery = chip.query, categoryId = chip.id)
       } else {
+        emptyList()
+      }
+      if (cached.isNotEmpty()) {
+        _homeFeedState.value = HomeFeedState.Success(
+          videos = cached,
+          isPersonalized = repository.isUserSignedIn() && chip.id in setOf("all", "subscriptions", "history"),
+          hasMore = true,
+        )
+      } else if (!forceRefresh || _homeFeedState.value !is HomeFeedState.Success) {
         _homeFeedState.value = HomeFeedState.Loading
       }
+      if (forceRefresh) {
+        _isRefreshing.value = true
+      }
+
       try {
-        val list = repository.fetchHomeFeed(categoryQuery)
-        if (list.isNotEmpty()) {
-          _homeFeedState.value = HomeFeedState.Success(list)
+        val page = repository.fetchHomeFeedPage(
+          categoryId = chip.id,
+          categoryQuery = chip.query,
+          forceRefresh = forceRefresh,
+          loadMore = false,
+        )
+        if (page.videos.isNotEmpty()) {
+          _homeFeedState.value = HomeFeedState.Success(
+            videos = page.videos,
+            isPersonalized = page.isPersonalized,
+            hasMore = page.hasMore,
+          )
+        } else if (chip.id in setOf("subscriptions", "history") && !repository.isUserSignedIn()) {
+          _homeFeedState.value = HomeFeedState.SignInRequired(
+            "سجّل الدخول بحسابك في يوتيوب لعرض هذا القسم."
+          )
         } else if (cached.isEmpty()) {
           _homeFeedState.value = HomeFeedState.Error("تعذّر تحميل الفيديوهات المقترحة حالياً.")
         }
@@ -108,6 +167,40 @@ class HomeViewModel(
               ?: "تعذّر الاتصال بيوتيوب. تحقق من الإنترنت وحاول مجدداً."
           )
         }
+      } finally {
+        _isRefreshing.value = false
+      }
+    }
+  }
+
+  fun loadMoreHomeFeed() {
+    val current = _homeFeedState.value as? HomeFeedState.Success ?: return
+    if (current.isLoadingMore || !current.hasMore) return
+    val activeChip = categories.firstOrNull { it.id == _selectedCategoryId.value } ?: categories.first()
+    _homeFeedState.value = current.copy(isLoadingMore = true)
+    loadMoreJob?.cancel()
+    loadMoreJob = viewModelScope.launch {
+      try {
+        val existingIds = current.videos.map { it.videoId }.toSet()
+        val page = repository.fetchHomeFeedPage(
+          categoryId = activeChip.id,
+          categoryQuery = activeChip.query,
+          forceRefresh = false,
+          loadMore = true,
+          excludeIds = existingIds,
+        )
+        val latest = _homeFeedState.value as? HomeFeedState.Success ?: return@launch
+        val merged = (latest.videos + page.videos).distinctBy { it.videoId }
+        _homeFeedState.value = latest.copy(
+          videos = merged,
+          hasMore = page.hasMore && merged.size > latest.videos.size,
+          isLoadingMore = false,
+        )
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (_: Throwable) {
+        val latest = _homeFeedState.value as? HomeFeedState.Success ?: return@launch
+        _homeFeedState.value = latest.copy(isLoadingMore = false)
       }
     }
   }

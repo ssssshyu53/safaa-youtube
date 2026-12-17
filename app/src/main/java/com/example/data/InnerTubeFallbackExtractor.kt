@@ -20,6 +20,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+data class InnerTubeBrowsePage(
+  val videos: List<VideoSearchResult> = emptyList(),
+  val shorts: List<VideoSearchResult> = emptyList(),
+  val continuationToken: String? = null,
+  val isPersonalized: Boolean = false,
+)
+
 /**
  * Multi-client InnerTube & WebView Stream Extractor fallback.
  *
@@ -1337,37 +1344,306 @@ object InnerTubeFallbackExtractor {
   }
 
   /**
-   * Recursively extracts [VideoSearchResult] items from an InnerTube `/youtubei/v1/search` or
-   * `/youtubei/v1/browse` JSON response (`videoRenderer`, `videoWithContextRenderer`,
-   * `compactVideoRenderer`, and `reelItemRenderer`).
+   * Fetches a YouTube InnerTube `/youtubei/v1/browse` page (`FEwhat_to_watch`, `FEsubscriptions`,
+   * `FEhistory`, or a channel `UC...` tab with `params` such as Videos `EgZ2aWRlb3PyBgQKAjoA`
+   * or Shorts `EgZzaG9ydHPyBgUKA5oBAA%3D%3D`), attaching `Cookie` + `SAPISIDHASH` when signed in.
+   */
+  fun browseInnerTubeFeed(
+    browseId: String? = null,
+    params: String? = null,
+    continuation: String? = null,
+    cookieHeader: String? = null,
+    client: OkHttpClient = OkHttpDownloader.getInstance().client,
+  ): InnerTubeBrowsePage {
+    val cleanBrowseId = browseId?.trim().orEmpty()
+    val cleanCont = continuation?.trim().orEmpty()
+    if (cleanBrowseId.isBlank() && cleanCont.isBlank()) return InnerTubeBrowsePage()
+
+    val isPersonalized = hasSignedInSessionCookie(cookieHeader)
+    val visitorData = getOrFetchVisitorData(client)
+    val payload = buildString {
+      append('{')
+      if (cleanCont.isNotBlank()) {
+        append("\"continuation\":\"${escapeJsonString(cleanCont)}\",")
+      } else {
+        append("\"browseId\":\"${escapeJsonString(cleanBrowseId)}\",")
+        if (!params.isNullOrBlank()) {
+          append("\"params\":\"${escapeJsonString(params)}\",")
+        }
+      }
+      append("\"context\":{\"client\":{")
+      append(visitorDataJsonField(visitorData))
+      append("\"clientName\":\"WEB\",")
+      append("\"clientVersion\":\"2.20250311.01.00\",")
+      append("\"hl\":\"ar\",")
+      append("\"gl\":\"SA\",")
+      append("\"utcOffsetMinutes\":180")
+      append("}}}")
+    }
+
+    val reqBuilder = Request.Builder()
+      .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+      .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+      .header("User-Agent", OkHttpDownloader.USER_AGENT)
+      .header("Content-Type", "application/json")
+      .header("X-YouTube-Client-Name", "1")
+      .header("X-YouTube-Client-Version", "2.20250311.01.00")
+      .header("Accept-Language", "ar-SA,ar;q=0.9,en-US;q=0.8")
+    if (!visitorData.isNullOrBlank()) {
+      reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+    }
+    if (!cookieHeader.isNullOrBlank()) {
+      reqBuilder.header("Cookie", cookieHeader)
+      computeSapisidHashHeader(cookieHeader, "https://www.youtube.com")?.let { auth ->
+        reqBuilder.header("Authorization", auth)
+        reqBuilder.header("X-Origin", "https://www.youtube.com")
+        reqBuilder.header("X-Goog-AuthUser", "0")
+      }
+    }
+
+    return runCatching {
+      client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) {
+          Log.w(TAG, "InnerTube browse ($cleanBrowseId) HTTP ${resp.code}")
+          return@use InnerTubeBrowsePage(isPersonalized = isPersonalized)
+        }
+        val body = resp.body?.string() ?: return@use InnerTubeBrowsePage(isPersonalized = isPersonalized)
+        parseInnerTubeBrowseResponse(
+          rawJson = body,
+          isPersonalized = isPersonalized,
+          forceShorts = params?.contains("shorts", ignoreCase = true) == true ||
+            params?.startsWith("EgZzaG9ydH") == true,
+        )
+      }
+    }.getOrDefault(InnerTubeBrowsePage(isPersonalized = isPersonalized))
+  }
+
+  /**
+   * Resolves a YouTube channel `@handle`, `/channel/UC...`, `/c/...`, or `/user/...` URL to its
+   * canonical `UC...` browseId using `/youtubei/v1/navigation/resolve_url`.
+   */
+  fun resolveChannelBrowseId(
+    channelUrl: String,
+    cookieHeader: String? = null,
+    client: OkHttpClient = OkHttpDownloader.getInstance().client,
+  ): String? {
+    val cleanUrl = channelUrl.trim()
+    Regex("/channel/(UC[A-Za-z0-9_-]{18,30})").find(cleanUrl)?.groupValues?.getOrNull(1)?.let {
+      return it
+    }
+    val payload = """
+      {
+        "url": "${escapeJsonString(cleanUrl)}",
+        "context": {
+          "client": {
+            "clientName": "WEB",
+            "clientVersion": "2.20250311.01.00",
+            "hl": "ar",
+            "gl": "SA"
+          }
+        }
+      }
+    """.trimIndent()
+    val reqBuilder = Request.Builder()
+      .url("https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false")
+      .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+      .header("User-Agent", OkHttpDownloader.USER_AGENT)
+      .header("Content-Type", "application/json")
+      .header("X-YouTube-Client-Name", "1")
+      .header("X-YouTube-Client-Version", "2.20250311.01.00")
+    if (!cookieHeader.isNullOrBlank()) {
+      reqBuilder.header("Cookie", cookieHeader)
+      computeSapisidHashHeader(cookieHeader, "https://www.youtube.com")?.let { auth ->
+        reqBuilder.header("Authorization", auth)
+        reqBuilder.header("X-Origin", "https://www.youtube.com")
+        reqBuilder.header("X-Goog-AuthUser", "0")
+      }
+    }
+    return runCatching {
+      client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) return@use null
+        val text = resp.body?.string() ?: return@use null
+        val root = json.parseToJsonElement(text) as? JsonObject ?: return@use null
+        val browse = (root["endpoint"] as? JsonObject)?.get("browseEndpoint") as? JsonObject
+        val id = browse?.get("browseId")?.jsonPrimitive?.contentOrNull?.trim()
+        id?.takeIf { it.startsWith("UC") }
+      }
+    }.getOrNull()
+  }
+
+  /**
+   * Fetches a personalized or seeded YouTube Shorts watch sequence via
+   * `/youtubei/v1/reel/reel_watch_sequence`.
+   */
+  fun fetchShortsSequenceViaInnerTube(
+    seedVideoId: String? = null,
+    continuation: String? = null,
+    cookieHeader: String? = null,
+    client: OkHttpClient = OkHttpDownloader.getInstance().client,
+  ): InnerTubeBrowsePage {
+    val cleanSeed = seedVideoId?.trim()?.takeIf { VIDEO_ID_REGEX.matches(it) }
+    val cleanCont = continuation?.trim()?.takeIf { it.isNotBlank() }
+    if (cleanSeed == null && cleanCont == null) return InnerTubeBrowsePage()
+
+    val isPersonalized = hasSignedInSessionCookie(cookieHeader)
+    val visitorData = getOrFetchVisitorData(client)
+    val payload = buildString {
+      append('{')
+      if (cleanCont != null) {
+        append("\"continuation\":\"${escapeJsonString(cleanCont)}\",")
+      } else if (cleanSeed != null) {
+        append("\"playerRequest\":{\"videoId\":\"${escapeJsonString(cleanSeed)}\"},")
+      }
+      append("\"context\":{\"client\":{")
+      append(visitorDataJsonField(visitorData))
+      append("\"clientName\":\"WEB\",")
+      append("\"clientVersion\":\"2.20250311.01.00\",")
+      append("\"hl\":\"ar\",")
+      append("\"gl\":\"SA\",")
+      append("\"utcOffsetMinutes\":180")
+      append("}}}")
+    }
+
+    val reqBuilder = Request.Builder()
+      .url("https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence?prettyPrint=false")
+      .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+      .header("User-Agent", OkHttpDownloader.USER_AGENT)
+      .header("Content-Type", "application/json")
+      .header("X-YouTube-Client-Name", "1")
+      .header("X-YouTube-Client-Version", "2.20250311.01.00")
+      .header("Accept-Language", "ar-SA,ar;q=0.9,en-US;q=0.8")
+    if (!visitorData.isNullOrBlank()) {
+      reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+    }
+    if (!cookieHeader.isNullOrBlank()) {
+      reqBuilder.header("Cookie", cookieHeader)
+      computeSapisidHashHeader(cookieHeader, "https://www.youtube.com")?.let { auth ->
+        reqBuilder.header("Authorization", auth)
+        reqBuilder.header("X-Origin", "https://www.youtube.com")
+        reqBuilder.header("X-Goog-AuthUser", "0")
+      }
+    }
+
+    return runCatching {
+      client.newCall(reqBuilder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) return@use InnerTubeBrowsePage(isPersonalized = isPersonalized)
+        val body = resp.body?.string() ?: return@use InnerTubeBrowsePage(isPersonalized = isPersonalized)
+        parseReelWatchSequenceResponse(body, isPersonalized)
+      }
+    }.getOrDefault(InnerTubeBrowsePage(isPersonalized = isPersonalized))
+  }
+
+  private fun parseReelWatchSequenceResponse(
+    rawJson: String,
+    isPersonalized: Boolean,
+  ): InnerTubeBrowsePage {
+    if (rawJson.isBlank()) return InnerTubeBrowsePage(isPersonalized = isPersonalized)
+    val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
+      ?: return InnerTubeBrowsePage(isPersonalized = isPersonalized)
+    val entries = root["entries"] as? JsonArray ?: return InnerTubeBrowsePage(isPersonalized = isPersonalized)
+    val shorts = mutableListOf<VideoSearchResult>()
+    val seen = HashSet<String>()
+    for (entry in entries) {
+      val obj = entry as? JsonObject ?: continue
+      val reelEndpoint = (obj["command"] as? JsonObject)?.get("reelWatchEndpoint") as? JsonObject ?: continue
+      val vid = reelEndpoint["videoId"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+      if (!VIDEO_ID_REGEX.matches(vid) || !seen.add(vid)) continue
+      val thumbs = (reelEndpoint["thumbnail"] as? JsonObject)?.get("thumbnails") as? JsonArray
+      val thumb = thumbs
+        ?.mapNotNull { it as? JsonObject }
+        ?.maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+        ?.get("url")?.jsonPrimitive?.contentOrNull
+        ?.let { if (it.startsWith("//")) "https:$it" else it }
+        ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+      shorts.add(
+        VideoSearchResult(
+          videoId = vid,
+          url = "https://www.youtube.com/shorts/$vid",
+          title = "مقطع Short",
+          uploaderName = "",
+          thumbnailUrl = thumb,
+          durationSeconds = 45L,
+          viewCount = 0L,
+          isShort = true,
+        )
+      )
+    }
+    val nextCont = root["continuation"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+    return InnerTubeBrowsePage(
+      shorts = shorts,
+      continuationToken = nextCont,
+      isPersonalized = isPersonalized,
+    )
+  }
+
+  /**
+   * Recursively extracts [VideoSearchResult] items from an InnerTube `/youtubei/v1/search` response.
    */
   fun parseInnerTubeSearchResponse(rawJson: String): List<VideoSearchResult> {
-    if (rawJson.isBlank()) return emptyList()
-    val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
-    val results = mutableListOf<VideoSearchResult>()
+    val page = parseInnerTubeBrowseResponse(rawJson = rawJson, isPersonalized = false, maxItems = 40)
+    return (page.videos + page.shorts).distinctBy { it.videoId }
+  }
+
+  /**
+   * Recursively extracts both modern (`lockupViewModel`, `shortsLockupViewModel`) and legacy
+   * (`videoRenderer`, `gridVideoRenderer`, `compactVideoRenderer`, `reelItemRenderer`,
+   * `playlistVideoRenderer`) items plus next-page continuation tokens from InnerTube JSON.
+   */
+  fun parseInnerTubeBrowseResponse(
+    rawJson: String,
+    isPersonalized: Boolean = false,
+    forceShorts: Boolean = false,
+    maxItems: Int = 120,
+  ): InnerTubeBrowsePage {
+    if (rawJson.isBlank()) return InnerTubeBrowsePage(isPersonalized = isPersonalized)
+    val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull()
+      ?: return InnerTubeBrowsePage(isPersonalized = isPersonalized)
+
+    val videos = mutableListOf<VideoSearchResult>()
+    val shorts = mutableListOf<VideoSearchResult>()
     val seenIds = HashSet<String>()
+    var continuationToken: String? = null
+
+    fun addItem(item: VideoSearchResult) {
+      if (!seenIds.add(item.videoId)) return
+      if (item.isShort) shorts.add(item) else videos.add(item)
+    }
 
     fun walk(element: kotlinx.serialization.json.JsonElement, depth: Int) {
-      if (depth > 24 || results.size >= 40) return
+      if (depth > 28) return
+      val totalCollected = videos.size + shorts.size
       when (element) {
         is JsonObject -> {
-          val videoRenderer = (element["videoRenderer"] as? JsonObject)
-            ?: (element["videoWithContextRenderer"] as? JsonObject)
-            ?: (element["compactVideoRenderer"] as? JsonObject)
-          if (videoRenderer != null) {
-            parseVideoRendererObject(videoRenderer, isShortRenderer = false)?.let { item ->
-              if (seenIds.add(item.videoId)) results.add(item)
-            }
+          if (continuationToken == null) {
+            extractContinuationTokenFromObject(element)?.let { continuationToken = it }
           }
-          val reelRenderer = element["reelItemRenderer"] as? JsonObject
-          if (reelRenderer != null) {
-            parseVideoRendererObject(reelRenderer, isShortRenderer = true)?.let { item ->
-              if (seenIds.add(item.videoId)) results.add(item)
+          if (totalCollected < maxItems) {
+            val legacyVideo = (element["videoRenderer"] as? JsonObject)
+              ?: (element["gridVideoRenderer"] as? JsonObject)
+              ?: (element["videoWithContextRenderer"] as? JsonObject)
+              ?: (element["compactVideoRenderer"] as? JsonObject)
+              ?: (element["playlistVideoRenderer"] as? JsonObject)
+            if (legacyVideo != null) {
+              parseVideoRendererObject(legacyVideo, isShortRenderer = forceShorts)?.let(::addItem)
+            }
+            val reelRenderer = element["reelItemRenderer"] as? JsonObject
+            if (reelRenderer != null) {
+              parseVideoRendererObject(reelRenderer, isShortRenderer = true)?.let(::addItem)
+            }
+            val lockup = element["lockupViewModel"] as? JsonObject
+            if (lockup != null) {
+              parseLockupViewModelObject(lockup, forceShorts = forceShorts)?.let(::addItem)
+            }
+            val shortsLockup = element["shortsLockupViewModel"] as? JsonObject
+            if (shortsLockup != null) {
+              parseShortsLockupViewModelObject(shortsLockup)?.let(::addItem)
             }
           }
           for ((key, value) in element) {
-            if (key == "videoRenderer" || key == "videoWithContextRenderer" ||
-              key == "compactVideoRenderer" || key == "reelItemRenderer"
+            if (key == "videoRenderer" || key == "gridVideoRenderer" ||
+              key == "videoWithContextRenderer" || key == "compactVideoRenderer" ||
+              key == "playlistVideoRenderer" || key == "reelItemRenderer" ||
+              key == "lockupViewModel" || key == "shortsLockupViewModel"
             ) {
               continue
             }
@@ -1384,7 +1660,190 @@ object InnerTubeFallbackExtractor {
     }
 
     walk(root, 0)
-    return results
+    return InnerTubeBrowsePage(
+      videos = videos,
+      shorts = shorts,
+      continuationToken = continuationToken,
+      isPersonalized = isPersonalized,
+    )
+  }
+
+  private fun extractContinuationTokenFromObject(obj: JsonObject): String? {
+    val contItem = obj["continuationItemRenderer"] as? JsonObject
+    val contCmd = ((contItem?.get("continuationEndpoint") as? JsonObject)
+      ?.get("continuationCommand") as? JsonObject)
+      ?: ((obj["continuationEndpoint"] as? JsonObject)?.get("continuationCommand") as? JsonObject)
+    contCmd?.get("token")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let {
+      return it
+    }
+    val nextData = obj["nextContinuationData"] as? JsonObject
+    nextData?.get("continuation")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let {
+      return it
+    }
+    return null
+  }
+
+  private fun parseLockupViewModelObject(
+    obj: JsonObject,
+    forceShorts: Boolean,
+  ): VideoSearchResult? {
+    val contentType = obj["contentType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    if (contentType.contains("PLAYLIST", ignoreCase = true)) return null
+    val rendererContext = obj["rendererContext"] as? JsonObject
+    val command = (rendererContext?.get("commandContext") as? JsonObject)
+      ?.get("onTap") as? JsonObject
+    val innertubeCmd = command?.get("innertubeCommand") as? JsonObject
+    val watchVid = (innertubeCmd?.get("watchEndpoint") as? JsonObject)
+      ?.get("videoId")?.jsonPrimitive?.contentOrNull?.trim()
+    val reelVid = (innertubeCmd?.get("reelWatchEndpoint") as? JsonObject)
+      ?.get("videoId")?.jsonPrimitive?.contentOrNull?.trim()
+    val rawContentId = obj["contentId"]?.jsonPrimitive?.contentOrNull?.trim()
+    val videoId = listOfNotNull(watchVid, reelVid, rawContentId)
+      .firstOrNull { VIDEO_ID_REGEX.matches(it) } ?: return null
+
+    val lockupMeta = (obj["metadata"] as? JsonObject)
+      ?.get("lockupMetadataViewModel") as? JsonObject
+    val title = (lockupMeta?.get("title") as? JsonObject)
+      ?.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    if (title.isBlank()) return null
+
+    var uploader = ""
+    var channelUrl = ""
+    var viewsRaw = ""
+    val rows = ((lockupMeta?.get("metadata") as? JsonObject)
+      ?.get("contentMetadataViewModel") as? JsonObject)
+      ?.get("metadataRows") as? JsonArray
+    if (rows != null) {
+      for (row in rows) {
+        val parts = (row as? JsonObject)?.get("metadataParts") as? JsonArray ?: continue
+        for (part in parts) {
+          val partObj = part as? JsonObject ?: continue
+          val textObj = partObj["text"] as? JsonObject
+          val partText = textObj?.get("content")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+          if (partText.isBlank()) continue
+          val cmdRuns = textObj?.get("commandRuns") as? JsonArray
+          val browseEndpoint = ((cmdRuns?.firstOrNull() as? JsonObject)
+            ?.get("onTap") as? JsonObject)
+            ?.get("innertubeCommand") as? JsonObject
+          val browse = browseEndpoint?.get("browseEndpoint") as? JsonObject
+          if (browse != null && uploader.isBlank()) {
+            uploader = partText
+            val canonical = browse["canonicalBaseUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val bid = browse["browseId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            channelUrl = when {
+              canonical.startsWith("/") -> "https://www.youtube.com$canonical"
+              bid.startsWith("UC") -> "https://www.youtube.com/channel/$bid"
+              else -> ""
+            }
+          } else if (uploader.isBlank() && !partText.contains("مشاهدة") && !partText.contains("view", true)) {
+            uploader = partText
+          } else if (viewsRaw.isBlank() && (partText.contains("مشاهدة") || partText.contains("view", true) || partText.any { it.isDigit() })) {
+            viewsRaw = partText
+          }
+        }
+      }
+    }
+
+    val channelAvatarUrl = (((((lockupMeta?.get("image") as? JsonObject)
+      ?.get("decoratedAvatarViewModel") as? JsonObject)
+      ?.get("avatar") as? JsonObject)
+      ?.get("avatarViewModel") as? JsonObject)
+      ?.get("image") as? JsonObject)
+      ?.get("sources")?.let { it as? JsonArray }
+      ?.mapNotNull { it as? JsonObject }
+      ?.maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+      ?.get("url")?.jsonPrimitive?.contentOrNull
+      ?.let { if (it.startsWith("//")) "https:$it" else it }
+      .orEmpty()
+
+    val thumbView = (obj["contentImage"] as? JsonObject)
+      ?.get("thumbnailViewModel") as? JsonObject
+    val thumbUrl = (thumbView?.get("image") as? JsonObject)
+      ?.get("sources")?.let { it as? JsonArray }
+      ?.mapNotNull { it as? JsonObject }
+      ?.maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+      ?.get("url")?.jsonPrimitive?.contentOrNull
+      ?.let { if (it.startsWith("//")) "https:$it" else it }
+      ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+    var durationSec = 0L
+    var isShortOverlay = false
+    val overlays = thumbView?.get("overlays") as? JsonArray
+    if (overlays != null) {
+      for (overlay in overlays) {
+        val badges = ((overlay as? JsonObject)
+          ?.get("thumbnailOverlayBadgeViewModel") as? JsonObject)
+          ?.get("thumbnailBadges") as? JsonArray ?: continue
+        for (badge in badges) {
+          val badgeText = ((badge as? JsonObject)
+            ?.get("thumbnailBadgeViewModel") as? JsonObject)
+            ?.get("text")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+          if (badgeText.equals("SHORTS", ignoreCase = true)) isShortOverlay = true
+          if (badgeText.equals("LIVE", ignoreCase = true) || badgeText.contains("مباشر")) {
+            return null // skip livestreams
+          }
+          val parsedDur = parseDurationTextToSeconds(badgeText)
+          if (parsedDur > 0L) durationSec = parsedDur
+        }
+      }
+    }
+
+    val isShort = forceShorts ||
+      isShortOverlay ||
+      reelVid != null ||
+      contentType.contains("SHORT", ignoreCase = true) ||
+      (durationSec in 1L..62L && title.contains("#shorts", true))
+
+    return VideoSearchResult(
+      videoId = videoId,
+      url = if (isShort) "https://www.youtube.com/shorts/$videoId" else "https://www.youtube.com/watch?v=$videoId",
+      title = title,
+      uploaderName = uploader,
+      thumbnailUrl = thumbUrl,
+      durationSeconds = if (durationSec > 0L) durationSec else if (isShort) 45L else 0L,
+      viewCount = parseViewCountText(viewsRaw),
+      isShort = isShort,
+      channelUrl = channelUrl,
+      channelAvatarUrl = channelAvatarUrl,
+    )
+  }
+
+  private fun parseShortsLockupViewModelObject(obj: JsonObject): VideoSearchResult? {
+    val onTap = (obj["onTap"] as? JsonObject)?.get("innertubeCommand") as? JsonObject
+    val reelVid = (onTap?.get("reelWatchEndpoint") as? JsonObject)
+      ?.get("videoId")?.jsonPrimitive?.contentOrNull?.trim()
+    val entityIdRaw = obj["entityId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+      .removePrefix("shorts-shelf-item-")
+      .removePrefix("shorts-")
+    val videoId = listOfNotNull(reelVid, entityIdRaw).firstOrNull { VIDEO_ID_REGEX.matches(it) }
+      ?: return null
+
+    val overlayMeta = obj["overlayMetadata"] as? JsonObject
+    val title = (overlayMeta?.get("primaryText") as? JsonObject)
+      ?.get("content")?.jsonPrimitive?.contentOrNull?.trim()
+      ?: obj["accessibilityText"]?.jsonPrimitive?.contentOrNull?.substringBefore(',')?.trim()
+      ?: return null
+    if (title.isBlank()) return null
+
+    val viewsRaw = (overlayMeta?.get("secondaryText") as? JsonObject)
+      ?.get("content")?.jsonPrimitive?.contentOrNull?.trim()
+    val thumbUrl = ((obj["thumbnail"] as? JsonObject)?.get("sources") as? JsonArray)
+      ?.mapNotNull { it as? JsonObject }
+      ?.maxByOrNull { it["width"]?.jsonPrimitive?.intOrNull ?: 0 }
+      ?.get("url")?.jsonPrimitive?.contentOrNull
+      ?.let { if (it.startsWith("//")) "https:$it" else it }
+      ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+    return VideoSearchResult(
+      videoId = videoId,
+      url = "https://www.youtube.com/shorts/$videoId",
+      title = title,
+      uploaderName = "",
+      thumbnailUrl = thumbUrl,
+      durationSeconds = 45L,
+      viewCount = parseViewCountText(viewsRaw),
+      isShort = true,
+    )
   }
 
   private fun parseVideoRendererObject(

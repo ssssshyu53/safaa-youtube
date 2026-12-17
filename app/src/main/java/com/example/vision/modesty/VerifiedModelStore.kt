@@ -37,6 +37,8 @@ class VerifiedModelStore(
   private val hashes: List<String>,
   private val label: String,
   private val seedAssets: Map<String, String> = emptyMap(),
+  internal val isGzipped: Boolean = true,
+  internal val fallbackBaseUrls: List<String> = emptyList(),
 ) {
   enum class Status {
     NOT_DOWNLOADED,
@@ -231,16 +233,37 @@ class VerifiedModelStore(
   }
 
   private fun fetchSingle(index: Int) {
+    val mirrors = (listOf(baseUrl) + fallbackBaseUrls)
+      .map { it.trimEnd('/') }
+      .filter { it.isNotBlank() }
+      .distinct()
+    var lastError: Exception? = null
+    for ((mirrorIdx, mirrorUrl) in mirrors.withIndex()) {
+      try {
+        fetchSingleFromMirror(index, mirrorUrl)
+        return
+      } catch (err: Exception) {
+        lastError = err
+        if (mirrorIdx < mirrors.lastIndex) {
+          File(directory, "${names[index]}.part").delete()
+        }
+      }
+    }
+    throw lastError ?: IOException("تعذّر تحميل ${names[index]}")
+  }
+
+  private fun fetchSingleFromMirror(index: Int, mirrorBaseUrl: String) {
     val name = names[index]
     val partial = File(directory, "$name.part")
     var offset = if (partial.isFile) partial.length() else 0L
-    val url = "${baseUrl.trimEnd('/')}/$name.gz"
+    val suffix = if (isGzipped) "$name.gz" else name
+    val url = "$mirrorBaseUrl/$suffix"
 
     val connection = openWithRedirects(url, offset)
     try {
       val code = connection.responseCode
       if (code == 416 && offset > 0L) {
-        // Complete gzip bytes were already written before an interrupted exit.
+        // Complete bytes were already written before an interrupted exit.
       } else {
         if (code != 200 && code != 206) {
           throw IOException("HTTP $code أثناء تحميل $name")
@@ -287,21 +310,32 @@ class VerifiedModelStore(
     val unpacked = File(directory, "$name.unpack")
     try {
       val digest = MessageDigest.getInstance("SHA-256")
-      GZIPInputStream(FileInputStream(partial)).use { gzipIn ->
-        FileOutputStream(unpacked).use { output ->
-          val buffer = ByteArray(65536)
-          var size = 0L
-          while (true) {
-            val count = gzipIn.read(buffer)
-            if (count == -1) break
-            size += count
-            if (size > MAX_DOWNLOAD_BYTES) {
-              throw IOException("حجم الملف بعد فك الضغط كبير جداً")
+      if (isGzipped) {
+        GZIPInputStream(FileInputStream(partial)).use { gzipIn ->
+          FileOutputStream(unpacked).use { output ->
+            val buffer = ByteArray(65536)
+            var size = 0L
+            while (true) {
+              val count = gzipIn.read(buffer)
+              if (count == -1) break
+              size += count
+              if (size > MAX_DOWNLOAD_BYTES) {
+                throw IOException("حجم الملف بعد فك الضغط كبير جداً")
+              }
+              digest.update(buffer, 0, count)
+              output.write(buffer, 0, count)
             }
-            digest.update(buffer, 0, count)
-            output.write(buffer, 0, count)
+            output.fd.sync()
           }
-          output.fd.sync()
+        }
+      } else {
+        FileInputStream(partial).use { rawIn ->
+          val buffer = ByteArray(65536)
+          while (true) {
+            val count = rawIn.read(buffer)
+            if (count == -1) break
+            digest.update(buffer, 0, count)
+          }
         }
       }
       val actualHash = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
@@ -310,7 +344,8 @@ class VerifiedModelStore(
       }
       val target = modelFile(index)
       if (target.exists()) target.delete()
-      if (!unpacked.renameTo(target)) {
+      val readySource = if (isGzipped) unpacked else partial
+      if (!readySource.renameTo(target)) {
         throw IOException("تعذّر حفظ النموذج ($name)")
       }
       partial.delete()
@@ -382,10 +417,21 @@ object SafaaModelStores {
   const val MODEL_BASE_URL =
     "https://github.com/yshalsager/newtube-musicless/releases/download/musicless-models-v1"
 
+  internal const val MDX_PRIMARY_URL =
+    "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models"
+  internal val MDX_FALLBACK_URLS = listOf(
+    "https://huggingface.co/seanghay/uvr_models/resolve/main",
+  )
+
   private val MUSICLESS_NAMES = listOf("vocals.onnx", "accompaniment.onnx")
   private val MUSICLESS_HASHES = listOf(
     "f6fce89a06c9a98846e1b38e45dcd79ade2c256c3ce11119b33474da726be552",
     "5e3f3048bf2936658a9ab3a9742b2e24765a06cc6c6c7de638aa93ea86330a45",
+  )
+
+  internal val MDX_NAMES = listOf("UVR_MDXNET_1_9703.onnx")
+  internal val MDX_HASHES = listOf(
+    "229ad3bb96a037e89d8ed86732d6d3675856e6a07c3e3f02896eac01ec7ee4be",
   )
 
   private val MODESTY_NAMES = listOf(
@@ -405,7 +451,26 @@ object SafaaModelStores {
   private var musiclessInstance: VerifiedModelStore? = null
 
   @Volatile
+  private var mdxNetInstance: VerifiedModelStore? = null
+
+  @Volatile
   private var modestyInstance: VerifiedModelStore? = null
+
+  @JvmStatic
+  fun mdxNet(context: Context): VerifiedModelStore {
+    return mdxNetInstance ?: synchronized(this) {
+      mdxNetInstance ?: VerifiedModelStore(
+        context = context.applicationContext,
+        directory = File(context.applicationContext.noBackupFilesDir, "mdxnet"),
+        baseUrl = MDX_PRIMARY_URL,
+        names = MDX_NAMES,
+        hashes = MDX_HASHES,
+        label = "نموذج عزل الموسيقى الاحترافي (MDX-Net)",
+        isGzipped = false,
+        fallbackBaseUrls = MDX_FALLBACK_URLS,
+      ).also { mdxNetInstance = it }
+    }
+  }
 
   @JvmStatic
   fun musicless(context: Context): VerifiedModelStore {

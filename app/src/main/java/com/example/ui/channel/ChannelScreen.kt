@@ -20,9 +20,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -44,10 +48,12 @@ import androidx.compose.material3.TabRowDefaults.SecondaryIndicator
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +69,7 @@ import com.example.data.NewPipeRepository
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.ui.home.YouTubeFeedVideoCard
 import com.example.ui.home.formatViewsCount
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun ChannelScreen(
@@ -278,12 +285,22 @@ fun ChannelScreen(
           Tab(
             selected = selectedTab == 0,
             onClick = { selectedTab = 0 },
-            text = { Text("الفيديوهات (${details.videos.size})", fontWeight = FontWeight.Bold) },
+            text = {
+              Text(
+                "الفيديوهات (${details.videos.size}${if (details.hasMoreVideos) "+" else ""})",
+                fontWeight = FontWeight.Bold,
+              )
+            },
           )
           Tab(
             selected = selectedTab == 1,
             onClick = { selectedTab = 1 },
-            text = { Text("الريلز (${details.shorts.size})", fontWeight = FontWeight.Bold) },
+            text = {
+              Text(
+                "الريلز (${details.shorts.size}${if (details.hasMoreShorts) "+" else ""})",
+                fontWeight = FontWeight.Bold,
+              )
+            },
           )
         }
 
@@ -293,7 +310,22 @@ fun ChannelScreen(
               Text("لا توجد فيديوهات ظاهرة حالياً", color = colors.onSurfaceVariant)
             }
           } else {
+            val videoListState = rememberLazyListState()
+            LaunchedEffect(videoListState, details.videos.size, details.hasMoreVideos, state.isLoadingMoreVideos) {
+              snapshotFlow {
+                val lastVisible = videoListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (details.videos.size - 4).coerceAtLeast(0)
+              }
+                .distinctUntilChanged()
+                .collect { nearEnd ->
+                  if (nearEnd && details.hasMoreVideos && !state.isLoadingMoreVideos) {
+                    viewModel.loadMoreVideos()
+                  }
+                }
+            }
+
             LazyColumn(
+              state = videoListState,
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(vertical = 8.dp),
             ) {
@@ -315,6 +347,29 @@ fun ChannelScreen(
                   },
                 )
               }
+
+              if (details.hasMoreVideos || state.isLoadingMoreVideos) {
+                item(key = "channel_videos_footer") {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (state.isLoadingMoreVideos) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = colors.primary,
+                        strokeWidth = 2.5.dp,
+                      )
+                    } else {
+                      OutlinedButton(onClick = { viewModel.loadMoreVideos() }) {
+                        Text("تحميل المزيد من الفيديوهات", fontWeight = FontWeight.SemiBold)
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         } else {
@@ -323,7 +378,22 @@ fun ChannelScreen(
               Text("لا توجد مقاطع قصيرة (Shorts) حالياً", color = colors.onSurfaceVariant)
             }
           } else {
+            val shortsGridState = rememberLazyGridState()
+            LaunchedEffect(shortsGridState, details.shorts.size, details.hasMoreShorts, state.isLoadingMoreShorts) {
+              snapshotFlow {
+                val lastVisible = shortsGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (details.shorts.size - 4).coerceAtLeast(0)
+              }
+                .distinctUntilChanged()
+                .collect { nearEnd ->
+                  if (nearEnd && details.hasMoreShorts && !state.isLoadingMoreShorts) {
+                    viewModel.loadMoreShorts()
+                  }
+                }
+            }
+
             LazyVerticalGrid(
+              state = shortsGridState,
               columns = GridCells.Fixed(2),
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(12.dp),
@@ -381,6 +451,29 @@ fun ChannelScreen(
                       .padding(8.dp)
                       .size(22.dp),
                   )
+                }
+              }
+
+              if (details.hasMoreShorts || state.isLoadingMoreShorts) {
+                item(key = "channel_shorts_footer", span = { GridItemSpan(2) }) {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (state.isLoadingMoreShorts) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = colors.primary,
+                        strokeWidth = 2.5.dp,
+                      )
+                    } else {
+                      OutlinedButton(onClick = { viewModel.loadMoreShorts() }) {
+                        Text("تحميل المزيد من الريلز", fontWeight = FontWeight.SemiBold)
+                      }
+                    }
+                  }
                 }
               }
             }

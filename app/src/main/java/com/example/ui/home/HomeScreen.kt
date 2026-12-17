@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,19 +42,24 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,7 +85,9 @@ import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
 import com.example.ui.components.VisualShieldThumbnail
 import com.example.vision.SafaaVisualShieldEngine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
   viewModel: HomeViewModel,
@@ -92,6 +100,7 @@ fun HomeScreen(
   onOpenVideo: (videoUrl: String) -> Unit,
   onOpenShorts: (videoId: String) -> Unit,
   onOpenChannel: (channelUrl: String, channelName: String) -> Unit = { _, _ -> },
+  onOpenWebSignIn: (() -> Unit)? = null,
   onShowToast: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -100,6 +109,7 @@ fun HomeScreen(
   val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
   val selectedCategoryId by viewModel.selectedCategoryId.collectAsStateWithLifecycle()
   val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+  val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
 
   val clipboardManager = LocalClipboardManager.current
   val keyboardController = LocalSoftwareKeyboardController.current
@@ -496,48 +506,172 @@ fun HomeScreen(
         }
       }
 
-      // Main 16:9 YouTube Home Feed
-      when (val feed = homeFeedState) {
-        HomeFeedState.Loading -> {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              CircularProgressIndicator(color = colors.primary)
-              Spacer(modifier = Modifier.height(12.dp))
-              Text(
-                text = "جاري تحميل الفيديوهات...",
-                color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-              )
+      // Main 16:9 YouTube Home Feed with Pull-to-Refresh & Endless Pagination
+      PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = { viewModel.refreshHomeFeed(forceRefresh = true) },
+        modifier = Modifier.fillMaxSize(),
+      ) {
+        when (val feed = homeFeedState) {
+          HomeFeedState.Loading -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = colors.primary)
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                  text = "جاري تحميل الفيديوهات...",
+                  color = colors.onSurfaceVariant,
+                  style = MaterialTheme.typography.bodyMedium,
+                )
+              }
             }
           }
-        }
 
-        is HomeFeedState.Error -> {
-          EmptyErrorState(
-            message = feed.message,
-            onRetry = { viewModel.refreshHomeFeed() },
-          )
-        }
-
-        is HomeFeedState.Success -> {
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxSize()
-              .testTag("home_feed_list"),
-            contentPadding = PaddingValues(bottom = 16.dp),
-          ) {
-            items(feed.videos, key = { it.videoId }) { video ->
-              YouTubeFeedVideoCard(
-                video = video,
-                visualShieldEngine = visualShieldEngine,
-                visualShieldMode = settings.visualShieldMode,
-                visualShieldStrictness = settings.visualShieldStrictness,
-                coverStyle = settings.visualShieldCoverStyle,
-                nsfwEnabled = settings.modestyNsfwEnabled,
-                channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
-                onOpenChannel = onOpenChannel,
-                onClick = { dispatchResultClick(video) },
+          is HomeFeedState.SignInRequired -> {
+            Column(
+              modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = colors.primary.copy(alpha = 0.14f),
+                modifier = Modifier.size(64.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Filled.History,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(30.dp),
+                  )
+                }
+              }
+              Spacer(modifier = Modifier.height(14.dp))
+              Text(
+                text = feed.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onBackground,
+                textAlign = TextAlign.Center,
               )
+              if (onOpenWebSignIn != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                  onClick = onOpenWebSignIn,
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                  ),
+                ) {
+                  Text("فتح متصفح يوتيوب لتسجيل الدخول", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+          }
+
+          is HomeFeedState.Error -> {
+            EmptyErrorState(
+              message = feed.message,
+              onRetry = { viewModel.refreshHomeFeed(forceRefresh = true) },
+            )
+          }
+
+          is HomeFeedState.Success -> {
+            val listState = rememberLazyListState()
+            LaunchedEffect(listState, feed.videos.size, feed.hasMore, feed.isLoadingMore) {
+              snapshotFlow {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= (feed.videos.size - 4).coerceAtLeast(0)
+              }
+                .distinctUntilChanged()
+                .collect { nearEnd ->
+                  if (nearEnd && feed.hasMore && !feed.isLoadingMore) {
+                    viewModel.loadMoreHomeFeed()
+                  }
+                }
+            }
+
+            LazyColumn(
+              state = listState,
+              modifier = Modifier
+                .fillMaxSize()
+                .testTag("home_feed_list"),
+              contentPadding = PaddingValues(bottom = 20.dp),
+            ) {
+              if (feed.isPersonalized) {
+                item(key = "personalized_badge") {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Surface(
+                      shape = RoundedCornerShape(8.dp),
+                      color = colors.primary.copy(alpha = 0.14f),
+                    ) {
+                      Text(
+                        text = "مخصّص لحسابك في يوتيوب ✓",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                      )
+                    }
+                    IconButton(
+                      onClick = { viewModel.refreshHomeFeed(forceRefresh = true) },
+                      modifier = Modifier.size(34.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "تحديث المقترحات",
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
+                }
+              }
+
+              items(feed.videos, key = { it.videoId }) { video ->
+                YouTubeFeedVideoCard(
+                  video = video,
+                  visualShieldEngine = visualShieldEngine,
+                  visualShieldMode = settings.visualShieldMode,
+                  visualShieldStrictness = settings.visualShieldStrictness,
+                  coverStyle = settings.visualShieldCoverStyle,
+                  nsfwEnabled = settings.modestyNsfwEnabled,
+                  channelWhitelisted = settings.isChannelWhitelisted(video.uploaderName),
+                  onOpenChannel = onOpenChannel,
+                  onClick = { dispatchResultClick(video) },
+                )
+              }
+
+              if (feed.hasMore || feed.isLoadingMore) {
+                item(key = "home_load_more_footer") {
+                  Box(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 14.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    if (feed.isLoadingMore) {
+                      CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = colors.primary,
+                        strokeWidth = 2.5.dp,
+                      )
+                    } else {
+                      OutlinedButton(onClick = { viewModel.loadMoreHomeFeed() }) {
+                        Text("تحميل المزيد من الفيديوهات", fontWeight = FontWeight.SemiBold)
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }

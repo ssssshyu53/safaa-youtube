@@ -7,6 +7,7 @@ import com.example.data.AppSettings
 import com.example.data.AppThemeMode
 import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
+import com.example.data.LocalVocalModel
 import com.example.data.MusicSuppressionStrength
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
@@ -47,6 +48,7 @@ class SettingsViewModel(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
   val musiclessModelState: StateFlow<ModelStoreState> = playbackController.musiclessModelState
+  val mdxNetModelState: StateFlow<ModelStoreState> = playbackController.mdxNetModelState
   val modestyModelState: StateFlow<ModelStoreState> = playbackController.modestyModelState
   val updateState: StateFlow<SafaaUpdateState> =
     updateManager?.state ?: MutableStateFlow(SafaaUpdateState.Idle)
@@ -80,6 +82,15 @@ class SettingsViewModel(
     viewModelScope.launch {
       settingsRepository.setAudioSeparationEngine(engine)
       if (engine == AudioSeparationEngine.ON_DEVICE) {
+        playbackController.retryOnDeviceVocalModels()
+      }
+    }
+  }
+
+  fun setLocalVocalModel(model: LocalVocalModel) {
+    viewModelScope.launch {
+      settingsRepository.setLocalVocalModel(model)
+      if (settings.value.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
         playbackController.retryOnDeviceVocalModels()
       }
     }

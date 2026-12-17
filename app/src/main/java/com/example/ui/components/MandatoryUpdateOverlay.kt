@@ -60,7 +60,7 @@ fun MandatoryUpdateOverlay(
     is SafaaUpdateState.Downloading -> true
     is SafaaUpdateState.PermissionRequired -> true
     is SafaaUpdateState.ReadyToInstall -> true
-    is SafaaUpdateState.Error -> state.mandatory
+    is SafaaUpdateState.Error -> state.isBlocking
     else -> false
   }
   if (!isVisible) return
@@ -70,7 +70,7 @@ fun MandatoryUpdateOverlay(
     is SafaaUpdateState.Downloading -> state.mandatory
     is SafaaUpdateState.PermissionRequired -> state.mandatory
     is SafaaUpdateState.ReadyToInstall -> state.mandatory
-    is SafaaUpdateState.Error -> state.mandatory
+    is SafaaUpdateState.Error -> state.mandatory && state.isBlocking
     else -> false
   }
 
@@ -234,6 +234,9 @@ fun MandatoryUpdateOverlay(
                 Text("تثبيت التحديث الآن", fontWeight = FontWeight.Bold)
               }
             }
+            TextButton(onClick = { updateManager.openReleaseInBrowser(context, state.release.releasePageUrl) }) {
+              Text("أو التحميل عبر المتصفح", color = colors.primary)
+            }
           }
 
           is SafaaUpdateState.Error -> {
@@ -248,6 +251,9 @@ fun MandatoryUpdateOverlay(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text("إعادة المحاولة الآن", fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = { updateManager.openReleaseInBrowser(context) }) {
+              Text("التحميل اليدوي من GitHub", color = colors.primary)
             }
           }
 

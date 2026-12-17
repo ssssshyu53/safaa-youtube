@@ -22,7 +22,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
-/** Real-time, bounded, sample-aligned on-device Spleeter 2-stem ONNX vocal isolation processor. */
+/** Real-time, bounded, sample-aligned on-device vocal isolation processor (UVR MDX-Net 9703 + Spleeter). */
 @UnstableApi
 public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private static final String TAG = "Musicless";
@@ -37,8 +37,10 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private final AtomicInteger generation = new AtomicInteger();
     private AtomicInteger outstanding = new AtomicInteger();
     private final ArrayDeque<float[]> ready = new ArrayDeque<>();
-    private float[] input = new float[MusiclessDsp.WINDOW * 2];
+    private float[] input = new float[MdxNetDsp.CHUNK_FRAMES * 2];
     private int filled, window = FIRST_WINDOW;
+    private boolean activeUseMdx;
+    private int activeOverlap = MusiclessDsp.OVERLAP;
     private long sourceFrame, receivedFrames, submittedFrames, emittedFrames;
     private double nextSample;
     private float previousLeft, previousRight;
@@ -97,12 +99,14 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         if (waitingForDownload
                 && emittedFrames == receivedFrames
                 && context != null
-                && SafaaModelStores.musicless(context).getStatus() == VerifiedModelStore.Status.READY) {
+                && activeStore().getStatus() == VerifiedModelStore.Status.READY) {
             waitingForDownload = failed = false;
             submittedFrames = receivedFrames;
             generation.incrementAndGet();
             filled = 0;
-            window = FIRST_WINDOW;
+            activeUseMdx = shouldUseMdxEngine();
+            activeOverlap = activeUseMdx ? MdxNetDsp.OVERLAP : MusiclessDsp.OVERLAP;
+            window = activeUseMdx ? MdxNetDsp.CHUNK_FRAMES : FIRST_WINDOW;
             java.util.Arrays.fill(input, 0);
         }
         double step = inputAudioFormat.sampleRate / (double) MusiclessDsp.RATE;
@@ -118,7 +122,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                     input[filled * 2] = (float) (previousLeft + fraction * (left - previousLeft));
                     input[filled * 2 + 1] = (float) (previousRight + fraction * (right - previousRight));
                     if (++filled == window) {
-                        submitWindow(window - MusiclessDsp.OVERLAP);
+                        submitWindow(window - activeOverlap);
                     }
                 }
                 receivedFrames++;
@@ -134,13 +138,18 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         if (inputReadyNs == 0) {
             inputReadyNs = System.nanoTime();
         }
-        float[] block = window == MusiclessDsp.WINDOW
+        int curOverlap = activeOverlap;
+        int targetCapacity = activeUseMdx ? MdxNetDsp.CHUNK_FRAMES : MusiclessDsp.WINDOW;
+        float[] block = window == input.length / 2
                 ? input
                 : java.util.Arrays.copyOf(input, window * 2);
-        input = new float[MusiclessDsp.WINDOW * 2];
-        System.arraycopy(block, block.length - MusiclessDsp.OVERLAP * 2, input, 0, MusiclessDsp.OVERLAP * 2);
-        window = Math.min(window * 2, MusiclessDsp.WINDOW);
-        filled = MusiclessDsp.OVERLAP;
+        input = new float[MdxNetDsp.CHUNK_FRAMES * 2];
+        int copyOverlap = Math.min(curOverlap, block.length / 2);
+        if (copyOverlap > 0) {
+            System.arraycopy(block, block.length - copyOverlap * 2, input, 0, copyOverlap * 2);
+        }
+        window = activeUseMdx ? MdxNetDsp.CHUNK_FRAMES : Math.min(window * 2, targetCapacity);
+        filled = copyOverlap;
         submittedFrames += outputFrames;
         int token = generation.get();
         int frames = block.length / (2 * MusiclessDsp.HOP);
@@ -167,10 +176,11 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                 if (output == null || !current.getAsBoolean()) {
                     return;
                 }
-                float[] vocals = target.separate(output, token, outputFrames);
+                float[] vocals = target.separate(output, token, outputFrames, curOverlap);
                 queueMs = queuedMs;
                 inferMs = target.pipelineMs;
                 Log.i(TAG, "Window pipeline ms=" + target.pipelineMs + " processor=" + id
+                        + " engine=" + (activeUseMdx ? "mdx" : "spleeter")
                         + " generation=" + token + " window=" + number
                         + " frames=" + frames
                         + " outputStartFrame=" + (endFrame - outputFrames) + " outputFrames=" + outputFrames
@@ -200,12 +210,24 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         }
     }
 
+    private VerifiedModelStore activeStore() {
+        return (activeUseMdx ? SafaaModelStores.mdxNet(context) : SafaaModelStores.musicless(context));
+    }
+
+    private boolean shouldUseMdxEngine() {
+        if (context == null) return false;
+        if (!MusiclessModelHolder.preferMdxNet) return false;
+        if (export) return true;
+        if (SafaaModelStores.mdxNet(context).isReady()) return true;
+        return !SafaaModelStores.musicless(context).isReady();
+    }
+
     private void fail(Throwable error) {
         synchronized (ready) {
             failed = true;
             waitingForDownload = !export
                     && context != null
-                    && SafaaModelStores.musicless(context).getStatus() != VerifiedModelStore.Status.READY;
+                    && activeStore().getStatus() != VerifiedModelStore.Status.READY;
             if (!waitingForDownload) {
                 failure = new MusiclessSeparationException(error);
             }
@@ -289,7 +311,9 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             ready.clear();
         }
         filled = 0;
-        window = FIRST_WINDOW;
+        activeUseMdx = shouldUseMdxEngine();
+        activeOverlap = activeUseMdx ? MdxNetDsp.OVERLAP : MusiclessDsp.OVERLAP;
+        window = activeUseMdx ? MdxNetDsp.CHUNK_FRAMES : FIRST_WINDOW;
         sourceFrame = receivedFrames = submittedFrames = emittedFrames = 0;
         nextSample = 0;
         previousLeft = previousRight = 0;
@@ -300,8 +324,8 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
         if (passThrough) {
             return;
         }
-        if (executor == null) {
-            worker = new OrtWorker();
+        if (executor == null || (worker instanceof MdxWorker) != activeUseMdx) {
+            worker = activeUseMdx ? new MdxWorker() : new OrtWorker();
             executor = MusiclessModelHolder.get().executor;
         }
         if (context != null && !acquired) {
@@ -351,28 +375,50 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             return () -> current.getAsBoolean() ? infer(block) : null;
         }
 
-        final float[] separate(float[] output, int token, int outputFrames) {
+        final float[] separate(float[] output, int token, int outputFrames, int overlap) {
             if (lastGeneration != token) {
                 tail = null;
                 lastGeneration = token;
             }
-            for (int i = 0; i < MusiclessDsp.OVERLAP; i++) {
-                float rise = (i + .5f) / MusiclessDsp.OVERLAP;
-                for (int c = 0; c < 2; c++) {
-                    int at = i * 2 + c;
-                    if (tail != null) {
-                        output[at] = tail[at] + output[at] * rise;
+            if (tail != null && tail.length >= overlap * 2 && output.length >= overlap * 2) {
+                if (overlap == MdxNetDsp.OVERLAP) {
+                    int edgeTrim = (overlap - MdxNetDsp.CROSSFADE) / 2;
+                    for (int i = 0; i < overlap; i++) {
+                        float fade = i < edgeTrim
+                                ? 0f
+                                : i >= edgeTrim + MdxNetDsp.CROSSFADE
+                                ? 1f
+                                : (float) (0.5 - 0.5 * Math.cos(Math.PI * (i - edgeTrim + 0.5) / MdxNetDsp.CROSSFADE));
+                        float keepTail = 1f - fade;
+                        for (int c = 0; c < 2; c++) {
+                            int at = i * 2 + c;
+                            output[at] = tail[at] * keepTail + output[at] * fade;
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < overlap; i++) {
+                        float rise = (i + .5f) / overlap;
+                        for (int c = 0; c < 2; c++) {
+                            int at = i * 2 + c;
+                            output[at] = tail[at] + output[at] * rise;
+                        }
                     }
                 }
             }
-            tail = java.util.Arrays.copyOfRange(output, output.length - MusiclessDsp.OVERLAP * 2, output.length);
-            for (int i = 0; i < MusiclessDsp.OVERLAP; i++) {
-                float fall = 1 - (i + .5f) / MusiclessDsp.OVERLAP;
-                for (int c = 0; c < 2; c++) {
-                    tail[i * 2 + c] *= fall;
+            if (overlap > 0 && output.length >= overlap * 2) {
+                tail = java.util.Arrays.copyOfRange(output, output.length - overlap * 2, output.length);
+                if (overlap != MdxNetDsp.OVERLAP) {
+                    for (int i = 0; i < overlap; i++) {
+                        float fall = 1 - (i + .5f) / overlap;
+                        for (int c = 0; c < 2; c++) {
+                            tail[i * 2 + c] *= fall;
+                        }
+                    }
                 }
+            } else {
+                tail = null;
             }
-            return java.util.Arrays.copyOf(output, outputFrames * 2);
+            return java.util.Arrays.copyOf(output, Math.min(output.length, outputFrames * 2));
         }
 
         void close() { }
@@ -520,6 +566,58 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             }
             modelTimings(vocalsNs, accompanimentNs, maskNs);
             return loadNs;
+        }
+    }
+
+    /**
+     * High-accuracy UVR MDX-Net 9703 local separation worker (28.3 MB ONNX, 9.7 dB SDR):
+     * runs mixed-radix 6144 STFT -> [1, 4, 2048, 256] single-pass ONNX -> inverse 6144 STFT.
+     */
+    private final class MdxWorker extends Worker {
+        private final MdxNetDsp dsp = new MdxNetDsp();
+        private final float[] outTensor = new float[4 * MdxNetDsp.DIM_F * MdxNetDsp.DIM_T];
+
+        @Override
+        float[] infer(float[] block) throws Exception {
+            long start = System.nanoTime();
+            long stftStart = start;
+            float[] inTensor = dsp.stftToTensor(block);
+            long stftNs = System.nanoTime() - stftStart;
+
+            MdxNetModelHolder holder = MdxNetModelHolder.get();
+            long wait = System.nanoTime();
+            holder.load(SafaaModelStores.mdxNet(context));
+            long loadNs = System.nanoTime() - wait;
+            modelMs = loadNs / 1_000_000L;
+
+            OrtSession session = holder.session;
+            long ortStart = System.nanoTime();
+            try (OnnxTensor tensor = OnnxTensor.createTensor(
+                    OrtEnvironment.getEnvironment(),
+                    FloatBuffer.wrap(inTensor),
+                    new long[] {1, 4, MdxNetDsp.DIM_F, MdxNetDsp.DIM_T});
+                 OrtSession.Result result = session.run(Collections.singletonMap(holder.inputName, tensor))) {
+                ((OnnxTensor) result.get(0)).getFloatBuffer().get(outTensor);
+            }
+            long ortNs = System.nanoTime() - ortStart;
+
+            long istftStart = System.nanoTime();
+            float[] vocals = dsp.tensorToStereo(outTensor, MdxNetDsp.COMPENSATE);
+            if (MusiclessModelHolder.suppressionExponent >= 3.0f) {
+                // Soft residual gate for Maximum suppression setting during music breaks
+                for (int i = 0; i < vocals.length; i++) {
+                    float a = Math.abs(vocals[i]);
+                    if (a < 0.004f) {
+                        vocals[i] *= (a / 0.004f);
+                    }
+                }
+            }
+            long istftNs = System.nanoTime() - istftStart;
+            pipelineMs = (System.nanoTime() - start - loadNs) / 1_000_000L;
+            timings = " stftMs=" + (stftNs / 1_000_000L)
+                    + " mdxOrtMs=" + (ortNs / 1_000_000L)
+                    + " istftMs=" + (istftNs / 1_000_000L);
+            return vocals;
         }
     }
 

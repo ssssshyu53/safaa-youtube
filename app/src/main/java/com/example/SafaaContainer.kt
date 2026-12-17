@@ -9,9 +9,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.example.audio.MdxNetModelHolder
 import com.example.audio.MusiclessModelHolder
 import com.example.data.AudioSeparationEngine
 import com.example.data.CloudVocalRepository
+import com.example.data.LocalVocalModel
 import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
@@ -89,9 +91,15 @@ class SafaaContainer private constructor(appContext: Context) {
     containerScope.launch {
       settingsRepository.settingsFlow.collect { settings ->
         MusiclessModelHolder.setSuppressionExponent(settings.musicSuppressionStrength.exponent)
+        MusiclessModelHolder.preferMdxNet = (settings.localVocalModel == LocalVocalModel.MDX_NET_HQ)
         if (settings.aiVocalsByDefault && settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
-          SafaaModelStores.musicless(applicationContext).start()
-          MusiclessModelHolder.preload(applicationContext)
+          if (settings.localVocalModel == LocalVocalModel.MDX_NET_HQ) {
+            SafaaModelStores.mdxNet(applicationContext).start()
+            MdxNetModelHolder.preload(applicationContext)
+          } else {
+            SafaaModelStores.musicless(applicationContext).start()
+            MusiclessModelHolder.preload(applicationContext)
+          }
         }
         if (settings.isAutoVisualShieldActive) {
           SafaaModelStores.modesty(applicationContext).start()
@@ -116,7 +124,6 @@ class SafaaContainer private constructor(appContext: Context) {
 
   val updateManager: SafaaUpdateManager = SafaaUpdateManager(
     appContext = applicationContext,
-    httpClient = OkHttpDownloader.getInstance().client,
   )
 
   val playbackController: PlaybackController = PlaybackController(
