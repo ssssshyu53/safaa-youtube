@@ -3,14 +3,14 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
 
 export const SAFAA_LINKS = {
-  version: "6.0.0",
-  releaseTag: "v6.0.0-19",
+  version: "7.0.0",
+  releaseTag: "v7.0.0-22",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v6.0.0-19",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v7.0.0-22",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v6.0.0-19/app-release.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v7.0.0-22/app-release.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v6.0.0-19/app-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v7.0.0-22/app-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/yshalsager/newtube-musicless/releases/tag/musicless-models-v1",
@@ -26,8 +26,8 @@ export const SAFAA_METRICS = [
     label: "إجماع إطارات لرفع التعتيم دون إيجابيات كاذبة",
   },
   {
-    value: "64.7 MB",
-    label: "حجم APK موقّع وجاهز لأجهزة 64-bit و 32-bit",
+    value: "65.2 MB",
+    label: "حجم APK موقّع وجاهز لأجهزة 64-bit و 32-bit مع تحديث تلقائي",
   },
   {
     value: "0 تتبع",
