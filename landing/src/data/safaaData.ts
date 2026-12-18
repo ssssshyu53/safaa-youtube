@@ -14,6 +14,13 @@ export const SAFAA_LINKS = {
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
+  extensionVersion: "1.0.0",
+  extensionTag: "extension-v1.0.0-1",
+  extensionReleaseUrl:
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/extension-v1.0.0-1",
+  extensionZipUrl:
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/extension-v1.0.0-1/Safaa-Chrome-Extension.zip",
+  extensionSizeLabel: "32.8 MB",
 } as const;
 
 export const SAFAA_METRICS = [
