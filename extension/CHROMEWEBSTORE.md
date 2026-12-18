@@ -54,12 +54,13 @@ Arabic
 | `tabCapture` | permissions | Captures the audio stream of the user-selected active YouTube tab when the user turns on real-time vocal isolation. |
 | `offscreen` | permissions | Runs the local Web Audio processor and local visual inspection engine inside a background offscreen context without modifying or slowing web pages. |
 | `sidePanel` | permissions | Opens the persistent companion dashboard side panel next to YouTube for adjusting filters, trusted channels, and live audio controls. |
+| `scripting` | permissions | Activates visual and audio protection cleanly on open YouTube tabs when the extension initializes or updates. |
 | `declarativeNetRequest` | permissions | Blocks promotional ad and tracker requests on YouTube locally according to user toggle settings without reading user browsing history. |
 | `contextMenus` | permissions | Provides quick right-click actions to open the side panel, toggle visual protection, or trust/untrust the current YouTube channel. |
 | `https://www.youtube.com/*`, `https://m.youtube.com/*`, `https://music.youtube.com/*` | host_permissions | Applies visual protection overlays, in-player toggle button, and sponsor-segment skipping directly on YouTube pages. |
 | `https://i.ytimg.com/*`, `https://yt3.ggpht.com/*` | host_permissions | Fetches YouTube video thumbnails and channel avatars for local visual screening before displaying them on the page. |
 | `https://sponsor.ajay.app/*` | host_permissions | Looks up anonymous community-submitted sponsor timestamps using only a 4-character SHA-256 hash prefix of the video ID. |
-| `https://github.com/yshalsager/newtube-musicless/*`, `https://objects.githubusercontent.com/*` | host_permissions | Downloads optional enhanced audio isolation model files locally to browser storage only when explicitly requested by the user. |
+| `https://github.com/*`, `https://*.githubusercontent.com/*` | host_permissions | Downloads optional enhanced audio isolation model files locally to browser storage (including official release asset redirects) only when requested by the user. |
 
 ## Privacy & Data Use
 
@@ -75,4 +76,5 @@ Arabic
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.0.1 | 2026-12-18 | Direct YouTube Web Audio vocal isolation, auto-activation on open YouTube tabs, expanded 2026 thumbnail scanning, official model download redirect permissions, and custom Arabic font switcher. | Draft |
 | 1.0.0 | 2026-12-18 | Initial Manifest V3 desktop release with local vocal isolation, visual shield, ad blocking, SponsorBlock, and accessible RTL Popup + Side Panel. | Draft |

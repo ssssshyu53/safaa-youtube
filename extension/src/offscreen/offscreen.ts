@@ -9,6 +9,7 @@ import {
   SPLEETER_HOP,
   strengthToExponent,
 } from "../audio/spleeter-dsp";
+import { decodeStereoInt16Base64, encodeStereoInt16Base64 } from "../shared/pcm-codec";
 import type { SafaaSettings, VisualAnalysisResult } from "../shared/types";
 import {
   decodeYoloV8Output,
@@ -57,16 +58,21 @@ async function ensureVisionSessions(): Promise<void> {
   if (nudeNetSession && genderAgeSession) return;
   if (visionInitPromise) return visionInitPromise;
   visionInitPromise = (async () => {
-    const opts: ort.InferenceSession.SessionOptions = {
-      executionProviders: ["wasm"],
-      graphOptimizationLevel: "all",
-    };
-    const [nnBytes, gaBytes] = await Promise.all([
-      fetch(chrome.runtime.getURL("models/nudenet_320n.onnx")).then((r) => r.arrayBuffer()),
-      fetch(chrome.runtime.getURL("models/genderage.onnx")).then((r) => r.arrayBuffer()),
-    ]);
-    nudeNetSession = await ort.InferenceSession.create(nnBytes, opts);
-    genderAgeSession = await ort.InferenceSession.create(gaBytes, opts);
+    try {
+      const opts: ort.InferenceSession.SessionOptions = {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all",
+      };
+      const [nnBytes, gaBytes] = await Promise.all([
+        fetch(chrome.runtime.getURL("models/nudenet_320n.onnx")).then((r) => r.arrayBuffer()),
+        fetch(chrome.runtime.getURL("models/genderage.onnx")).then((r) => r.arrayBuffer()),
+      ]);
+      nudeNetSession = await ort.InferenceSession.create(nnBytes, opts);
+      genderAgeSession = await ort.InferenceSession.create(gaBytes, opts);
+    } catch (err) {
+      visionInitPromise = null;
+      throw err;
+    }
   })();
   return visionInitPromise;
 }
@@ -487,6 +493,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           sendResponse({ ok: true, aiReady: Boolean(vocalsSession && accompanimentSession) });
           break;
         }
+        case "PROCESS_SPLEETER_CHUNK": {
+          if (message.strength === "balanced" || message.strength === "strong" || message.strength === "max") {
+            activeAudioSettings.suppressionStrength = message.strength;
+          }
+          const { left, right } = decodeStereoInt16Base64(String(message.pcmBase64 ?? ""));
+          const res = await processSpleeterChunk(left, right);
+          if (!res) {
+            sendResponse({ ok: false, error: "نماذج العزل العميق غير جاهزة بعد" });
+          } else {
+            sendResponse({
+              ok: true,
+              pcmBase64: encodeStereoInt16Base64(res.outL, res.outR),
+            });
+          }
+          break;
+        }
         case "UPDATE_AUDIO_SETTINGS": {
           activeAudioSettings = { ...message.settings };
           if (activeAudioSettings.audioMode === "ai_spleeter") {
@@ -527,14 +549,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             pushConfigToWorklet();
             sendResponse({ ok: true, status: "ready" });
           } catch (err) {
-            const msg = err instanceof Error ? err.message : "فشل تنزيل النماذج";
+            const rawMsg = err instanceof Error ? err.message : "";
+            const friendly = rawMsg.includes("fetch") || rawMsg.includes("Failed")
+              ? "تعذّر الاتصال بخادم النماذج — تأكد من الإنترنت ثم أعد المحاولة"
+              : rawMsg || "تعذّر تنزيل ملفات العزل";
             void chrome.runtime.sendMessage({
               type: "MODEL_DOWNLOAD_PROGRESS",
               progress: 0,
               status: "error",
-              error: msg,
+              error: friendly,
             });
-            sendResponse({ ok: false, error: msg });
+            sendResponse({ ok: false, error: friendly });
           } finally {
             downloadingModels = false;
           }

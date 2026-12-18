@@ -48,6 +48,51 @@ async function sendToOffscreen<T = Record<string, unknown>>(
   }) as Promise<T>;
 }
 
+function isYouTubeUrl(url?: string): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith("https://www.youtube.com/") ||
+    url.startsWith("https://m.youtube.com/") ||
+    url.startsWith("https://music.youtube.com/")
+  );
+}
+
+async function ensureYouTubeContentInjected(tabId: number): Promise<boolean> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "PING_SAFAA" });
+    return true;
+  } catch {
+    try {
+      await chrome.scripting.insertCSS({
+        target: { tabId },
+        files: ["content/youtube-shield.css"],
+      });
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ["content/youtube-content.js"],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function injectAllOpenYouTubeTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({
+    url: [
+      "https://www.youtube.com/*",
+      "https://m.youtube.com/*",
+      "https://music.youtube.com/*",
+    ],
+  });
+  for (const tab of tabs) {
+    if (tab.id !== undefined) {
+      await ensureYouTubeContentInjected(tab.id);
+    }
+  }
+}
+
 async function syncAdBlockRules(enabled: boolean): Promise<void> {
   try {
     await chrome.declarativeNetRequest.updateEnabledRulesets(
@@ -100,14 +145,45 @@ async function startTabAudioCapture(tabId: number): Promise<{ ok: boolean; error
     return { ok: false, error: "عملية الصوت قيد التنفيذ" };
   }
 
-  // Stop existing capture cleanly if switching tabs or restarting
+  const targetTab = await chrome.tabs.get(tabId).catch(() => null);
+  const settings = await getSettings();
+
+  // Preferred path on YouTube: direct Web Audio processing on <video> (works cleanly from Side Panel too)
+  if (targetTab && isYouTubeUrl(targetTab.url)) {
+    const injected = await ensureYouTubeContentInjected(tabId);
+    if (!injected) {
+      return { ok: false, error: "أعد تحميل صفحة يوتيوب ثم أعد المحاولة" };
+    }
+    try {
+      await chrome.tabs.sendMessage(tabId, {
+        type: "SET_PAGE_AUDIO",
+        enabled: true,
+        mode: settings.audioMode,
+        strength: settings.suppressionStrength,
+        aiReady: session.modelStatus === "ready",
+      });
+      await updateSessionState({
+        captureState: "active",
+        capturedTabId: tabId,
+        activeAudioEngine:
+          settings.audioMode === "ai_spleeter" && session.modelStatus === "ready"
+            ? "ai_spleeter"
+            : "fast_dsp",
+      });
+      await chrome.action.setBadgeText({ text: "عزل" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#00E5A3" });
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "تعذّر الاتصال بمشغّل يوتيوب — أعد تحميل الصفحة" };
+    }
+  }
+
   if (session.captureState === "active") {
     await stopTabAudioCapture();
   }
 
   await updateSessionState({ captureState: "starting" });
   try {
-    const settings = await getSettings();
     const streamId = await new Promise<string>((resolve, reject) => {
       chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (id) => {
         const err = chrome.runtime.lastError;
@@ -151,18 +227,25 @@ async function startTabAudioCapture(tabId: number): Promise<{ ok: boolean; error
     await chrome.action.setBadgeText({ text: "" });
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "تعذّر تفعيل عزل الصوت لهذا التبويب",
+      error: "لتشغيل العزل خارج يوتيوب، اضغط أيقونة صفاء بشريط المتصفح",
     };
   }
 }
 
 async function stopTabAudioCapture(): Promise<void> {
   const session = await getSessionState();
-  if (session.captureState === "idle" || session.captureState === "stopping") {
-    return;
-  }
   await updateSessionState({ captureState: "stopping" });
   try {
+    if (session.capturedTabId !== null) {
+      try {
+        await chrome.tabs.sendMessage(session.capturedTabId, {
+          type: "SET_PAGE_AUDIO",
+          enabled: false,
+        });
+      } catch {
+        // Ignore
+      }
+    }
     if (await chrome.offscreen.hasDocument()) {
       await chrome.runtime.sendMessage({
         target: "offscreen",
@@ -233,11 +316,13 @@ chrome.runtime.onInstalled.addListener(async () => {
   registerContextMenus();
   const settings = await getSettings();
   await syncAdBlockRules(settings.adBlockEnabled);
+  await injectAllOpenYouTubeTabs();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   const settings = await getSettings();
   await syncAdBlockRules(settings.adBlockEnabled);
+  await injectAllOpenYouTubeTabs();
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -330,7 +415,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string" || message.target === "offscreen") {
     return false;
   }
@@ -344,6 +429,32 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             activeAudioEngine: message.aiStreaming ? "ai_spleeter" : "fast_dsp",
           });
           sendResponse({ ok: true });
+          break;
+        }
+        case "PAGE_AUDIO_TELEMETRY": {
+          const active = Boolean(message.active);
+          await updateSessionState({
+            captureState: active ? "active" : "idle",
+            capturedTabId: active ? (sender.tab?.id ?? null) : null,
+            audioLevel: active ? Number(message.level ?? 0) : 0,
+            activeAudioEngine: message.aiStreaming ? "ai_spleeter" : "fast_dsp",
+          });
+          await chrome.action.setBadgeText({ text: active ? "عزل" : "" });
+          if (active) {
+            await chrome.action.setBadgeBackgroundColor({ color: "#00E5A3" });
+          }
+          sendResponse({ ok: true });
+          break;
+        }
+        case "PROCESS_SPLEETER_CHUNK": {
+          const res = await sendToOffscreen<{ ok: boolean; pcmBase64?: string; error?: string }>(
+            "PROCESS_SPLEETER_CHUNK",
+            {
+              pcmBase64: message.pcmBase64,
+              strength: message.strength,
+            },
+          );
+          sendResponse(res);
           break;
         }
         case "MODEL_DOWNLOAD_PROGRESS": {

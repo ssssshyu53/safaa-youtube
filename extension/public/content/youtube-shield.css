@@ -81,6 +81,26 @@ img.safaa-ext-veiled-solid {
   filter: grayscale(1);
 }
 
+.safaa-ext-audio-btn {
+  width: auto !important;
+  padding: 0 10px !important;
+  margin: 0 6px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(0, 229, 163, 0.55) !important;
+  background: rgba(15, 18, 17, 0.82) !important;
+  color: #00e5a3 !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  line-height: 28px !important;
+  height: 28px !important;
+  align-self: center !important;
+}
+
+.safaa-ext-audio-btn[aria-pressed="false"] {
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #d6ddd9 !important;
+}
+
 .safaa-ext-toast {
   position: fixed;
   bottom: 24px;

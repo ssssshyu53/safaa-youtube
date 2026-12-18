@@ -48,14 +48,14 @@ function renderSidePanel(): void {
     themeBtn.setAttribute("aria-pressed", String(isLight));
   }
 
-  const audioActive = currentSession.captureState === "active" && currentSettings.audioEnabled;
+  const audioActive = currentSettings.audioEnabled || currentSession.captureState === "active";
   setSwitchState("sp-audio-toggle", audioActive, "نشط", "إيقاف");
   const audioStateEl = document.getElementById("sp-audio-state");
   if (audioStateEl) {
     audioStateEl.textContent = audioActive
       ? currentSession.activeAudioEngine === "ai_spleeter"
         ? "يعمل الآن بالعزل العميق الذكي"
-        : "يعمل الآن بالعزل الفوري المباشر"
+        : "عزل الموسيقى الفوري نشط"
       : "متوقف — اضغط تشغيل لعزل الموسيقى عن تبويب يوتيوب";
   }
 
@@ -180,10 +180,11 @@ async function initSidePanel(): Promise<void> {
   });
 
   document.getElementById("sp-audio-toggle")?.addEventListener("click", async () => {
-    const active = currentSession.captureState === "active" && currentSettings.audioEnabled;
+    const active = currentSettings.audioEnabled || currentSession.captureState === "active";
     if (active) {
       await patchSettings({ audioEnabled: false });
       await safeSendMessage({ type: "STOP_TAB_AUDIO" });
+      setLiveStatus("تم التبديل إلى الصوت الأصلي");
     } else {
       await patchSettings({ audioEnabled: true });
       const tab = await getActiveTabInfo();
@@ -193,6 +194,8 @@ async function initSidePanel(): Promise<void> {
       });
       if (res && !res.ok) {
         setLiveStatus(res.error ?? "تعذّر تفعيل العزل في التبويب الحالي");
+      } else {
+        setLiveStatus("تم تفعيل عزل الموسيقى الفوري");
       }
     }
     currentSession = await getSessionState();
@@ -289,6 +292,13 @@ async function initSidePanel(): Promise<void> {
       renderSidePanel();
     });
   }
+
+  window.setInterval(async () => {
+    const [st, ses] = await Promise.all([getStats(), getSessionState()]);
+    currentStats = st;
+    currentSession = ses;
+    renderSidePanel();
+  }, 1200);
 }
 
 void initSidePanel();

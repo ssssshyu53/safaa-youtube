@@ -37,7 +37,8 @@ function renderUi(): void {
     themeBtn.setAttribute("aria-pressed", String(isLight));
   }
 
-  const audioActive = currentSession.captureState === "active" && currentSettings.audioEnabled;
+  const audioActive =
+    (isYouTubeTab && currentSettings.audioEnabled) || currentSession.captureState === "active";
   setSwitchVisual(document.getElementById("switch-audio-capture"), audioActive, "نشط", "إيقاف");
   const audioStatusEl = document.getElementById("audio-status-text");
   if (audioStatusEl) {
@@ -122,7 +123,8 @@ async function initPopup(): Promise<void> {
   });
 
   document.getElementById("switch-audio-capture")?.addEventListener("click", async () => {
-    const isCurrentlyActive = currentSession.captureState === "active" && currentSettings.audioEnabled;
+    const isCurrentlyActive =
+      (isYouTubeTab && currentSettings.audioEnabled) || currentSession.captureState === "active";
     if (isCurrentlyActive) {
       await applySettingsPatch({ audioEnabled: false });
       await safeSendMessage({ type: "STOP_TAB_AUDIO" });

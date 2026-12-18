@@ -6,6 +6,7 @@ import {
   StereoDcBlocker,
   strengthToExponent,
 } from "../src/audio/spleeter-dsp";
+import { decodeStereoInt16Base64, encodeStereoInt16Base64 } from "../src/shared/pcm-codec";
 
 describe("Spleeter Wiener DSP & FFT", () => {
   it("computes monotonic continuous Wiener mask matching Safaa v8.2 curves", () => {
@@ -44,5 +45,23 @@ describe("Spleeter Wiener DSP & FFT", () => {
       [dcOut] = blocker.processSample(0.25, 0.25);
     }
     expect(Math.abs(dcOut)).toBeLessThan(0.01);
+  });
+
+  it("round-trips stereo PCM float chunks through Base64 Int16 codec", () => {
+    const n = 2048;
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      left[i] = Math.sin(i * 0.09) * 0.75;
+      right[i] = Math.cos(i * 0.05) * 0.6;
+    }
+    const encoded = encodeStereoInt16Base64(left, right);
+    const decoded = decodeStereoInt16Base64(encoded);
+    expect(decoded.left.length).toBe(n);
+    expect(decoded.right.length).toBe(n);
+    for (let i = 0; i < n; i += 64) {
+      expect(decoded.left[i]).toBeCloseTo(left[i], 3);
+      expect(decoded.right[i]).toBeCloseTo(right[i], 3);
+    }
   });
 });

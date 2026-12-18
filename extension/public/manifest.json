@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "صفاء — يوتيوب بلا موسيقى وحجب بصري",
   "short_name": "صفاء",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "مشاهدة يوتيوب بدون موسيقى مع عزل فوري للصوت، حجب النساء والمشاهد غير اللائقة على جهازك، وتخطي الإعلانات.",
   "default_locale": "ar",
   "icons": {
@@ -34,6 +34,7 @@
     "tabCapture",
     "offscreen",
     "sidePanel",
+    "scripting",
     "declarativeNetRequest",
     "contextMenus"
   ],
@@ -44,8 +45,8 @@
     "https://i.ytimg.com/*",
     "https://yt3.ggpht.com/*",
     "https://sponsor.ajay.app/*",
-    "https://github.com/yshalsager/newtube-musicless/*",
-    "https://objects.githubusercontent.com/*"
+    "https://github.com/*",
+    "https://*.githubusercontent.com/*"
   ],
   "declarative_net_request": {
     "rule_resources": [
