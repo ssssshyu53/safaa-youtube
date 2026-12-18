@@ -22,7 +22,7 @@ export function Hero({ theme, onToggleTheme }: HeroProps) {
         >
           <span className="font-mono-tech inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-[11px] font-medium whitespace-nowrap text-[var(--accent)] sm:text-xs">
             <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-            <span>الإصدار 8.2.1 · أندرويد 7.0+ · Safaa.apk سريع وصافي الصوت</span>
+            <span>الإصدار {SAFAA_LINKS.version} · أندرويد 6.0+ · Safaa.apk سريع وصافي الصوت</span>
           </span>
 
           <h1 className="mt-5 max-w-[18ch] text-4xl font-bold leading-[1.18] tracking-tight text-[var(--text-primary)] sm:text-5xl xl:text-[3.35rem]">

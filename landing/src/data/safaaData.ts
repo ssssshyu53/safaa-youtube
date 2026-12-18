@@ -3,14 +3,16 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioModeId = "ON_DEVICE" | "CLOUD_HLS";
 
 export const SAFAA_LINKS = {
-  version: "8.2.1",
-  releaseTag: "v8.2.1-28",
+  version: "9.0.0",
+  releaseTag: "v9.0.0-35",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.1-28",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.0.0-35",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.0.0-35/Safaa.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.0.0-35/Safaa_arm64-v8a.apk",
+  apkSizeLabel: "49.6 MB",
+  arm64SizeLabel: "36.8 MB",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
@@ -34,7 +36,7 @@ export const SAFAA_METRICS = [
   },
   {
     value: "Safaa.apk",
-    label: "تطبيق موقّع بحجم 65.3 MB مع تحديث تلقائي متوافق دائماً",
+    label: "تطبيق موقّع بحجم 49.6 MB مع تحديث تلقائي متوافق دائماً",
   },
   {
     value: "0 تتبع",
