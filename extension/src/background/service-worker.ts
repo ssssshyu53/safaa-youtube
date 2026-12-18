@@ -1,0 +1,472 @@
+import {
+  getSessionState,
+  getSettings,
+  incrementStats,
+  isChannelTrusted,
+  updateSessionState,
+  updateSettings,
+} from "../shared/storage";
+import type { SafaaSettings } from "../shared/types";
+
+let pendingOffscreenCreation: Promise<void> | null = null;
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await chrome.offscreen.hasDocument()) {
+    return;
+  }
+  if (pendingOffscreenCreation) {
+    return pendingOffscreenCreation;
+  }
+  pendingOffscreenCreation = (async () => {
+    try {
+      if (!(await chrome.offscreen.hasDocument())) {
+        await chrome.offscreen.createDocument({
+          url: "offscreen/offscreen.html",
+          reasons: [
+            chrome.offscreen.Reason.USER_MEDIA,
+            chrome.offscreen.Reason.AUDIO_PLAYBACK,
+          ],
+          justification: "تشغيل عزل الموسيقى والحجب البصري محلياً على جهازك",
+        });
+      }
+    } finally {
+      pendingOffscreenCreation = null;
+    }
+  })();
+  return pendingOffscreenCreation;
+}
+
+async function sendToOffscreen<T = Record<string, unknown>>(
+  type: string,
+  payload: Record<string, unknown> = {},
+): Promise<T> {
+  await ensureOffscreenDocument();
+  return chrome.runtime.sendMessage({
+    target: "offscreen",
+    type,
+    ...payload,
+  }) as Promise<T>;
+}
+
+async function syncAdBlockRules(enabled: boolean): Promise<void> {
+  try {
+    await chrome.declarativeNetRequest.updateEnabledRulesets(
+      enabled
+        ? { enableRulesetIds: ["youtube_ads"] }
+        : { disableRulesetIds: ["youtube_ads"] },
+    );
+  } catch (err) {
+    console.warn("DNR sync warning:", err);
+  }
+}
+
+async function broadcastSettingsToYouTubeTabs(settings: SafaaSettings): Promise<void> {
+  const tabs = await chrome.tabs.query({
+    url: [
+      "https://www.youtube.com/*",
+      "https://m.youtube.com/*",
+      "https://music.youtube.com/*",
+    ],
+  });
+  for (const tab of tabs) {
+    if (tab.id !== undefined) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, {
+          type: "SETTINGS_UPDATED",
+          settings,
+        });
+      } catch {
+        // Content script might not be loaded on discarded tab yet
+      }
+    }
+  }
+}
+
+async function showTabToast(tabId: number | undefined, text: string): Promise<void> {
+  if (tabId === undefined) return;
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      type: "SHOW_TOAST",
+      text,
+    });
+  } catch {
+    // Non-YouTube tab or unloaded content script
+  }
+}
+
+async function startTabAudioCapture(tabId: number): Promise<{ ok: boolean; error?: string }> {
+  const session = await getSessionState();
+  if (session.captureState === "starting" || session.captureState === "stopping") {
+    return { ok: false, error: "عملية الصوت قيد التنفيذ" };
+  }
+
+  // Stop existing capture cleanly if switching tabs or restarting
+  if (session.captureState === "active") {
+    await stopTabAudioCapture();
+  }
+
+  await updateSessionState({ captureState: "starting" });
+  try {
+    const settings = await getSettings();
+    const streamId = await new Promise<string>((resolve, reject) => {
+      chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (id) => {
+        const err = chrome.runtime.lastError;
+        if (err || !id) {
+          reject(new Error(err?.message ?? "تعذّر الحصول على مسار الصوت"));
+        } else {
+          resolve(id);
+        }
+      });
+    });
+    const res = await sendToOffscreen<{ ok: boolean; aiReady?: boolean; error?: string }>(
+      "START_AUDIO_CAPTURE",
+      {
+        streamId,
+        settings: {
+          audioEnabled: settings.audioEnabled,
+          audioMode: settings.audioMode,
+          suppressionStrength: settings.suppressionStrength,
+        },
+      },
+    );
+
+    if (!res?.ok) {
+      throw new Error(res?.error ?? "تعذّر بدء معالجة الصوت");
+    }
+
+    await updateSessionState({
+      captureState: "active",
+      capturedTabId: tabId,
+      activeAudioEngine: res.aiReady && settings.audioMode === "ai_spleeter" ? "ai_spleeter" : "fast_dsp",
+    });
+    await chrome.action.setBadgeText({ text: settings.audioEnabled ? "عزل" : "" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#00E5A3" });
+    return { ok: true };
+  } catch (err) {
+    await updateSessionState({
+      captureState: "idle",
+      capturedTabId: null,
+      audioLevel: 0,
+    });
+    await chrome.action.setBadgeText({ text: "" });
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "تعذّر تفعيل عزل الصوت لهذا التبويب",
+    };
+  }
+}
+
+async function stopTabAudioCapture(): Promise<void> {
+  const session = await getSessionState();
+  if (session.captureState === "idle" || session.captureState === "stopping") {
+    return;
+  }
+  await updateSessionState({ captureState: "stopping" });
+  try {
+    if (await chrome.offscreen.hasDocument()) {
+      await chrome.runtime.sendMessage({
+        target: "offscreen",
+        type: "STOP_AUDIO_CAPTURE",
+      });
+    }
+  } catch {
+    // Offscreen might already be closed
+  } finally {
+    await updateSessionState({
+      captureState: "idle",
+      capturedTabId: null,
+      audioLevel: 0,
+    });
+    await chrome.action.setBadgeText({ text: "" });
+  }
+}
+
+async function syncAudioSettingsWithOffscreen(settings: SafaaSettings): Promise<void> {
+  const session = await getSessionState();
+  if (session.captureState !== "active") return;
+  try {
+    const res = await sendToOffscreen<{ ok: boolean; aiReady?: boolean }>(
+      "UPDATE_AUDIO_SETTINGS",
+      {
+        settings: {
+          audioEnabled: settings.audioEnabled,
+          audioMode: settings.audioMode,
+          suppressionStrength: settings.suppressionStrength,
+        },
+      },
+    );
+    await updateSessionState({
+      activeAudioEngine: res.aiReady && settings.audioMode === "ai_spleeter" ? "ai_spleeter" : "fast_dsp",
+    });
+    await chrome.action.setBadgeText({ text: settings.audioEnabled ? "عزل" : "" });
+  } catch {
+    // Ignore transient message error
+  }
+}
+
+function registerContextMenus(): void {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "safaa-open-sidepanel",
+      title: "فتح لوحة صفاء الجانبية",
+      contexts: ["all"],
+    });
+    chrome.contextMenus.create({
+      id: "safaa-toggle-visual",
+      title: "تبديل صفاء البصري (حجب النساء والمشاهد)",
+      contexts: ["all"],
+    });
+    chrome.contextMenus.create({
+      id: "safaa-whitelist-channel",
+      title: "توثيق / إلغاء توثيق القناة الحالية في صفاء",
+      contexts: ["page"],
+      documentUrlPatterns: [
+        "https://www.youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://music.youtube.com/*",
+      ],
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  registerContextMenus();
+  const settings = await getSettings();
+  await syncAdBlockRules(settings.adBlockEnabled);
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  const settings = await getSettings();
+  await syncAdBlockRules(settings.adBlockEnabled);
+});
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === "safaa-open-sidepanel") {
+    if (tab?.windowId !== undefined) {
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+    }
+    await showTabToast(tab?.id, "تم فتح لوحة صفاء الجانبية");
+    return;
+  }
+
+  if (info.menuItemId === "safaa-toggle-visual") {
+    const current = await getSettings();
+    const updated = await updateSettings({ visualShieldEnabled: !current.visualShieldEnabled });
+    await broadcastSettingsToYouTubeTabs(updated);
+    await showTabToast(
+      tab?.id,
+      updated.visualShieldEnabled ? "تم تفعيل صفاء البصري" : "تم إيقاف صفاء البصري مؤقتاً",
+    );
+    return;
+  }
+
+  if (info.menuItemId === "safaa-whitelist-channel" && tab?.id !== undefined) {
+    try {
+      const resp = (await chrome.tabs.sendMessage(tab.id, { type: "GET_PAGE_CHANNEL" })) as {
+        channelName?: string;
+      };
+      const ch = resp?.channelName?.trim();
+      if (!ch) {
+        await showTabToast(tab.id, "لم يتم التعرف على اسم القناة في هذه الصفحة");
+        return;
+      }
+      const settings = await getSettings();
+      const trusted = isChannelTrusted(settings, ch);
+      const nextList = trusted
+        ? settings.trustedChannels.filter((x) => x.toLowerCase() !== ch.toLowerCase())
+        : [...settings.trustedChannels, ch];
+      const updated = await updateSettings({ trustedChannels: nextList });
+      await broadcastSettingsToYouTubeTabs(updated);
+      await showTabToast(
+        tab.id,
+        trusted ? `تمت إزالة «${ch}» من القنوات الموثوقة` : `تم توثيق قناة «${ch}»`,
+      );
+    } catch {
+      await showTabToast(tab.id, "افتح فيديو أو صفحة قناة في يوتيوب لتوثيقها");
+    }
+  }
+});
+
+chrome.commands.onCommand.addListener(async (command) => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (command === "open-sidepanel") {
+    if (tab?.windowId !== undefined) {
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+    }
+    return;
+  }
+
+  if (command === "toggle-visual") {
+    const current = await getSettings();
+    const updated = await updateSettings({ visualShieldEnabled: !current.visualShieldEnabled });
+    await broadcastSettingsToYouTubeTabs(updated);
+    await showTabToast(
+      tab?.id,
+      updated.visualShieldEnabled ? "صفاء البصري: مفعّل" : "صفاء البصري: متوقف",
+    );
+    return;
+  }
+
+  if (command === "toggle-music" && tab?.id !== undefined) {
+    const session = await getSessionState();
+    if (session.captureState === "active" && session.capturedTabId === tab.id) {
+      await stopTabAudioCapture();
+      await showTabToast(tab.id, "تم إيقاف عزل الموسيقى عن التبويب");
+    } else {
+      const res = await startTabAudioCapture(tab.id);
+      await showTabToast(
+        tab.id,
+        res.ok ? "تم تفعيل عزل الموسيقى الفوري" : res.error ?? "تعذّر تفعيل العزل",
+      );
+    }
+  }
+});
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const session = await getSessionState();
+  if (session.capturedTabId === tabId) {
+    await stopTabAudioCapture();
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || typeof message.type !== "string" || message.target === "offscreen") {
+    return false;
+  }
+
+  (async () => {
+    try {
+      switch (message.type) {
+        case "AUDIO_TELEMETRY": {
+          await updateSessionState({
+            audioLevel: Number(message.level ?? 0),
+            activeAudioEngine: message.aiStreaming ? "ai_spleeter" : "fast_dsp",
+          });
+          sendResponse({ ok: true });
+          break;
+        }
+        case "MODEL_DOWNLOAD_PROGRESS": {
+          await updateSessionState({
+            modelStatus: message.status,
+            modelProgress: Number(message.progress ?? 0),
+            modelError: message.error ?? null,
+          });
+          sendResponse({ ok: true });
+          break;
+        }
+        case "START_TAB_AUDIO": {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          const targetId = typeof message.tabId === "number" ? message.tabId : tab?.id;
+          if (targetId === undefined) {
+            sendResponse({ ok: false, error: "لا يوجد تبويب نشط" });
+            break;
+          }
+          const result = await startTabAudioCapture(targetId);
+          sendResponse(result);
+          break;
+        }
+        case "STOP_TAB_AUDIO": {
+          await stopTabAudioCapture();
+          sendResponse({ ok: true });
+          break;
+        }
+        case "SETTINGS_CHANGED": {
+          const updated = await updateSettings(message.patch as Partial<SafaaSettings>);
+          await syncAdBlockRules(updated.adBlockEnabled);
+          await syncAudioSettingsWithOffscreen(updated);
+          await broadcastSettingsToYouTubeTabs(updated);
+          sendResponse({ ok: true, settings: updated });
+          break;
+        }
+        case "ANALYZE_THUMBNAIL": {
+          const settings = await getSettings();
+          if (!settings.visualShieldEnabled) {
+            sendResponse({ ok: true, result: { shouldBlur: false, fullFrame: false, reason: "معطّل", boxes: [] } });
+            break;
+          }
+          const res = await sendToOffscreen<{
+            ok: boolean;
+            result?: { shouldBlur: boolean; fullFrame: boolean; reason: string; boxes: unknown[] };
+          }>("ANALYZE_THUMBNAIL_URL", {
+            url: message.url,
+            settings: {
+              visualStrictness: settings.visualStrictness,
+              nsfwEnabled: settings.nsfwEnabled,
+            },
+          });
+          if (res?.ok && res.result) {
+            await incrementStats({
+              thumbnailsScanned: 1,
+              itemsVeiled: res.result.shouldBlur ? 1 : 0,
+            });
+          }
+          sendResponse(res);
+          break;
+        }
+        case "ANALYZE_VIDEO_FRAME": {
+          const settings = await getSettings();
+          if (!settings.visualShieldEnabled) {
+            sendResponse({ ok: true, result: { shouldBlur: false, fullFrame: false, reason: "معطّل", boxes: [] } });
+            break;
+          }
+          const res = await sendToOffscreen<{
+            ok: boolean;
+            result?: { shouldBlur: boolean; fullFrame: boolean; reason: string; boxes: unknown[] };
+          }>("ANALYZE_VIDEO_FRAME", {
+            dataUrl: message.dataUrl,
+            settings: {
+              visualStrictness: settings.visualStrictness,
+              nsfwEnabled: settings.nsfwEnabled,
+            },
+          });
+          if (res?.ok && res.result) {
+            await incrementStats({
+              framesScanned: 1,
+              itemsVeiled: res.result.shouldBlur ? 1 : 0,
+            });
+          }
+          sendResponse(res);
+          break;
+        }
+        case "INCREMENT_STAT": {
+          await incrementStats(message.delta ?? {});
+          sendResponse({ ok: true });
+          break;
+        }
+        case "GET_MODEL_STATUS": {
+          const res = await sendToOffscreen<{ ok: boolean; status?: string }>("GET_MODEL_STATUS");
+          if (res?.status) {
+            await updateSessionState({
+              modelStatus: res.status as "not_downloaded" | "downloading" | "ready" | "error",
+            });
+          }
+          sendResponse(res);
+          break;
+        }
+        case "DOWNLOAD_SPLEETER_MODELS": {
+          await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
+          const res = await sendToOffscreen<{ ok: boolean; status?: string; error?: string }>(
+            "DOWNLOAD_SPLEETER_MODELS",
+          );
+          await updateSessionState({
+            modelStatus: res?.ok ? "ready" : "error",
+            modelProgress: res?.ok ? 100 : 0,
+            modelError: res?.error ?? null,
+          });
+          sendResponse(res);
+          break;
+        }
+        default:
+          sendResponse({ ok: false });
+      }
+    } catch (err) {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : "Service worker error",
+      });
+    }
+  })();
+
+  return true;
+});

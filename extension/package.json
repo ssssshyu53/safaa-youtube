@@ -1,0 +1,22 @@
+{
+  "name": "safaa-chrome-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "صفاء للكمبيوتر — إضافة كروم لمشاهدة يوتيوب بدون موسيقى وبحجب بصري دقيق وتخطي الإعلانات",
+  "scripts": {
+    "build": "node scripts/build-extension.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "zip": "node scripts/zip-extension.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.21.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.299",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

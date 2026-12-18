@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="لوحة تحكم صفاء للكمبيوتر — إدارة عزل الموسيقى والحجب البصري والقنوات الموثوقة والإحصائيات." />
+    <title>صفاء — لوحة التحكم الجانبية</title>
+    <link rel="icon" type="image/png" href="../icons/icon-32.png" />
+    <link rel="stylesheet" href="./sidepanel.css" />
+  </head>
+  <body>
+    <header class="sp-header">
+      <div class="sp-brand">
+        <img src="../icons/icon-48.png" alt="شعار صفاء" width="38" height="38" class="sp-logo" />
+        <div>
+          <h1 class="sp-title">صفاء للكمبيوتر</h1>
+          <p class="sp-subtitle">مشاهدة يوتيوب بدون موسيقى وبحماية بصرية محلية</p>
+        </div>
+      </div>
+
+      <button
+        id="sp-theme-btn"
+        type="button"
+        class="sp-btn-outline"
+        aria-pressed="false"
+      >
+        الوضع النهاري
+      </button>
+    </header>
+
+    <main class="sp-main">
+      <!-- Live Audio Vocal Isolation & VU Meter -->
+      <section class="sp-card" aria-labelledby="sp-h-audio">
+        <div class="sp-row-between">
+          <div>
+            <h2 id="sp-h-audio" class="sp-section-title">عزل الموسيقى الفوري</h2>
+            <p id="sp-audio-state" class="sp-muted">جاهز للعمل على تبويب يوتيوب الحالي</p>
+          </div>
+          <button
+            id="sp-audio-toggle"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-labelledby="sp-h-audio"
+            class="sp-switch"
+          >
+            <span class="sp-switch-text" aria-hidden="true">إيقاف</span>
+          </button>
+        </div>
+
+        <div class="sp-meter-wrap">
+          <div class="sp-row-between sp-small">
+            <label for="sp-vu-meter">مستوى الصوت المعالج</label>
+            <span id="sp-vu-percent">0%</span>
+          </div>
+          <progress
+            id="sp-vu-meter"
+            class="sp-progress"
+            max="100"
+            value="0"
+            aria-label="مستوى الصوت المعالج"
+          ></progress>
+        </div>
+
+        <div class="sp-grid-2">
+          <div>
+            <label for="sp-audio-mode" class="sp-field-label">طريقة العزل</label>
+            <select id="sp-audio-mode" class="sp-select">
+              <option value="fast_dsp">عزل فوري مباشر (بدون تنزيل)</option>
+              <option value="ai_spleeter">عزل عميق ذكي (دقة أعلى)</option>
+            </select>
+          </div>
+          <div>
+            <label for="sp-strength" class="sp-field-label">شدة إزالة الموسيقى</label>
+            <select id="sp-strength" class="sp-select">
+              <option value="balanced">متوازن</option>
+              <option value="strong">قوي (موصى به)</option>
+              <option value="max">أقصى عزل</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sp-subbox">
+          <div class="sp-row-between">
+            <div>
+              <h3 class="sp-sub-title">ملفات العزل العميق الذكي</h3>
+              <p id="sp-model-status" class="sp-muted">غير محمّلة — اختيارية لعزل الإيقاعات القوية</p>
+            </div>
+            <button id="sp-download-models" type="button" class="sp-btn-primary">
+              تنزيل الملفات
+            </button>
+          </div>
+          <progress
+            id="sp-model-progress"
+            class="sp-progress sp-hidden"
+            max="100"
+            value="0"
+            aria-label="نسبة تنزيل ملفات العزل"
+          ></progress>
+        </div>
+      </section>
+
+      <!-- Visual Shield Controls -->
+      <section class="sp-card" aria-labelledby="sp-h-visual">
+        <div class="sp-row-between">
+          <div>
+            <h2 id="sp-h-visual" class="sp-section-title">صفاء البصري</h2>
+            <p class="sp-muted">تظليل الصور والمقاطع التي تحوي نساءً أو مشاهد غير لائقة</p>
+          </div>
+          <button
+            id="sp-visual-toggle"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-labelledby="sp-h-visual"
+            class="sp-switch"
+          >
+            <span class="sp-switch-text" aria-hidden="true">مفعّل</span>
+          </button>
+        </div>
+
+        <div class="sp-grid-2">
+          <div>
+            <label for="sp-strictness" class="sp-field-label">حساسية الحجب</label>
+            <select id="sp-strictness" class="sp-select">
+              <option value="low">مخففة</option>
+              <option value="balanced">متوازنة</option>
+              <option value="strict">صارمة (شاملة)</option>
+            </select>
+          </div>
+          <div>
+            <label for="sp-cover-style" class="sp-field-label">أسلوب التغطية</label>
+            <select id="sp-cover-style" class="sp-select">
+              <option value="blur">تمويه ناعم</option>
+              <option value="pixelate">تظليل مربعات</option>
+              <option value="solid">تعتيم كامل</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sp-check-row">
+          <input id="sp-nsfw-check" type="checkbox" class="sp-checkbox" checked />
+          <label for="sp-nsfw-check" class="sp-check-label">تظليل كامل الشاشة تلقائياً عند رصد مشاهد غير لائقة</label>
+        </div>
+      </section>
+
+      <!-- Ad & SponsorBlock Controls -->
+      <section class="sp-card" aria-labelledby="sp-h-hygiene">
+        <h2 id="sp-h-hygiene" class="sp-section-title">تخطي الإعلانات والرعاة</h2>
+        <div class="sp-check-list">
+          <div class="sp-check-row">
+            <input id="sp-adblock-check" type="checkbox" class="sp-checkbox" checked />
+            <label for="sp-adblock-check" class="sp-check-label">منع إعلانات يوتيوب واللافتات الدعائية</label>
+          </div>
+          <div class="sp-check-row">
+            <input id="sp-sponsor-check" type="checkbox" class="sp-checkbox" checked />
+            <label for="sp-sponsor-check" class="sp-check-label">تفعيل تخطي مقاطع الرعاة التلقائي</label>
+          </div>
+          <div class="sp-sub-checks">
+            <div class="sp-check-row">
+              <input id="sp-cat-sponsor" type="checkbox" class="sp-checkbox" checked />
+              <label for="sp-cat-sponsor" class="sp-check-label">إعلانات الرعاة</label>
+            </div>
+            <div class="sp-check-row">
+              <input id="sp-cat-selfpromo" type="checkbox" class="sp-checkbox" checked />
+              <label for="sp-cat-selfpromo" class="sp-check-label">الترويج الذاتي</label>
+            </div>
+            <div class="sp-check-row">
+              <input id="sp-cat-interaction" type="checkbox" class="sp-checkbox" checked />
+              <label for="sp-cat-interaction" class="sp-check-label">تذكير الاشتراك</label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Trusted Channels -->
+      <section class="sp-card" aria-labelledby="sp-h-channels">
+        <h2 id="sp-h-channels" class="sp-section-title">القنوات الموثوقة</h2>
+        <p class="sp-muted">تُستثنى من الحجب البصري وتظهر صورها مباشرة.</p>
+
+        <form id="sp-channel-form" class="sp-input-group">
+          <div class="sp-input-wrap">
+            <label for="sp-channel-input" class="sp-field-label">اسم القناة</label>
+            <input
+              id="sp-channel-input"
+              type="text"
+              class="sp-input"
+              placeholder="مثال: عثمان الخميس"
+            />
+          </div>
+          <button type="submit" class="sp-btn-primary">إضافة</button>
+        </form>
+
+        <ul id="sp-channels-list" class="sp-channel-list" aria-label="قائمة القنوات الموثوقة"></ul>
+      </section>
+
+      <!-- Live Protection Counters -->
+      <section class="sp-card" aria-labelledby="sp-h-stats">
+        <div class="sp-row-between">
+          <h2 id="sp-h-stats" class="sp-section-title">إحصائيات الحماية</h2>
+          <button id="sp-reset-stats" type="button" class="sp-btn-outline">تصفير</button>
+        </div>
+        <div class="sp-stats-grid">
+          <div class="sp-stat-box">
+            <span id="stat-thumbs" class="sp-stat-val">0</span>
+            <span class="sp-stat-lbl">صور تم فحصها</span>
+          </div>
+          <div class="sp-stat-box">
+            <span id="stat-veiled" class="sp-stat-val">0</span>
+            <span class="sp-stat-lbl">عناصر تم حجبها</span>
+          </div>
+          <div class="sp-stat-box">
+            <span id="stat-ads" class="sp-stat-val">0</span>
+            <span class="sp-stat-lbl">إعلانات متخطاة</span>
+          </div>
+          <div class="sp-stat-box">
+            <span id="stat-sponsors" class="sp-stat-val">0</span>
+            <span class="sp-stat-lbl">مقاطع رعاة</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="sp-footer">
+      <p id="sp-live-status" class="sp-muted" role="status" aria-live="polite">
+        اختصارات لوحة المفاتيح: Alt+Shift+M للصوت · Alt+Shift+V للحجب البصري
+      </p>
+    </footer>
+
+    <script type="module" src="./sidepanel.js"></script>
+  </body>
+</html>

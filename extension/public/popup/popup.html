@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="صفاء للكمبيوتر — التحكم الفوري في عزل الموسيقى والحجب البصري وتخطي الإعلانات على يوتيوب." />
+    <title>صفاء — التحكم الفوري</title>
+    <link rel="icon" type="image/png" href="../icons/icon-32.png" />
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand-wrap">
+        <img src="../icons/icon-48.png" alt="شعار صفاء" width="34" height="34" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">صفاء</h1>
+          <p class="brand-sub">حماية الصوت والصورة على يوتيوب</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          id="btn-theme"
+          type="button"
+          class="icon-btn"
+          aria-pressed="false"
+        >
+          الوضع النهاري
+        </button>
+        <button
+          id="btn-sidepanel"
+          type="button"
+          class="btn-secondary"
+        >
+          لوحة التحكم
+        </button>
+      </div>
+    </header>
+
+    <main class="main-wrap">
+      <section class="card" aria-labelledby="heading-audio">
+        <div class="card-head">
+          <div>
+            <h2 id="heading-audio" class="card-title">عزل الموسيقى الفوري</h2>
+            <p id="audio-status-text" class="card-desc">جاهز لعزل الموسيقى عن تبويب يوتيوب</p>
+          </div>
+          <button
+            id="switch-audio-capture"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-labelledby="heading-audio"
+            class="switch-btn"
+          >
+            <span class="switch-label" aria-hidden="true">إيقاف</span>
+          </button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="وضع عزل الصوت">
+          <button type="button" class="seg-btn" data-audio-mode="fast_dsp" aria-pressed="true">
+            فوري مباشر
+          </button>
+          <button type="button" class="seg-btn" data-audio-mode="ai_spleeter" aria-pressed="false">
+            عزل عميق ذكي
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="heading-visual">
+        <div class="card-head">
+          <div>
+            <h2 id="heading-visual" class="card-title">صفاء البصري</h2>
+            <p class="card-desc">حجب النساء والمشاهد غير اللائقة تلقائياً على جهازك</p>
+          </div>
+          <button
+            id="switch-visual-shield"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-labelledby="heading-visual"
+            class="switch-btn"
+          >
+            <span class="switch-label" aria-hidden="true">مفعّل</span>
+          </button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="أسلوب التظليل البصري">
+          <button type="button" class="seg-btn" data-cover-style="blur" aria-pressed="true">
+            تمويه ناعم
+          </button>
+          <button type="button" class="seg-btn" data-cover-style="pixelate" aria-pressed="false">
+            مربعات
+          </button>
+          <button type="button" class="seg-btn" data-cover-style="solid" aria-pressed="false">
+            تغطية كاملة
+          </button>
+        </div>
+      </section>
+
+      <section class="card compact-row" aria-labelledby="heading-hygiene">
+        <h2 id="heading-hygiene" class="sr-only">تنظيف الإعلانات والرعاة</h2>
+        <div class="toggle-item">
+          <span id="label-adblock" class="toggle-name">منع الإعلانات</span>
+          <button
+            id="switch-adblock"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-labelledby="label-adblock"
+            class="switch-btn"
+          >
+            <span class="switch-label" aria-hidden="true">مفعّل</span>
+          </button>
+        </div>
+        <div class="toggle-item">
+          <span id="label-sponsorblock" class="toggle-name">تخطي مقاطع الرعاة</span>
+          <button
+            id="switch-sponsorblock"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-labelledby="label-sponsorblock"
+            class="switch-btn"
+          >
+            <span class="switch-label" aria-hidden="true">مفعّل</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="channel-card" class="card channel-card" aria-labelledby="heading-channel">
+        <div class="card-head">
+          <div>
+            <h2 id="heading-channel" class="card-title">القناة الحالية</h2>
+            <p id="channel-name-text" class="card-desc">افتح فيديو في يوتيوب لإدارته من هنا</p>
+          </div>
+          <button id="btn-trust-channel" type="button" class="btn-outline" disabled>
+            توثيق القناة
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p id="feedback-live" class="footer-status" role="status" aria-live="polite">
+        معالجة محلية كاملة — لا يتم رفع صوت أو صور لأي خادم.
+      </p>
+    </footer>
+
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>

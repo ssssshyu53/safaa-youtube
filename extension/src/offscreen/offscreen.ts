@@ -1,0 +1,555 @@
+import * as ort from "onnxruntime-web";
+import {
+  buildPeriodicHannWindow,
+  computeSeparationMask,
+  fftInPlace,
+  SPLEETER_BINS,
+  SPLEETER_FFT,
+  SPLEETER_FIRST_FRAMES,
+  SPLEETER_HOP,
+  strengthToExponent,
+} from "../audio/spleeter-dsp";
+import type { SafaaSettings, VisualAnalysisResult } from "../shared/types";
+import {
+  decodeYoloV8Output,
+  evaluateVisualShield,
+  GENDERAGE_INPUT_SIZE,
+  NUDENET_INPUT_SIZE,
+  type NudeNetDetection,
+  softmaxFemaleProbability,
+} from "../vision/nudenet-decoder";
+import {
+  areSpleeterModelsReady,
+  downloadAndCacheSpleeterModels,
+  loadCachedSpleeterModels,
+} from "./model-cache";
+
+// Offscreen document ONLY uses chrome.runtime.* + Web APIs (Manifest V3 Rule #14).
+ort.env.wasm.wasmPaths = chrome.runtime.getURL("ort/");
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.simd = true;
+
+let nudeNetSession: ort.InferenceSession | null = null;
+let genderAgeSession: ort.InferenceSession | null = null;
+let visionInitPromise: Promise<void> | null = null;
+
+let vocalsSession: ort.InferenceSession | null = null;
+let accompanimentSession: ort.InferenceSession | null = null;
+let spleeterInitPromise: Promise<boolean> | null = null;
+
+const THUMB_CACHE_LIMIT = 500;
+const thumbResultCache = new Map<string, VisualAnalysisResult>();
+
+let audioContext: AudioContext | null = null;
+let mediaStream: MediaStream | null = null;
+let sourceNode: MediaStreamAudioSourceNode | null = null;
+let workletNode: AudioWorkletNode | null = null;
+let activeAudioSettings: Pick<SafaaSettings, "audioEnabled" | "audioMode" | "suppressionStrength"> = {
+  audioEnabled: true,
+  audioMode: "fast_dsp",
+  suppressionStrength: "strong",
+};
+let downloadingModels = false;
+
+const hannWindow = buildPeriodicHannWindow(SPLEETER_FFT);
+
+async function ensureVisionSessions(): Promise<void> {
+  if (nudeNetSession && genderAgeSession) return;
+  if (visionInitPromise) return visionInitPromise;
+  visionInitPromise = (async () => {
+    const opts: ort.InferenceSession.SessionOptions = {
+      executionProviders: ["wasm"],
+      graphOptimizationLevel: "all",
+    };
+    const [nnBytes, gaBytes] = await Promise.all([
+      fetch(chrome.runtime.getURL("models/nudenet_320n.onnx")).then((r) => r.arrayBuffer()),
+      fetch(chrome.runtime.getURL("models/genderage.onnx")).then((r) => r.arrayBuffer()),
+    ]);
+    nudeNetSession = await ort.InferenceSession.create(nnBytes, opts);
+    genderAgeSession = await ort.InferenceSession.create(gaBytes, opts);
+  })();
+  return visionInitPromise;
+}
+
+async function ensureSpleeterSessions(): Promise<boolean> {
+  if (vocalsSession && accompanimentSession) return true;
+  if (spleeterInitPromise) return spleeterInitPromise;
+  spleeterInitPromise = (async () => {
+    try {
+      const models = await loadCachedSpleeterModels();
+      if (!models) return false;
+      const opts: ort.InferenceSession.SessionOptions = {
+        executionProviders: ["wasm"],
+        graphOptimizationLevel: "all",
+      };
+      vocalsSession = await ort.InferenceSession.create(models.vocals, opts);
+      accompanimentSession = await ort.InferenceSession.create(models.accompaniment, opts);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      spleeterInitPromise = null;
+    }
+  })();
+  return spleeterInitPromise;
+}
+
+function cacheThumbResult(key: string, value: VisualAnalysisResult): void {
+  if (thumbResultCache.size >= THUMB_CACHE_LIMIT) {
+    const firstKey = thumbResultCache.keys().next().value;
+    if (firstKey !== undefined) {
+      thumbResultCache.delete(firstKey);
+    }
+  }
+  thumbResultCache.set(key, value);
+}
+
+async function analyzeImageBitmap(
+  bitmap: ImageBitmap,
+  settings: Pick<SafaaSettings, "visualStrictness" | "nsfwEnabled">,
+): Promise<VisualAnalysisResult> {
+  await ensureVisionSessions();
+  if (!nudeNetSession || !genderAgeSession) {
+    return { shouldBlur: false, fullFrame: false, reason: "غير جاهز", boxes: [] };
+  }
+
+  const srcW = Math.max(1, bitmap.width);
+  const srcH = Math.max(1, bitmap.height);
+  const maxSide = Math.max(srcW, srcH);
+  const destW = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcW / maxSide) * NUDENET_INPUT_SIZE)));
+  const destH = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcH / maxSide) * NUDENET_INPUT_SIZE)));
+
+  const canvas = new OffscreenCanvas(NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) {
+    return { shouldBlur: false, fullFrame: false, reason: "خطأ سياق", boxes: [] };
+  }
+
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
+  ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, destW, destH);
+  const rgba = ctx.getImageData(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE).data;
+
+  const planeSize = NUDENET_INPUT_SIZE * NUDENET_INPUT_SIZE;
+  const nnInput = new Float32Array(3 * planeSize);
+  const inv255 = 1 / 255;
+  for (let i = 0; i < planeSize; i++) {
+    const o = i * 4;
+    nnInput[i] = rgba[o] * inv255;
+    nnInput[planeSize + i] = rgba[o + 1] * inv255;
+    nnInput[2 * planeSize + i] = rgba[o + 2] * inv255;
+  }
+
+  const nnTensor = new ort.Tensor("float32", nnInput, [1, 3, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE]);
+  const inputName = nudeNetSession.inputNames[0] ?? "images";
+  const results = await nudeNetSession.run({ [inputName]: nnTensor });
+  const outTensor = results[nudeNetSession.outputNames[0]];
+  const dims = outTensor.dims;
+  const channels = Number(dims[1] ?? 22);
+  const anchors = Number(dims[2] ?? 2100);
+  const flatOutput = outTensor.data as Float32Array;
+  nnTensor.dispose();
+
+  const detections = decodeYoloV8Output(flatOutput, channels, anchors, srcW, srcH, 0.22, 0.45);
+  const faceFemaleScores = new Map<NudeNetDetection, number>();
+
+  // Cross-verify face detections with InsightFace genderage.onnx (96x96 raw RGB 0..255, 1.5x context crop)
+  const cropCanvas = new OffscreenCanvas(GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
+  const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
+  const gaInputName = genderAgeSession.inputNames[0] ?? "data";
+
+  for (const det of detections) {
+    if (!det.meta.isFemaleFace && !det.meta.isMaleFace) continue;
+    if (!cropCtx) continue;
+    const bw = Math.max(1, (det.right - det.left) * srcW);
+    const bh = Math.max(1, (det.bottom - det.top) * srcH);
+    const cropSide = Math.max(bw, bh) * 1.5;
+    const cx = ((det.left + det.right) * 0.5) * srcW;
+    const cy = ((det.top + det.bottom) * 0.5) * srcH;
+
+    const rawLeft = cx - cropSide * 0.5;
+    const rawTop = cy - cropSide * 0.5;
+    const rawRight = cx + cropSide * 0.5;
+    const rawBottom = cy + cropSide * 0.5;
+
+    const cLeft = Math.max(0, Math.min(srcW, rawLeft));
+    const cTop = Math.max(0, Math.min(srcH, rawTop));
+    const cRight = Math.max(cLeft + 1, Math.min(srcW, rawRight));
+    const cBottom = Math.max(cTop + 1, Math.min(srcH, rawBottom));
+
+    const scale = GENDERAGE_INPUT_SIZE / cropSide;
+    cropCtx.fillStyle = "#000000";
+    cropCtx.fillRect(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
+    cropCtx.drawImage(
+      bitmap,
+      cLeft,
+      cTop,
+      cRight - cLeft,
+      cBottom - cTop,
+      (cLeft - rawLeft) * scale,
+      (cTop - rawTop) * scale,
+      (cRight - cLeft) * scale,
+      (cBottom - cTop) * scale,
+    );
+
+    const cropData = cropCtx.getImageData(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE).data;
+    const gaPlane = GENDERAGE_INPUT_SIZE * GENDERAGE_INPUT_SIZE;
+    const gaInput = new Float32Array(3 * gaPlane);
+    for (let i = 0; i < gaPlane; i++) {
+      const o = i * 4;
+      gaInput[i] = cropData[o];
+      gaInput[gaPlane + i] = cropData[o + 1];
+      gaInput[2 * gaPlane + i] = cropData[o + 2];
+    }
+    const gaTensor = new ort.Tensor("float32", gaInput, [1, 3, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE]);
+    const gaOutMap = await genderAgeSession.run({ [gaInputName]: gaTensor });
+    const gaData = gaOutMap[genderAgeSession.outputNames[0]].data as Float32Array;
+    gaTensor.dispose();
+
+    if (gaData.length >= 2) {
+      faceFemaleScores.set(det, softmaxFemaleProbability(gaData[0], gaData[1]));
+    }
+  }
+
+  return evaluateVisualShield(detections, faceFemaleScores, settings.visualStrictness, settings.nsfwEnabled);
+}
+
+async function analyzeThumbnailUrl(
+  url: string,
+  settings: Pick<SafaaSettings, "visualStrictness" | "nsfwEnabled">,
+): Promise<VisualAnalysisResult> {
+  const cacheKey = `${url}|${settings.visualStrictness}|${settings.nsfwEnabled ? 1 : 0}`;
+  const cached = thumbResultCache.get(cacheKey);
+  if (cached) return cached;
+
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    return { shouldBlur: false, fullFrame: false, reason: "فشل الجلب", boxes: [] };
+  }
+  const blob = await resp.blob();
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const res = await analyzeImageBitmap(bitmap, settings);
+    cacheThumbResult(cacheKey, res);
+    return res;
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function analyzeVideoFrame(
+  dataUrl: string,
+  settings: Pick<SafaaSettings, "visualStrictness" | "nsfwEnabled">,
+): Promise<VisualAnalysisResult> {
+  const resp = await fetch(dataUrl);
+  const blob = await resp.blob();
+  const bitmap = await createImageBitmap(blob);
+  try {
+    return await analyzeImageBitmap(bitmap, settings);
+  } finally {
+    bitmap.close();
+  }
+}
+
+/**
+ * Runs 2-stem Spleeter ONNX separation (`vocals.onnx` + `accompaniment.onnx`) on a 65,536-frame
+ * stereo chunk and returns clean overlap-trimmed `[62464]` left & right arrays.
+ */
+async function processSpleeterChunk(
+  inL: Float32Array,
+  inR: Float32Array,
+): Promise<{ outL: Float32Array; outR: Float32Array } | null> {
+  const ready = await ensureSpleeterSessions();
+  if (!ready || !vocalsSession || !accompanimentSession) return null;
+
+  const frames = SPLEETER_FIRST_FRAMES;
+  const specStride = frames * SPLEETER_BINS;
+  const specRe = new Float32Array(2 * specStride);
+  const specIm = new Float32Array(2 * specStride);
+  const mag = new Float32Array(2 * specStride);
+
+  const re = new Float32Array(SPLEETER_FFT);
+  const im = new Float32Array(SPLEETER_FFT);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const src = ch === 0 ? inL : inR;
+    const chBase = ch * specStride;
+    for (let f = 0; f < frames; f++) {
+      const start = f * SPLEETER_HOP;
+      re.fill(0);
+      im.fill(0);
+      for (let i = 0; i < SPLEETER_FFT && start + i < src.length; i++) {
+        re[i] = src[start + i] * hannWindow[i];
+      }
+      fftInPlace(re, im, false);
+      const rowBase = chBase + f * SPLEETER_BINS;
+      for (let b = 0; b < SPLEETER_BINS; b++) {
+        const vr = re[b];
+        const vi = im[b];
+        specRe[rowBase + b] = vr;
+        specIm[rowBase + b] = vi;
+        mag[rowBase + b] = Math.hypot(vr, vi);
+      }
+    }
+  }
+
+  const tensorShape = [1, 2, frames, SPLEETER_BINS];
+  const vInName = vocalsSession.inputNames[0] ?? "magnitude";
+  const aInName = accompanimentSession.inputNames[0] ?? "magnitude";
+  const t1 = new ort.Tensor("float32", mag, tensorShape);
+  const t2 = new ort.Tensor("float32", mag.slice(0), tensorShape);
+
+  const [vRes, aRes] = await Promise.all([
+    vocalsSession.run({ [vInName]: t1 }),
+    accompanimentSession.run({ [aInName]: t2 }),
+  ]);
+  const vMag = vRes[vocalsSession.outputNames[0]].data as Float32Array;
+  const aMag = aRes[accompanimentSession.outputNames[0]].data as Float32Array;
+  t1.dispose();
+  t2.dispose();
+
+  const exp = strengthToExponent(activeAudioSettings.suppressionStrength);
+  const totalSamples = inL.length;
+  const synthL = new Float32Array(totalSamples);
+  const synthR = new Float32Array(totalSamples);
+  const winNormL = new Float32Array(totalSamples);
+  const winNormR = new Float32Array(totalSamples);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const outArr = ch === 0 ? synthL : synthR;
+    const normArr = ch === 0 ? winNormL : winNormR;
+    const chBase = ch * specStride;
+
+    for (let f = 0; f < frames; f++) {
+      re.fill(0);
+      im.fill(0);
+      const rowBase = chBase + f * SPLEETER_BINS;
+      for (let b = 0; b < SPLEETER_BINS; b++) {
+        const mask = computeSeparationMask(vMag[rowBase + b], aMag[rowBase + b], exp);
+        const mr = specRe[rowBase + b] * mask;
+        const mi = specIm[rowBase + b] * mask;
+        re[b] = mr;
+        im[b] = mi;
+        if (b > 0) {
+          re[SPLEETER_FFT - b] = mr;
+          im[SPLEETER_FFT - b] = -mi;
+        }
+      }
+      fftInPlace(re, im, true);
+      const start = f * SPLEETER_HOP;
+      for (let i = 0; i < SPLEETER_FFT && start + i < totalSamples; i++) {
+        const w = hannWindow[i];
+        outArr[start + i] += re[i] * w;
+        normArr[start + i] += w * w;
+      }
+    }
+
+    for (let i = 0; i < totalSamples; i++) {
+      if (normArr[i] > 1e-6) {
+        outArr[i] /= normArr[i];
+      }
+    }
+  }
+
+  // Strip overlap tail matching `AI_STRIDE` (62,464 frames)
+  const strideLen = totalSamples - 3072;
+  return {
+    outL: synthL.slice(0, strideLen),
+    outR: synthR.slice(0, strideLen),
+  };
+}
+
+function pushConfigToWorklet(): void {
+  if (!workletNode) return;
+  const aiReady = Boolean(vocalsSession && accompanimentSession);
+  workletNode.port.postMessage({
+    type: "CONFIG",
+    enabled: activeAudioSettings.audioEnabled,
+    mode: activeAudioSettings.audioMode,
+    strength: activeAudioSettings.suppressionStrength,
+    aiReady,
+  });
+}
+
+async function stopAudioCapture(): Promise<void> {
+  if (workletNode) {
+    try {
+      workletNode.disconnect();
+    } catch {
+      // Ignore
+    }
+    workletNode = null;
+  }
+  if (sourceNode) {
+    try {
+      sourceNode.disconnect();
+    } catch {
+      // Ignore
+    }
+    sourceNode = null;
+  }
+  if (mediaStream) {
+    for (const track of mediaStream.getTracks()) {
+      track.stop();
+    }
+    mediaStream = null;
+  }
+  if (audioContext) {
+    try {
+      await audioContext.close();
+    } catch {
+      // Ignore
+    }
+    audioContext = null;
+  }
+}
+
+async function startAudioCapture(
+  streamId: string,
+  settings: Pick<SafaaSettings, "audioEnabled" | "audioMode" | "suppressionStrength">,
+): Promise<void> {
+  await stopAudioCapture();
+  activeAudioSettings = { ...settings };
+
+  if (settings.audioMode === "ai_spleeter") {
+    await ensureSpleeterSessions();
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      mandatory: {
+        chromeMediaSource: "tab",
+        chromeMediaSourceId: streamId,
+      },
+    } as unknown as MediaTrackConstraints,
+    video: false,
+  });
+  mediaStream = stream;
+
+  const ctx = new AudioContext({ sampleRate: 44100 });
+  audioContext = ctx;
+  await ctx.audioWorklet.addModule(chrome.runtime.getURL("audio/vocal-worklet.js"));
+
+  sourceNode = ctx.createMediaStreamSource(stream);
+  workletNode = new AudioWorkletNode(ctx, "safaa-vocal-processor", {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+  });
+
+  workletNode.port.onmessage = (ev: MessageEvent) => {
+    const msg = ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "TELEMETRY") {
+      void chrome.runtime.sendMessage({
+        type: "AUDIO_TELEMETRY",
+        level: Number(msg.level ?? 0),
+        aiStreaming: Boolean(msg.aiStreaming),
+      });
+    } else if (msg.type === "AI_CHUNK") {
+      const chunkL = new Float32Array(msg.left as ArrayBuffer);
+      const chunkR = new Float32Array(msg.right as ArrayBuffer);
+      void processSpleeterChunk(chunkL, chunkR).then((res) => {
+        if (!res || !workletNode) return;
+        workletNode.port.postMessage(
+          { type: "AI_RESULT", left: res.outL.buffer, right: res.outR.buffer },
+          [res.outL.buffer, res.outR.buffer],
+        );
+      });
+    }
+  };
+
+  sourceNode.connect(workletNode);
+  workletNode.connect(ctx.destination);
+  pushConfigToWorklet();
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || message.target !== "offscreen") {
+    return false;
+  }
+
+  (async () => {
+    try {
+      switch (message.type) {
+        case "ANALYZE_THUMBNAIL_URL": {
+          const result = await analyzeThumbnailUrl(message.url, message.settings);
+          sendResponse({ ok: true, result });
+          break;
+        }
+        case "ANALYZE_VIDEO_FRAME": {
+          const result = await analyzeVideoFrame(message.dataUrl, message.settings);
+          sendResponse({ ok: true, result });
+          break;
+        }
+        case "START_AUDIO_CAPTURE": {
+          await startAudioCapture(message.streamId, message.settings);
+          sendResponse({ ok: true, aiReady: Boolean(vocalsSession && accompanimentSession) });
+          break;
+        }
+        case "UPDATE_AUDIO_SETTINGS": {
+          activeAudioSettings = { ...message.settings };
+          if (activeAudioSettings.audioMode === "ai_spleeter") {
+            await ensureSpleeterSessions();
+          }
+          pushConfigToWorklet();
+          sendResponse({ ok: true, aiReady: Boolean(vocalsSession && accompanimentSession) });
+          break;
+        }
+        case "STOP_AUDIO_CAPTURE": {
+          await stopAudioCapture();
+          sendResponse({ ok: true });
+          break;
+        }
+        case "GET_MODEL_STATUS": {
+          const ready = await areSpleeterModelsReady();
+          sendResponse({
+            ok: true,
+            status: downloadingModels ? "downloading" : ready ? "ready" : "not_downloaded",
+          });
+          break;
+        }
+        case "DOWNLOAD_SPLEETER_MODELS": {
+          if (downloadingModels) {
+            sendResponse({ ok: true, status: "downloading" });
+            break;
+          }
+          downloadingModels = true;
+          try {
+            await downloadAndCacheSpleeterModels((percent) => {
+              void chrome.runtime.sendMessage({
+                type: "MODEL_DOWNLOAD_PROGRESS",
+                progress: percent,
+                status: percent >= 100 ? "ready" : "downloading",
+              });
+            });
+            await ensureSpleeterSessions();
+            pushConfigToWorklet();
+            sendResponse({ ok: true, status: "ready" });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "فشل تنزيل النماذج";
+            void chrome.runtime.sendMessage({
+              type: "MODEL_DOWNLOAD_PROGRESS",
+              progress: 0,
+              status: "error",
+              error: msg,
+            });
+            sendResponse({ ok: false, error: msg });
+          } finally {
+            downloadingModels = false;
+          }
+          break;
+        }
+        default:
+          sendResponse({ ok: false, error: "Unknown offscreen message" });
+      }
+    } catch (err) {
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : "Offscreen error",
+      });
+    }
+  })();
+
+  return true;
+});

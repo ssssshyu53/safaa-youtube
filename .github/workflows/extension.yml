@@ -1,0 +1,75 @@
+name: Build & Release Safaa Chrome Extension
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'extension/**'
+      - '.github/workflows/extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-extension:
+    name: Build, Test & Package Safaa Chrome Extension
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'extension/package-lock.json'
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Typecheck & Build Extension Bundle
+        working-directory: extension
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Run Extension Unit & MV3 Validation Tests
+        working-directory: extension
+        run: npm test
+
+      - name: Package Safaa-Chrome-Extension.zip
+        working-directory: extension
+        run: npm run zip
+
+      - name: Upload Extension Archive Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: safaa-chrome-extension
+          path: extension/Safaa-Chrome-Extension.zip
+
+      - name: Publish Chrome Extension Release (Non-Latest Tag)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: extension-v1.0.0-${{ github.run_number }}
+          name: "Safaa Desktop Extension v1.0.0 (Build #${{ github.run_number }})"
+          body: |
+            ## صفاء للكمبيوتر — إضافة كروم / إيدج / بريف (v1.0.0)
+            - **عزل الموسيقى الفوري:** فصل الصوت البشري وإزالة الموسيقى مباشرة على التبويب مع خيار العزل العميق عالي الدقة.
+            - **صفاء البصري:** تظليل الصور والمقاطع التي تحوي نساءً أو مشاهد غير لائقة محلياً على جهازك.
+            - **منع الإعلانات وتخطي الرعاة:** إزالة لافتات وإعلانات يوتيوب وتخطي مقاطع الرعاة مع زر تراجع فوري.
+            - **الوضع النهاري والليلي ولوحة التحكم الجانبية:** واجهة عربية متوافقة مع إمكانية الوصول.
+
+            ### طريقة التثبيت السريعة
+            1. نزّل الملف `Safaa-Chrome-Extension.zip` وفك الضغط في مجلد على جهازك.
+            2. افتح `chrome://extensions` في المتصفح (أو `edge://extensions`).
+            3. فعّل **وضع المطوّر (Developer mode)** ثم اختر **تحميل إضافة غير محزمة (Load unpacked)** وحدد المجلد المفكوك.
+          files: |
+            extension/Safaa-Chrome-Extension.zip
+          make_latest: false
