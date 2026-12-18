@@ -1,0 +1,450 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:title="@string/content">
+
+    <Preference
+        android:fragment="org.schabi.newpipe.settings.ManageServicesFragment"
+        android:key="@string/manage_services_key"
+        android:summary="@string/manage_services_summary"
+        android:title="@string/manage_services"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/default_localization_key"
+        android:entries="@array/app_language_name"
+        android:entryValues="@array/app_language_code"
+        android:key="@string/app_language_key"
+        android:title="@string/app_language_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <Preference
+        android:key="@string/app_language_android_13_and_up_key"
+        android:title="@string/app_language_title"
+        app:isPreferenceVisible="false"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/default_localization_key"
+        android:entries="@array/language_names"
+        android:entryValues="@array/language_codes"
+        android:key="@string/content_language_key"
+        android:title="@string/content_language_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/prefer_original_video_titles_key"
+        android:title="@string/prefer_original_video_titles"
+        android:summary="@string/prefer_original_video_titles_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <ListPreference
+        android:defaultValue="@string/default_localization_key"
+        android:entries="@array/country_names"
+        android:entryValues="@array/country_codes"
+        android:key="@string/content_country_key"
+        android:title="@string/default_content_country_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <PreferenceScreen
+        android:fragment="org.schabi.newpipe.settings.tabs.ChooseTabsFragment"
+        android:key="@string/main_page_content_key"
+        android:summary="@string/main_page_content_summary"
+        android:title="@string/main_page_content"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <MultiSelectListPreference
+        android:key="@string/show_channel_tabs_key"
+        android:summary="@string/show_channel_tabs_summary"
+        android:title="@string/show_channel_tabs"
+        android:entries="@array/show_channel_tabs_description_list"
+        android:entryValues="@array/show_channel_tabs_value_list"
+        android:defaultValue="@array/show_channel_tabs_value_list"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/swipe_main_tabs_on_pinned_channels_key"
+        android:summary="@string/swipe_main_tabs_on_pinned_channels_summary"
+        android:title="@string/swipe_main_tabs_on_pinned_channels_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <PreferenceScreen
+        android:fragment="org.schabi.newpipe.settings.PeertubeInstanceListFragment"
+        android:key="@string/peertube_instance_setup_key"
+        android:summary="@string/peertube_instance_url_summary"
+        android:title="@string/peertube_instance_url_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceScreen
+        android:fragment="org.schabi.newpipe.settings.VimeoSettingsFragment"
+        android:key="@string/vimeo_settings_key"
+        android:title="@string/vimeo_settings_title"
+        android:summary="@string/vimeo_settings_summary"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/show_age_restricted_content"
+        android:summary="@string/show_age_restricted_content_summary"
+        android:title="@string/show_age_restricted_content_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <Preference
+        android:key="@string/invidious_directory_key"
+        android:summary="@string/invidious_directory_summary"
+        android:title="@string/invidious_directory_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <EditTextPreference
+        android:key="@string/invidious_instance_key"
+        android:title="@string/invidious_instance_title"
+        android:summary="@string/invidious_instance_summary"
+        android:defaultValue=""
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <EditTextPreference
+        android:key="@string/invidious_instances_key"
+        android:title="@string/invidious_instances_title"
+        android:summary="@string/invidious_instances_summary"
+        android:defaultValue=""
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <EditTextPreference
+        android:key="@string/invidious_media_origins_key"
+        android:title="@string/invidious_media_origins_title"
+        android:summary="@string/invidious_media_origins_summary"
+        android:persistent="false"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <ListPreference
+        android:key="@string/invidious_switch_instance_key"
+        android:title="@string/invidious_switch_instance_title"
+        android:summary="@string/invidious_switch_instance_summary"
+        android:persistent="false"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:key="@string/invidious_enabled_key"
+        android:title="@string/invidious_enabled_title"
+        android:summary="@string/invidious_enabled_summary"
+        android:defaultValue="false"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/youtube_restricted_mode_enabled"
+        android:summary="@string/youtube_restricted_mode_enabled_summary"
+        android:title="@string/youtube_restricted_mode_enabled_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceScreen
+        android:fragment="org.schabi.newpipe.settings.ContentBlockingSettingsFragment"
+        android:key="@string/content_blocking_settings_key"
+        android:summary="@string/content_blocking_summary"
+        android:title="@string/content_blocking_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <MultiSelectListPreference
+        android:key="@string/show_search_suggestions_key"
+        android:summary="@string/show_search_suggestions_summary"
+        android:title="@string/show_search_suggestions_title"
+        android:entries="@array/show_search_suggestions_description_list"
+        android:entryValues="@array/show_search_suggestions_value_list"
+        android:defaultValue="@array/show_search_suggestions_value_list"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/search_button_behavior_current_service_value"
+        android:entries="@array/search_button_behavior_entries"
+        android:entryValues="@array/search_button_behavior_values"
+        android:key="@string/search_button_behavior_key"
+        android:summary="@string/search_button_behavior_summary"
+        android:title="@string/search_button_behavior_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <SwitchPreferenceCompat
+        android:key="@string/remember_search_filters_key"
+        android:title="@string/remember_search_filters_title"
+        android:summary="@string/remember_search_filters_summary"
+        android:defaultValue="false"
+        android:persistent="false"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <Preference
+        android:key="@string/clear_remembered_search_filters_key"
+        android:title="@string/clear_remembered_search_filters_title"
+        android:summary="@string/clear_remembered_search_filters_summary"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/image_quality_default"
+        android:entries="@array/image_quality_description"
+        android:entryValues="@array/image_quality_values"
+        android:key="@string/image_quality_key"
+        android:summary="@string/image_quality_summary"
+        android:title="@string/image_quality_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="original"
+        android:entries="@array/video_frame_thumbnail_entries"
+        android:entryValues="@array/video_frame_thumbnail_values"
+        android:key="video_thumbnail_frame"
+        android:title="@string/video_frame_thumbnail_title"
+        android:summary="@string/video_frame_thumbnail_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="video_thumbnail_frame_unmetered"
+        android:title="@string/video_frame_thumbnail_unmetered_title"
+        android:summary="@string/video_frame_thumbnail_unmetered_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/show_comments_key"
+        android:summary="@string/show_comments_summary"
+        android:title="@string/show_comments_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/comment_archive_enabled_key"
+        android:title="@string/comment_archive_enabled_title"
+        android:summary="@string/comment_archive_enabled_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <ListPreference
+        android:defaultValue="300"
+        android:dependency="@string/comment_archive_enabled_key"
+        android:key="@string/comment_archive_limit_key"
+        android:title="@string/comment_archive_limit_title"
+        android:entries="@array/comment_archive_limit_labels"
+        android:entryValues="@array/comment_archive_limit_values"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:dependency="@string/comment_archive_enabled_key"
+        android:key="@string/comment_archive_keep_downloaded_key"
+        android:title="@string/comment_archive_keep_downloaded_title"
+        android:summary="@string/comment_archive_keep_downloaded_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <Preference
+        android:key="@string/comment_archive_clear_key"
+        android:title="@string/comment_archive_clear_title"
+        android:summary="@string/comment_archive_clear_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/show_next_video_key"
+        android:title="@string/show_next_and_similar_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/show_description_key"
+        android:summary="@string/show_description_summary"
+        android:title="@string/show_description_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/show_meta_info_key"
+        android:summary="@string/show_meta_info_summary"
+        android:title="@string/show_meta_info_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceCategory
+        android:layout="@layout/settings_category_header_layout"
+        android:title="@string/settings_category_feed_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false">
+
+        <SwitchPreferenceCompat
+            android:key="@string/background_feed_enabled_key"
+            android:title="@string/background_feed_enabled_title"
+            android:summary="@string/background_feed_enabled_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <ListPreference
+            android:key="@string/background_feed_interval_key"
+            android:title="@string/background_feed_interval_title"
+            android:dependency="@string/background_feed_enabled_key"
+            android:defaultValue="60"
+            android:entries="@array/background_feed_interval_entries"
+            android:entryValues="@array/background_feed_interval_values"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+
+        <SwitchPreferenceCompat
+            android:key="@string/background_feed_wifi_only_key"
+            android:title="@string/background_feed_wifi_only_title"
+            android:dependency="@string/background_feed_enabled_key"
+            android:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <org.schabi.newpipe.local.feed.quickadd.QuickAddPreference
+            android:key="feed_quick_add_playlist"
+            android:title="@string/feed_quick_add_title"
+            android:summary="@string/feed_quick_add_disabled"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:key="@string/feed_preview_key"
+            android:title="@string/feed_preview_title"
+            android:summary="@string/feed_preview_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="@string/feed_floating_refresh_key"
+            android:title="@string/feed_floating_refresh_title"
+            android:summary="@string/feed_floating_refresh_summary"
+            app:singleLineTitle="false"
+            app:iconSpaceReserved="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="@string/feed_pull_to_refresh_key"
+            android:title="@string/feed_pull_to_refresh_title"
+            android:summary="@string/feed_pull_to_refresh_summary"
+            app:singleLineTitle="false"
+            app:iconSpaceReserved="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="feed_all_platforms"
+            android:title="@string/feed_all_platforms_title"
+            android:summary="@string/feed_all_platforms_summary"
+            app:singleLineTitle="false"
+            app:iconSpaceReserved="false" />
+
+        <org.schabi.newpipe.settings.custom.DurationListPreference
+            android:defaultValue="@string/feed_update_threshold_default_value"
+            android:entries="@array/feed_update_threshold_options"
+            android:entryValues="@array/feed_update_threshold_values"
+            android:key="@string/feed_update_threshold_key"
+            android:summary="@string/feed_update_threshold_summary"
+            android:title="@string/feed_update_threshold_title"
+            app:singleLineTitle="false"
+            app:iconSpaceReserved="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="@string/feed_use_dedicated_fetch_method_key"
+            android:summary="@string/feed_use_dedicated_fetch_method_summary"
+            android:title="@string/feed_use_dedicated_fetch_method_title"
+            app:singleLineTitle="false"
+            app:iconSpaceReserved="false" />
+
+        <SwitchPreferenceCompat
+            android:key="@string/feed_extended_history_key"
+            android:title="@string/feed_extended_history_title"
+            android:summary="@string/feed_extended_history_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:key="@string/feed_mark_scrolled_seen_key"
+            android:title="@string/feed_mark_scrolled_seen_title"
+            android:summary="@string/feed_mark_scrolled_seen_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <MultiSelectListPreference
+            android:key="@string/feed_fetch_channel_tabs_key"
+            android:summary="@string/feed_fetch_channel_tabs_summary"
+            android:title="@string/feed_fetch_channel_tabs"
+            android:entries="@array/feed_fetch_channel_tabs_description_list"
+            android:entryValues="@array/feed_fetch_channel_tabs_value_list"
+            android:defaultValue="@array/feed_fetch_channel_tabs_value_list"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <ListPreference
+            android:key="feed_fetch_window"
+            android:title="@string/feed_fetch_window_title"
+            android:summary="@string/feed_fetch_window_summary"
+            android:entries="@array/feed_fetch_window_entries"
+            android:entryValues="@array/feed_fetch_window_values"
+            android:defaultValue="existing"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:key="feed_keep_older_items"
+            android:title="@string/feed_keep_older_title"
+            android:summary="@string/feed_keep_older_summary"
+            android:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <Preference
+            android:title="@string/feed_fetch_policy_help_title"
+            android:summary="@string/feed_fetch_policy_help"
+            android:selectable="false"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+    </PreferenceCategory>
+    <SwitchPreferenceCompat
+        android:key="@string/playlist_swipe_remove_key"
+        android:defaultValue="false"
+        android:title="@string/playlist_swipe_remove_title"
+        android:summary="@string/playlist_swipe_remove_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+</PreferenceScreen>

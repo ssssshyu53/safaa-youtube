@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="modesty_people">تغطية الأشخاص</string>
+    <string name="modesty_off">إيقاف</string>
+    <string name="modesty_on">تفعيل</string>
+    <string name="modesty_everyone">الجميع</string>
+    <string name="modesty_women">النساء</string>
+    <string name="modesty_men">الرجال</string>
+    <string name="modesty_style">طريقة التغطية</string>
+    <string name="modesty_style_face">الوجه</string>
+    <string name="modesty_style_body">الجسم</string>
+    <string name="modesty_style_outline">حدود الجسم</string>
+    <string name="modesty_style_frame">الصورة كاملة</string>
+    <string name="modesty_nsfw">تغطية المشاهد غير اللائقة</string>
+    <string name="modesty_downloading">جارٍ تنزيل نماذج التغطية… %1$d%%</string>
+    <string name="modesty_retry">إعادة محاولة تنزيل نماذج التغطية</string>
+    <string name="modesty_requires_android7">يتطلب الفحص أندرويد ٧ أو أحدث. يبقى الفيديو مغطّى بالكامل على هذا الجهاز.</string>
+    <string name="modesty_summary">ميزة تجريبية تفحص ملفات الهاتف والتنزيلات المكتملة وفيديوهات يوتيوب المدعومة على جهازك دون إرسال أي شيء. عند تفعيلها أول مرة تُنزّل نماذج بحجم 16 ميغابايت. يستهلك فحص يوتيوب بيانات إضافية لتنزيل نسخة فيديو دون صوت بدقة تقارب 360p تسبق التشغيل بنحو دقيقة كحد أقصى. يبقى ما لم يُفحَص بعد والبث المباشر والبثوث غير المدعومة مغطّى بالكامل. تُعطَّل تعديلات الفيديو والعرض بزاوية 360 درجة أثناء التغطية. قد يفوت الكاشف أشخاصًا بين العينات. وتُفحَص الصور المصغّرة والصور الرمزية وصور الغلاف أيضًا.</string>
+    <string name="modesty_checking_picture">جارٍ فحص الصورة…</string>
+</resources>

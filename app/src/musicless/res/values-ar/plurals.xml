@@ -1,0 +1,290 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- strings.xml -->
+    <plurals name="learning_dashboard_note_count">
+        <item quantity="zero">لا ملاحظات (%d)</item>
+        <item quantity="one">ملاحظة واحدة</item>
+        <item quantity="two">ملاحظتان</item>
+        <item quantity="few">%d ملاحظات</item>
+        <item quantity="many">%d ملاحظة</item>
+        <item quantity="other">عدد الملاحظات: %d</item>
+    </plurals>
+    <plurals name="bulk_download_summary">
+        <item quantity="zero">لا عناصر لإضافتها إلى قائمة التنزيل (%d). ستُستخدم الجودة الافتراضية لكل بث.</item>
+        <item quantity="one">إضافة عنصر واحد إلى قائمة التنزيل باستخدام الجودة الافتراضية للبث.</item>
+        <item quantity="two">إضافة عنصرين إلى قائمة التنزيل باستخدام الجودة الافتراضية لكل بث.</item>
+        <item quantity="few">إضافة %d عناصر إلى قائمة التنزيل باستخدام الجودة الافتراضية لكل بث.</item>
+        <item quantity="many">إضافة %d عنصرًا إلى قائمة التنزيل باستخدام الجودة الافتراضية لكل بث.</item>
+        <item quantity="other">عدد العناصر التي ستُضاف إلى قائمة التنزيل: %d. ستُستخدم الجودة الافتراضية لكل بث.</item>
+    </plurals>
+    <plurals name="bulk_download_queued">
+        <item quantity="zero">لم يُضَف أي تنزيل إلى القائمة (%d)</item>
+        <item quantity="one">أُضيف تنزيل واحد إلى القائمة</item>
+        <item quantity="two">أُضيف تنزيلان إلى القائمة</item>
+        <item quantity="few">أُضيفت %d تنزيلات إلى القائمة</item>
+        <item quantity="many">أُضيف %d تنزيلًا إلى القائمة</item>
+        <item quantity="other">عدد التنزيلات المضافة إلى القائمة: %d</item>
+    </plurals>
+    <plurals name="blocked_channels_count">
+        <item quantity="zero">لا قنوات محظورة (%d)</item>
+        <item quantity="one">قناة محظورة واحدة</item>
+        <item quantity="two">قناتان محظورتان</item>
+        <item quantity="few">%d قنوات محظورة</item>
+        <item quantity="many">%d قناة محظورة</item>
+        <item quantity="other">%d قناة محظورة</item>
+    </plurals>
+    <plurals name="blocked_videos_count">
+        <item quantity="zero">لا فيديوهات محظورة (%d)</item>
+        <item quantity="one">فيديو محظور واحد</item>
+        <item quantity="two">فيديوهان محظوران</item>
+        <item quantity="few">%d فيديوهات محظورة</item>
+        <item quantity="many">%d فيديو محظور</item>
+        <item quantity="other">%d فيديو محظور</item>
+    </plurals>
+    <plurals name="blocked_keywords_count">
+        <item quantity="zero">لا كلمات مفتاحية محظورة (%d)</item>
+        <item quantity="one">كلمة مفتاحية محظورة واحدة</item>
+        <item quantity="two">كلمتان مفتاحيتان محظورتان</item>
+        <item quantity="few">%d كلمات مفتاحية محظورة</item>
+        <item quantity="many">%d كلمة مفتاحية محظورة</item>
+        <item quantity="other">%d كلمة مفتاحية محظورة</item>
+    </plurals>
+    <plurals name="subscribers">
+        <item quantity="zero">لا يوجد مشتركون (%s)</item>
+        <item quantity="one">مشترك واحد</item>
+        <item quantity="two">مشتركان</item>
+        <item quantity="few">%s مشتركين</item>
+        <item quantity="many">%s مشتركًا</item>
+        <item quantity="other">%s مشترك</item>
+    </plurals>
+    <plurals name="views">
+        <item quantity="zero">لا توجد مشاهدات (%s)</item>
+        <item quantity="one">مشاهدة واحدة</item>
+        <item quantity="two">مشاهدتان</item>
+        <item quantity="few">%s مشاهدات</item>
+        <item quantity="many">%s مشاهدة</item>
+        <item quantity="other">%s مشاهدة</item>
+    </plurals>
+    <plurals name="watching">
+        <item quantity="zero">لا أحد يشاهد (%s)</item>
+        <item quantity="one">يشاهد شخص واحد</item>
+        <item quantity="two">يشاهد شخصان</item>
+        <item quantity="few">يشاهد %s أشخاص</item>
+        <item quantity="many">يشاهد %s شخصًا</item>
+        <item quantity="other">عدد المشاهدين الآن: %s</item>
+    </plurals>
+    <plurals name="listening">
+        <item quantity="zero">لا أحد يستمع (%s)</item>
+        <item quantity="one">مستمع واحد</item>
+        <item quantity="two">مستمعان</item>
+        <item quantity="few">%s مستمعين</item>
+        <item quantity="many">%s مستمعًا</item>
+        <item quantity="other">%s مستمع</item>
+    </plurals>
+    <plurals name="videos">
+        <item quantity="zero">لا توجد فيديوهات (%s)</item>
+        <item quantity="one">فيديو واحد</item>
+        <item quantity="two">فيديوهان</item>
+        <item quantity="few">%s فيديوهات</item>
+        <item quantity="many">%s فيديو</item>
+        <item quantity="other">%s فيديو</item>
+    </plurals>
+    <plurals name="new_streams">
+        <item quantity="zero">لا توجد بثوث جديدة (%s)</item>
+        <item quantity="one">بث جديد واحد</item>
+        <item quantity="two">بثّان جديدان</item>
+        <item quantity="few">%s بثوث جديدة</item>
+        <item quantity="many">%s بثًا جديدًا</item>
+        <item quantity="other">%s بث جديد</item>
+    </plurals>
+    <plurals name="export_subscriptions">
+        <item quantity="zero">لا اشتراكات للتصدير (%d)…</item>
+        <item quantity="one">تصدير اشتراك واحد…</item>
+        <item quantity="two">تصدير اشتراكين…</item>
+        <item quantity="few">تصدير %d اشتراكات…</item>
+        <item quantity="many">تصدير %d اشتراكًا…</item>
+        <item quantity="other">تصدير %d اشتراك…</item>
+    </plurals>
+    <plurals name="load_subscriptions">
+        <item quantity="zero">لا اشتراكات للتحميل (%d)…</item>
+        <item quantity="one">تحميل اشتراك واحد…</item>
+        <item quantity="two">تحميل اشتراكين…</item>
+        <item quantity="few">تحميل %d اشتراكات…</item>
+        <item quantity="many">تحميل %d اشتراكًا…</item>
+        <item quantity="other">تحميل %d اشتراك…</item>
+    </plurals>
+    <plurals name="import_subscriptions">
+        <item quantity="zero">لا اشتراكات للاستيراد (%d)…</item>
+        <item quantity="one">استيراد اشتراك واحد…</item>
+        <item quantity="two">استيراد اشتراكين…</item>
+        <item quantity="few">استيراد %d اشتراكات…</item>
+        <item quantity="many">استيراد %d اشتراكًا…</item>
+        <item quantity="other">استيراد %d اشتراك…</item>
+    </plurals>
+    <plurals name="download_finished_notification">
+        <item quantity="zero">لم يكتمل أي تنزيل (⁨%s⁩)</item>
+        <item quantity="one">اكتمل التنزيل</item>
+        <item quantity="two">اكتمل تنزيلان</item>
+        <item quantity="few">اكتملت ⁨%s⁩ تنزيلات</item>
+        <item quantity="many">اكتمل ⁨%s⁩ تنزيلًا</item>
+        <item quantity="other">اكتمل ⁨%s⁩ تنزيل</item>
+    </plurals>
+    <plurals name="deleted_downloads_toast">
+        <item quantity="zero">لم يُحذف أي تنزيل (⁨%1$s⁩)</item>
+        <item quantity="one">حُذف تنزيل واحد</item>
+        <item quantity="two">حُذف تنزيلان</item>
+        <item quantity="few">حُذفت ⁨%1$s⁩ تنزيلات</item>
+        <item quantity="many">حُذف ⁨%1$s⁩ تنزيلًا</item>
+        <item quantity="other">حُذف ⁨%1$s⁩ تنزيل</item>
+    </plurals>
+    <plurals name="seconds">
+        <item quantity="zero">⁨%d⁩ ثانية</item>
+        <item quantity="one">ثانية واحدة</item>
+        <item quantity="two">ثانيتان</item>
+        <item quantity="few">⁨%d⁩ ثوانٍ</item>
+        <item quantity="many">⁨%d⁩ ثانيةً</item>
+        <item quantity="other">⁨%d⁩ ثانية</item>
+    </plurals>
+    <plurals name="minutes">
+        <item quantity="zero">⁨%d⁩ دقيقة</item>
+        <item quantity="one">دقيقة واحدة</item>
+        <item quantity="two">دقيقتان</item>
+        <item quantity="few">⁨%d⁩ دقائق</item>
+        <item quantity="many">⁨%d⁩ دقيقةً</item>
+        <item quantity="other">⁨%d⁩ دقيقة</item>
+    </plurals>
+    <plurals name="hours">
+        <item quantity="zero">⁨%d⁩ ساعة</item>
+        <item quantity="one">ساعة واحدة</item>
+        <item quantity="two">ساعتان</item>
+        <item quantity="few">⁨%d⁩ ساعات</item>
+        <item quantity="many">⁨%d⁩ ساعةً</item>
+        <item quantity="other">⁨%d⁩ ساعة</item>
+    </plurals>
+    <plurals name="days">
+        <item quantity="zero">⁨%d⁩ يوم</item>
+        <item quantity="one">يوم واحد</item>
+        <item quantity="two">يومان</item>
+        <item quantity="few">⁨%d⁩ أيام</item>
+        <item quantity="many">⁨%d⁩ يومًا</item>
+        <item quantity="other">⁨%d⁩ يومًا</item>
+    </plurals>
+    <plurals name="feed_group_dialog_selection_count">
+        <item quantity="zero">لم يُحدَّد أي عنصر (%d)</item>
+        <item quantity="one">حُدِّد عنصر واحد</item>
+        <item quantity="two">حُدِّد عنصران</item>
+        <item quantity="few">حُدِّدت %d عناصر</item>
+        <item quantity="many">حُدِّد %d عنصرًا</item>
+        <item quantity="other">حُدِّد %d عنصر</item>
+    </plurals>
+    <plurals name="replies">
+        <item quantity="zero">لا ردود (⁨%s⁩)</item>
+        <item quantity="one">رد واحد</item>
+        <item quantity="two">ردّان</item>
+        <item quantity="few">⁨%s⁩ ردود</item>
+        <item quantity="many">⁨%s⁩ ردًا</item>
+        <item quantity="other">⁨%s⁩ رد</item>
+    </plurals>
+    <plurals name="local_media_item_count">
+        <item quantity="zero">لا عناصر (%d)</item>
+        <item quantity="one">عنصر واحد</item>
+        <item quantity="two">عنصران</item>
+        <item quantity="few">%d عناصر</item>
+        <item quantity="many">%d عنصرًا</item>
+        <item quantity="other">%d عنصر</item>
+    </plurals>
+    <plurals name="local_media_ignored_count">
+        <item quantity="zero">لا عناصر أو مجلدات متجاهَلة (%d)</item>
+        <item quantity="one">عنصر أو مجلد واحد متجاهَل</item>
+        <item quantity="two">عنصران أو مجلدان متجاهَلان</item>
+        <item quantity="few">%d من العناصر أو المجلدات المتجاهَلة</item>
+        <item quantity="many">%d من العناصر أو المجلدات المتجاهَلة</item>
+        <item quantity="other">%d من العناصر أو المجلدات المتجاهَلة</item>
+    </plurals>
+
+    <!-- strings_sticky_notification_actions.xml -->
+    <plurals name="sticky_notification_streams_in_other_channels">
+        <item quantity="zero">لا يتضمّن أي بث من قنوات أخرى (%1$d)</item>
+        <item quantity="one">يتضمّن بثًا واحدًا من قناة أخرى</item>
+        <item quantity="two">يتضمّن بثَّين من قنوات أخرى</item>
+        <item quantity="few">يتضمّن %1$d بثوث من قنوات أخرى</item>
+        <item quantity="many">يتضمّن %1$d بثًا من قنوات أخرى</item>
+        <item quantity="other">يتضمّن %1$d بث من قنوات أخرى</item>
+    </plurals>
+
+    <!-- strings_subscription_groups.xml -->
+    <plurals name="subscription_groups_add_title">
+        <item quantity="zero">لا قنوات لإضافتها إلى المجموعات (%d)</item>
+        <item quantity="one">إضافة قناة واحدة إلى المجموعات</item>
+        <item quantity="two">إضافة قناتين إلى المجموعات</item>
+        <item quantity="few">إضافة %d قنوات إلى المجموعات</item>
+        <item quantity="many">إضافة %d قناة إلى المجموعات</item>
+        <item quantity="other">إضافة %d قناة إلى المجموعات</item>
+    </plurals>
+    <plurals name="subscription_groups_remove_title">
+        <item quantity="zero">لا قنوات لإزالتها من المجموعات (%d)</item>
+        <item quantity="one">إزالة قناة واحدة من المجموعات</item>
+        <item quantity="two">إزالة قناتين من المجموعات</item>
+        <item quantity="few">إزالة %d قنوات من المجموعات</item>
+        <item quantity="many">إزالة %d قناة من المجموعات</item>
+        <item quantity="other">إزالة %d قناة من المجموعات</item>
+    </plurals>
+
+    <!-- collection_edit.xml -->
+    <plurals name="subscription_total_count">
+        <item quantity="zero">لا اشتراكات (%d)</item>
+        <item quantity="one">اشتراك واحد</item>
+        <item quantity="two">اشتراكان</item>
+        <item quantity="few">%d اشتراكات</item>
+        <item quantity="many">%d اشتراكًا</item>
+        <item quantity="other">%d اشتراك</item>
+    </plurals>
+
+    <!-- local_media_library_strings.xml -->
+    <plurals name="local_media_track_count">
+        <item quantity="zero">لا مقاطع صوتية (%d)</item>
+        <item quantity="one">مقطع صوتي واحد</item>
+        <item quantity="two">مقطعان صوتيان</item>
+        <item quantity="few">%d مقاطع صوتية</item>
+        <item quantity="many">%d مقطعًا صوتيًا</item>
+        <item quantity="other">%d مقطع صوتي</item>
+    </plurals>
+
+    <!-- playlist_selection_strings.xml -->
+    <plurals name="playlist_remove_selected_confirmation">
+        <item quantity="zero">هل تريد إزالة العناصر المحددة (%1$d) من قائمة التشغيل هذه؟</item>
+        <item quantity="one">هل تريد إزالة العنصر المحدد من قائمة التشغيل هذه؟</item>
+        <item quantity="two">هل تريد إزالة العنصرين المحددين من قائمة التشغيل هذه؟</item>
+        <item quantity="few">هل تريد إزالة %1$d عناصر محددة من قائمة التشغيل هذه؟</item>
+        <item quantity="many">هل تريد إزالة %1$d عنصرًا محددًا من قائمة التشغيل هذه؟</item>
+        <item quantity="other">هل تريد إزالة العناصر المحددة (%1$d) من قائمة التشغيل هذه؟</item>
+    </plurals>
+    <plurals name="playlist_selection_download_skipped">
+        <item quantity="zero">لا توجد عناصر محددة يتعذّر تنزيلها (%1$d).</item>
+        <item quantity="one">يجري تخطّي عنصر محدد يتعذّر تنزيله.</item>
+        <item quantity="two">يجري تخطّي عنصرين محددين يتعذّر تنزيلهما.</item>
+        <item quantity="few">يجري تخطّي %1$d عناصر محددة يتعذّر تنزيلها.</item>
+        <item quantity="many">يجري تخطّي %1$d عنصرًا محددًا يتعذّر تنزيله.</item>
+        <item quantity="other">يجري تخطّي العناصر المحددة التي يتعذّر تنزيلها (%1$d).</item>
+    </plurals>
+
+    <!-- plugin_update_strings.xml -->
+    <plurals name="plugin_updates_available_count">
+        <item quantity="zero">لا تتوفر تحديثات للإضافات (%d)</item>
+        <item quantity="one">يتوفر تحديث واحد للإضافات</item>
+        <item quantity="two">يتوفر تحديثان للإضافات</item>
+        <item quantity="few">تتوفر %d تحديثات للإضافات</item>
+        <item quantity="many">يتوفر %d تحديثًا للإضافات</item>
+        <item quantity="other">يتوفر %d تحديث للإضافات</item>
+    </plurals>
+
+    <!-- subscription_bulk_strings.xml -->
+    <plurals name="subscription_bulk_confirm">
+        <item quantity="zero">إلغاء الاشتراك في القنوات المحددة (%d) في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكاتها في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+        <item quantity="one">إلغاء الاشتراك في قناة واحدة محددة في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكها في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+        <item quantity="two">إلغاء الاشتراك في قناتين محددتين في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكاتهما في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+        <item quantity="few">إلغاء الاشتراك في %d قنوات محددة في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكاتها في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+        <item quantity="many">إلغاء الاشتراك في %d قناة محددة في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكاتها في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+        <item quantity="other">إلغاء الاشتراك في القنوات المحددة (%d) في هذا الملف الشخصي؟ سيؤدي ذلك إلى إلغاء اشتراكاتها في كلٍّ من YouTube وYouTube Music، حسب الاقتضاء.</item>
+    </plurals>
+</resources>

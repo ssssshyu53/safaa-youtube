@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="protected_playback_on_phone">Protected playback is available on this device only.</string>
+    <string name="remove_music_key" translatable="false">remove_music</string>
+    <string name="musicless_requires_android7">Music removal requires Android 7 or newer.</string>
+    <string name="remove_music">Remove music</string>
+    <string name="remove_music_summary">Keep voices, including singing. Processed on this device; adds playback latency.</string>
+    <string name="musicless_downloading">Downloading voice models… %1$d%%</string>
+    <string name="musicless_download_size">Downloads voice models (about 36 MB). Playback waits until they are ready.</string>
+    <string name="musicless_preparing">Preparing voices…</string>
+    <string name="musicless_slow_playback">Music removal is slower than playback. Playback will pause to buffer. For uninterrupted playback, turn off Remove music.</string>
+    <string name="musicless_removing">Removing music</string>
+    <string name="musicless_failed">Couldn\'t remove the music</string>
+    <string name="musicless_skip_silence">Skip silence</string>
+    <string name="musicless_skipping_silence">Skipping silence</string>
+    <string name="musicless_audio_failed">Couldn\'t process the audio</string>
+    <string name="musicless_save">Save without music</string>
+    <string name="musicless_save_silence">Save without music and silence</string>
+    <string name="musicless_saved">Saved without music</string>
+    <string name="musicless_read_failed">Couldn\'t remove the music: file access was lost. Open the file again and retry.</string>
+    <string name="islamic_content_title">Quran &amp; lessons</string>
+    <string name="islamic_content_summary">Add sources for recitations and lessons, and choose what suits you</string>
+    <string name="islamic_content_plugin_notice">Plugins run with Sawn’s permissions and can access its data.</string>
+    <string name="islamic_content_loading">Loading available plugins…</string>
+    <string name="islamic_content_load_failed">Couldn’t load the catalog. Check your connection and try again.</string>
+    <string name="islamic_content_install">Install selected</string>
+    <string name="islamic_content_dismiss">Don’t show again</string>
+    <string name="islamic_content_progress">Installing plugin %1$d of %2$d…</string>
+    <string name="islamic_content_failed">Couldn’t install:\n%1$s</string>
+    <string name="islamic_content_later">Later</string>
+    <plurals name="islamic_content_installed">
+        <item quantity="one">%d plugin installed.</item>
+        <item quantity="other">%d plugins installed.</item>
+    </plurals>
+    <string name="islamic_content_mp3quran">MP3Quran — Reciters, surah audio, tafsir and Quran radio.</string>
+    <string name="islamic_content_tilawatalharamain">Tilawat Al Haramain — Recitations from Makkah and Madinah.</string>
+    <string name="islamic_content_quranicaudio">QuranicAudio — Full-surah audio and playlists by reciter.</string>
+    <string name="islamic_content_quranpedia">Quranpedia — Surah recitations, collections and Arabic search.</string>
+    <string name="islamic_content_albadr">AlBadr — Archived audio lessons and ordered series.</string>
+    <string name="islamic_content_binbaz">Ibn Baz — Recorded fatwas, book explanations and lectures.</string>
+    <string name="islamic_content_binothaimeen">Ibn Uthaymeen — Audio library, search and official Q&amp;A.</string>
+    <string name="islamic_content_drosq8">DrosQ8 — Arabic audio lessons by topic and collection.</string>
+    <string name="islamic_content_kalelm">Kunuz Al-Ilm — Lessons, sermons, Quran recordings and series.</string>
+    <string name="islamic_content_salehaf">Saleh Al Sheikh — Official lectures, sermons and recorded fatwas.</string>
+    <string name="islamic_content_shkhudheir">Abdul Karim Al Khudheir — Official lesson series and recorded fatwas.</string>
+    <string name="islamic_content_sunnahwadeha">Sunnah Wadeha — Archived lessons and book explanations by topic.</string>
+    <string name="islamic_content_faqieh">Faqieh — Lessons and talks in audio and video, with transcript search.</string>
+    <string name="musicless_show_hijri_date">Show Hijri date</string>
+</resources>

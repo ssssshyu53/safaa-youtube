@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:title="@string/local_media">
+
+    <ListPreference
+        android:defaultValue="single"
+        android:key="@string/local_media_tap_queue_key"
+        android:title="@string/local_media_tap_queue_title"
+        android:entries="@array/local_media_tap_queue_labels"
+        android:entryValues="@array/local_media_tap_queue_values"
+        app:useSimpleSummaryProvider="true"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/local_media_group_all_by_folder_key"
+        android:summary="@string/local_media_group_all_by_folder_summary"
+        android:title="@string/local_media_group_all_by_folder_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/local_media_show_duplicate_parent_key"
+        android:summary="@string/local_media_show_duplicate_parent_summary"
+        android:title="@string/local_media_show_duplicate_parent_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <Preference
+        android:key="@string/local_media_ignored_status_key"
+        android:title="@string/local_media_ignored_status_title"
+        app:iconSpaceReserved="false"
+        app:selectable="false"
+        app:singleLineTitle="false" />
+
+    <Preference
+        android:key="@string/local_media_clear_ignored_key"
+        android:summary="@string/local_media_clear_ignored_summary"
+        android:title="@string/local_media_clear_ignored_title"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+</PreferenceScreen>

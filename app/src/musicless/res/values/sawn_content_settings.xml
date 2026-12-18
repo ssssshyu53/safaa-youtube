@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sawn_show_youtube_explore_key" translatable="false">sawn_show_youtube_explore</string>
+    <string name="sawn_hide_youtube_shorts_key" translatable="false">sawn_hide_youtube_shorts</string>
+    <string name="sawn_show_youtube_explore">Show YouTube Explore feeds</string>
+    <string name="sawn_hide_youtube_shorts">Hide YouTube Shorts in search and related videos</string>
+</resources>

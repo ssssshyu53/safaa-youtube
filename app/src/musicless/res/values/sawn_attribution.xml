@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wizestream_fork_attribution">Safaa is a YouTube-focused Android app built on Sawn, WizeStream, and NewPipe, with on-device music removal and modesty blurring.</string>
+    <string name="sawn_developer">Safaa Project</string>
+    <string name="sawn_developer_url" translatable="false">https://github.com/ssssshyu53/safaa-youtube</string>
+    <string name="sawn_upstream_title">Upstream attribution</string>
+    <string name="sawn_wizestream_credit">Built on Sawn by yshalsager, WizeStream by Wisso, and NewPipe</string>
+    <string name="sawn_project_page">Project page</string>
+    <string name="sawn_remember_quality_key" translatable="false">sawn_remember_quality</string>
+    <string name="sawn_remember_quality_title">Remember the last quality you pick</string>
+    <string name="sawn_remember_quality_summary">A quality picked in the player becomes the default resolution. Channels with their own saved quality keep it.</string>
+    <string name="sawn_error_report_telegram">Open project issues</string>
+    <string name="faq_url" translatable="false">https://ssssshyu53.github.io/safaa-youtube/#faq</string>
+    <string name="website_url" translatable="false">https://ssssshyu53.github.io/safaa-youtube/</string>
+    <string name="privacy_policy_url" translatable="false">https://github.com/ssssshyu53/safaa-youtube/blob/main/PRIVACY.md</string>
+    <!-- Blank URL hides the community review prompt and its About entry. -->
+    <string name="community_reviews_url" translatable="false"></string>
+</resources>

@@ -1,0 +1,8 @@
+<com.google.android.material.materialswitch.MaterialSwitch xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/musicless_skip_silence"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingHorizontal="24dp"
+    android:minHeight="48dp"
+    android:text="@string/musicless_skip_silence"
+    android:visibility="gone" />

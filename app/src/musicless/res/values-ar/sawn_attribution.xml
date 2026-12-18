@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wizestream_fork_attribution">صفاء تطبيق أندرويد مخصّص ليوتيوب مبني على نواة صَوْن (Sawn) وWizeStream وNewPipe مع عزل الموسيقى وحجب النساء محلياً على جهازك.</string>
+    <string name="sawn_developer">مشروع صفاء</string>
+    <string name="sawn_upstream_title">الفضل والمصادر المفتوحة</string>
+    <string name="sawn_wizestream_credit">مبني على صَوْن (yshalsager) وWizeStream (وسام شحادة) وNewPipe</string>
+    <string name="sawn_project_page">صفحة المشروع</string>
+    <string name="sawn_remember_quality_title">تذكّر آخر جودة اخترتها</string>
+    <string name="sawn_remember_quality_summary">الجودة التي تختارها في المشغّل تصبح الافتراضية تلقائياً.</string>
+    <string name="sawn_error_report_telegram">فتح صفحة المشكلات في المشروع</string>
+</resources>

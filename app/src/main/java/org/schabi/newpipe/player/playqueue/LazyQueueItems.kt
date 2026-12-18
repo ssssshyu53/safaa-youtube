@@ -1,0 +1,300 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+package org.schabi.newpipe.player.playqueue
+
+import java.io.ObjectOutputStream
+import java.io.Serializable
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.RandomAccess
+
+/**
+ * Owns a complete ordered metadata snapshot, without creating all PlayQueueItems at once.
+ * The mutable lists for shuffle and unshuffle share slots, so an item's identity and
+ * mutable playback state survive either order. No slot performs database or network I/O.
+ */
+class LazyQueueItems private constructor(private val slots: ArrayList<Slot>) : AbstractMutableList<PlayQueueItem>(), RandomAccess, Serializable {
+    private class Slot(private var seed: QueueItemSeed?, private var item: PlayQueueItem?) : Serializable {
+        @Suppress("unused")
+        @Synchronized
+        private fun writeObject(output: ObjectOutputStream) {
+            // Do not serialize a half-materialized slot if another thread reads it.
+            output.defaultWriteObject()
+        }
+
+        @Synchronized
+        fun get(): PlayQueueItem {
+            item?.let { return it }
+            val value = checkNotNull(seed).materialize()
+            item = value
+            seed = null
+            return value
+        }
+
+        /** Preserve graph identity without permanently hydrating a dormant slot. */
+        @Synchronized
+        fun snapshot(snapshots: IdentityHashMap<Slot, PlayQueueItem>): PlayQueueItem {
+            snapshots[this]?.let { return it }
+            item?.let { return it }
+            return checkNotNull(seed).materialize().also { snapshots[this] = it }
+        }
+
+        @Synchronized
+        fun identity(): QueueStreamIdentity = item?.let { QueueStreamIdentity.from(it) }
+            ?: checkNotNull(seed).identity()
+
+        @Synchronized
+        fun holds(value: PlayQueueItem): Boolean = item === value
+
+        @Synchronized
+        fun isMaterialized(): Boolean = item != null
+
+        @Synchronized
+        fun isLocalMedia(): Boolean = item?.isLocalMedia ?: checkNotNull(seed).isLocalMedia()
+
+        @Synchronized
+        fun durationSeconds(): Long = item?.duration ?: checkNotNull(seed).durationSeconds()
+
+        // Database seeds construct ordinary, never automatically queued items.
+        @Synchronized
+        fun isAutoQueued(): Boolean = item?.isAutoQueued ?: false
+    }
+
+    override val size: Int get() = slots.size
+
+    override fun get(index: Int): PlayQueueItem = slots[index].get()
+
+    override fun set(index: Int, element: PlayQueueItem): PlayQueueItem = slots.set(index, Slot(null, element)).get()
+
+    override fun add(index: Int, element: PlayQueueItem) {
+        slots.add(index, Slot(null, element))
+        modCount++
+    }
+
+    override fun removeAt(index: Int): PlayQueueItem {
+        val removed = slots.removeAt(index)
+        modCount++
+        return removed.get()
+    }
+
+    // PlayQueueItem equality is identity. Looking for an existing object must not
+    // instantiate every earlier slot merely to determine its current position.
+    override fun indexOf(element: PlayQueueItem): Int = slots.indexOfFirst { it.holds(element) }
+
+    override fun lastIndexOf(element: PlayQueueItem): Int = slots.indexOfLast { it.holds(element) }
+
+    override fun contains(element: PlayQueueItem): Boolean = indexOf(element) >= 0
+
+    override fun remove(element: PlayQueueItem): Boolean {
+        val index = indexOf(element)
+        if (index < 0) return false
+        removeAt(index)
+        return true
+    }
+
+    /** Compare ordered stream identities without instantiating dormant queue items. */
+    fun sameStreams(other: List<PlayQueueItem>): Boolean {
+        if (size != other.size) return false
+        for (index in slots.indices) {
+            val slot = slots[index]
+            if (other is LazyQueueItems) {
+                val candidate = other.slots[index]
+                if (slot !== candidate && slot.identity() != candidate.identity()) return false
+            } else if (slot.identity() != QueueStreamIdentity.from(other[index])) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /** Preserve lazy identity lookups through the public immutable queue view. */
+    fun readOnlyView(): List<PlayQueueItem> = ReadOnly(this)
+
+    private class ReadOnly(val items: LazyQueueItems) : AbstractList<PlayQueueItem>(), RandomAccess, Serializable {
+        override val size: Int get() = items.size
+        override fun get(index: Int): PlayQueueItem = items[index]
+        override fun contains(element: PlayQueueItem): Boolean = items.contains(element)
+        override fun indexOf(element: PlayQueueItem): Int = items.indexOf(element)
+        override fun lastIndexOf(element: PlayQueueItem): Int = items.lastIndexOf(element)
+
+        @Suppress("unused")
+        private fun writeReplace(): Any = if (compactCacheCopy.get() == true) this else Collections.unmodifiableList(items.persistentItems())
+    }
+
+    fun copyForQueue(): LazyQueueItems = LazyQueueItems(ArrayList(slots))
+
+    private fun appendSlots(other: LazyQueueItems) {
+        if (slots.addAll(other.slots)) modCount++
+    }
+
+    fun shuffleSlots() {
+        Collections.shuffle(slots)
+    }
+
+    internal fun materializedCount(): Int = slots.count { it.isMaterialized() }
+
+    private fun persistentItems(): ArrayList<PlayQueueItem> {
+        val snapshots = stateCacheSnapshots.get() ?: return ArrayList(this)
+        return ArrayList<PlayQueueItem>(size).apply { slots.forEach { add(it.snapshot(snapshots)) } }
+    }
+
+    /** Persistent serialization retains the existing ArrayList wire format. */
+    @Suppress("unused")
+    private fun writeReplace(): Any = if (compactCacheCopy.get() == true) this else persistentItems()
+
+    /** Accumulates bounded pages directly into the final slots, without a second full seed list. */
+    internal class SeedBuilder(expectedSize: Int) {
+        private var slots: ArrayList<Slot>? = ArrayList(expectedSize)
+
+        fun addPage(seeds: List<QueueItemSeed>) {
+            val target = checkNotNull(slots)
+            seeds.forEach { target.add(Slot(it, null)) }
+        }
+
+        fun build(): LazyQueueItems {
+            val result = LazyQueueItems(checkNotNull(slots))
+            slots = null
+            return result
+        }
+    }
+
+    companion object {
+        private val compactCacheCopy = ThreadLocal<Boolean>()
+        private val stateCacheSnapshots = ThreadLocal<IdentityHashMap<Slot, PlayQueueItem>>()
+
+        /** Copy queue ordering without materializing an existing lazy public view. */
+        @JvmStatic
+        fun copyQueueItems(items: List<PlayQueueItem>): MutableList<PlayQueueItem> = when (items) {
+            is ReadOnly -> items.items.copyForQueue()
+            is LazyQueueItems -> items.copyForQueue()
+            else -> ArrayList(items)
+        }
+
+        /**
+         * Start new queues with stable slot-backed storage even when their initial items are
+         * already materialized. A later lazy append can then retain dormant slots without
+         * replacing the backing list of a previously returned public view.
+         */
+        @JvmStatic
+        fun copyPlaybackQueueItems(items: List<PlayQueueItem>): MutableList<PlayQueueItem> = lazyItems(items)?.copyForQueue() ?: LazyQueueItems(
+            ArrayList<Slot>(items.size).apply { items.forEach { add(Slot(null, it)) } }
+        )
+
+        private fun lazyItems(items: List<PlayQueueItem>): LazyQueueItems? = when (items) {
+            is ReadOnly -> items.items
+            is LazyQueueItems -> items
+            else -> null
+        }
+
+        /** Inspect compact identities without materializing dormant history queue items. */
+        @JvmStatic
+        fun matchingRemoteUrls(items: List<PlayQueueItem>, serviceId: Int, urls: Set<String>): Set<String> {
+            if (urls.isEmpty()) return emptySet()
+            val result = HashSet<String>()
+            fun include(identity: QueueStreamIdentity) {
+                if (identity.source == PlayQueueItem.SourceType.REMOTE &&
+                    (serviceId < 0 || identity.serviceId == serviceId) && identity.url in urls
+                ) {
+                    result.add(identity.url)
+                }
+            }
+            val lazy = lazyItems(items)
+            if (lazy != null) {
+                for (slot in lazy.slots) {
+                    include(slot.identity())
+                    if (result.size == urls.size) break
+                }
+            } else {
+                for (item in items) {
+                    include(QueueStreamIdentity.from(item))
+                    if (result.size == urls.size) break
+                }
+            }
+            return result
+        }
+
+        @JvmStatic
+        fun containsManualItems(items: List<PlayQueueItem>): Boolean {
+            return lazyItems(items)?.slots?.any { !it.isAutoQueued() } ?: items.any { !it.isAutoQueued }
+        }
+
+        @JvmStatic
+        fun isAutoQueuedAt(items: List<PlayQueueItem>, index: Int): Boolean {
+            return lazyItems(items)?.slots?.get(index)?.isAutoQueued() ?: items[index].isAutoQueued
+        }
+
+        @JvmStatic
+        fun appendQueueItems(destination: MutableList<PlayQueueItem>, source: List<PlayQueueItem>) {
+            val lazySource = lazyItems(source)
+            if (destination is LazyQueueItems && lazySource != null) {
+                destination.appendSlots(lazySource)
+            } else {
+                destination.addAll(source)
+            }
+        }
+
+        @JvmStatic
+        fun shuffleQueueItems(items: MutableList<PlayQueueItem>) {
+            if (items is LazyQueueItems) {
+                items.shuffleSlots()
+            } else {
+                Collections.shuffle(items)
+            }
+        }
+
+        @JvmStatic
+        fun containsLocalMedia(items: List<PlayQueueItem>): Boolean = when (items) {
+            is ReadOnly -> items.items.slots.any { it.isLocalMedia() }
+            is LazyQueueItems -> items.slots.any { it.isLocalMedia() }
+            else -> items.any { it.isLocalMedia }
+        }
+
+        /** Read durations directly from slots; opening a queue header must not hydrate History. */
+        @JvmStatic
+        fun durationTotals(items: List<PlayQueueItem>, currentIndex: Int): QueueDurationTotals? {
+            if (currentIndex !in items.indices) return null
+            val slots = lazyItems(items)?.slots
+            var before = 0L
+            var total = 0L
+            for (index in items.indices) {
+                val duration = slots?.get(index)?.durationSeconds() ?: items[index].duration
+                if (index < currentIndex) before += duration
+                total += duration
+            }
+            return QueueDurationTotals(before, total)
+        }
+
+        /**
+         * Write one complete disk-state graph using the legacy list format. Detached
+         * items are shared across shuffled, original and public views for this write only.
+         */
+        @JvmStatic
+        fun writeForStateCache(output: ObjectOutputStream, value: Serializable) {
+            val previous = stateCacheSnapshots.get()
+            stateCacheSnapshots.set(IdentityHashMap())
+            try {
+                output.writeObject(value)
+            } finally {
+                if (previous == null) stateCacheSnapshots.remove() else stateCacheSnapshots.set(previous)
+            }
+        }
+
+        /** Only SerializedCache's process-local deep copy may keep unmaterialized seeds. */
+        @JvmStatic
+        fun writeForMemoryCache(output: ObjectOutputStream, value: Serializable) {
+            val previous = compactCacheCopy.get()
+            compactCacheCopy.set(true)
+            try {
+                output.writeObject(value)
+            } finally {
+                if (previous == null) compactCacheCopy.remove() else compactCacheCopy.set(previous)
+            }
+        }
+
+        internal fun fromSeeds(seeds: List<QueueItemSeed>): LazyQueueItems = LazyQueueItems(
+            ArrayList<Slot>(seeds.size).apply { seeds.forEach { add(Slot(it, null)) } }
+        )
+    }
+}
+
+/** Seconds, preserving existing signed duration semantics for unknown lengths. */
+data class QueueDurationTotals(val beforeSeconds: Long, val totalSeconds: Long)

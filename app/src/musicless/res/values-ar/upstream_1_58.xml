@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- channel_sections_strings.xml -->
+    <string name="channel_sections_title">أقسام صفحة الفيديو</string>
+    <string name="channel_sections_dialog_title">أقسام صفحات الفيديو لقناة ⁨%1$s⁩</string>
+    <string name="channel_sections_summary">اختر الأقسام التي تظهر أسفل فيديوهات هذه القناة في الملف الشخصي الحالي. يستخدم الخيار الافتراضي إعداد الحساب الذي تتبعه القناة إن وُجد، وإلا فيستخدم إعدادات «المحتوى» لديك.</string>
+    <string name="channel_sections_inherit">استخدام الخيار الافتراضي</string>
+    <string name="channel_sections_show">إظهار</string>
+    <string name="channel_sections_hide">إخفاء</string>
+
+    <!-- feed_interaction_strings.xml -->
+    <string name="feed_pull_to_refresh_title">السحب لتحديث الخلاصات وعلامات تبويب الخدمات</string>
+    <string name="feed_pull_to_refresh_summary">اسحب لأسفل لتحديث «ما الجديد» وعلامات تبويب الخدمات. أوقف الخيار لتجنّب التحديث غير المقصود. في «ما الجديد»، لا يعمل السحب عند تفعيل زر التحديث العائم.</string>
+
+    <!-- launcher_shortcut_strings.xml -->
+    <string name="launcher_shortcut_add">إضافة إلى الشاشة الرئيسية</string>
+    <string name="launcher_shortcut_unsupported">لا يدعم تطبيق الشاشة الرئيسية إضافة هذا الاختصار.</string>
+    <string name="launcher_shortcut_other_profile">هذا الاختصار لملف شخصي آخر. بدّل الملف الشخصي في WizeStream لاستخدامه.</string>
+    <string name="launcher_shortcut_unavailable">لم يعد هذا الاختصار متاحًا. افتح صفحته في WizeStream لإنشائه من جديد.</string>
+    <string name="launcher_shortcut_failed">تعذّر طلب إضافة الاختصار. يُرجى إعادة المحاولة.</string>
+
+    <!-- library_service_strings.xml -->
+    <string name="library_service_selected">الخدمة المحدّدة</string>
+    <string name="library_service_selected_name">الخدمة المحدّدة (⁨%1$s⁩)</string>
+    <string name="library_service_filter">الخدمات</string>
+
+    <!-- live_chat_strings.xml -->
+    <string name="live_chat_load_failed">تعذّر جلب رسائل الدردشة. حاول مجددًا.</string>
+
+    <!-- live_tv_strings.xml -->
+    <string name="tv_directory_scope">تصفّح القنوات حسب</string>
+    <string name="tv_directory_countries">البلدان</string>
+    <string name="tv_directory_regions">المناطق</string>
+    <string name="tv_directory_international">دولية</string>
+    <string name="tv_directory_region">⁨%1$s⁩ · اختر المنطقة</string>
+    <string name="tv_directory_region_notice">تضم قوائم المناطق قنوات محلية ودولية. ويشمل خيار «حول العالم» جميع المناطق المدرجة.</string>
+
+    <!-- local_playlist_sort.xml -->
+    <string name="local_playlist_custom_order_applied">تم التبديل إلى «ترتيب قائمة التشغيل» لإتاحة الترتيب اليدوي</string>
+
+    <!-- playback_buffer_strings.xml -->
+    <string name="playback_buffer_title">التخزين المؤقت للتشغيل وتجهيز المصادر</string>
+    <string name="playback_buffer_summary">%1$s · مدة التخزين المؤقت للتشغيل، وحجم الذاكرة المستهدف، وتجهيز العناصر التالية</string>
+    <string name="playback_buffer_details">التفاصيل</string>
+    <string name="playback_buffer_custom">تخزين مؤقت مخصّص</string>
+    <string name="playback_buffer_explanation">يحافظ الخيار «الأصلي» على إعدادات ⁦Media3⁩ الافتراضية للبث والتشغيل المحلي، ويجهّز المصدر التالي والسابق على أي شبكة.\n\nيخزّن وضع «توفير البيانات» مؤقتًا ما بين 5 و15 ثانية من البث، ويستهدف ⁦16 MiB⁩ من الذاكرة للوسائط المرمّزة، ولا يبدأ تجهيز مصادر جديدة للعناصر المجاورة.\n\nيخزّن وضع «تخزين مؤقت أطول» ما بين 30 و90 ثانية من البث، ويستهدف ⁦64 MiB⁩ من الذاكرة، ويجهّز المصدر التالي على الشبكات غير محدودة البيانات.\n\nيتيح الخيار «مخصّص» ضبط القيم ضمن النطاقات المحدّدة. حجم الذاكرة المستهدف ليس حدًا لاستهلاك بيانات الجوّال، وقد تتجاوزه عيّنة أو مقطع. وقد تستهلك المدة الأطول بيانات أكثر إذا غادرت الفيديو قبل نهايته.\n\nيجلب تجهيز المصادر البيانات الوصفية وملفات وصف البث لعنصرين تاليين على الأكثر وعنصر سابق واحد، وقد يتابع من بداية قائمة انتظار التشغيل عند بلوغ نهايتها. ويستمر جلب قوائم العناصر على دفعات عند الحاجة، حتى مع إيقاف تجهيز المصادر. وقد تكتمل عمليات التجهيز التي بدأت بالفعل، وتظل المصادر المجهّزة متاحة. ذاكرة التخزين المؤقت الحالية على القرص والتنزيلات المحفوظة منفصلتان عن هذه العملية.\n\nأغلق المشغّل وابدأ التشغيل من جديد لتطبيق تغييرات التخزين المؤقت. ويُعاد التحقق من حدود تجهيز المصادر قبل بدء أي عملية جديدة في قائمة الانتظار.</string>
+    <string name="playback_buffer_custom_help">تُقاس مدد التخزين المؤقت للبث بالثواني. يجب ألا تقل المدة الدنيا عن أيٍّ من مدّتَي بدء التشغيل واستئنافه. يبقى التشغيل المحلي على المدد الافتراضية في ⁦Media3⁩. تُطبّق التغييرات عند فتح المشغّل من جديد.</string>
+    <string name="playback_buffer_min">أدنى مدة للتخزين المؤقت (⁦1–60⁩ ثانية)</string>
+    <string name="playback_buffer_max">أقصى مدة للتخزين المؤقت (من الحد الأدنى إلى 120 ثانية)</string>
+    <string name="playback_buffer_start">بدء التشغيل بعد (⁦0.1–10⁩ ثوانٍ)</string>
+    <string name="playback_buffer_rebuffer">الاستئناف بعد إعادة التخزين المؤقت (⁦0.1–20⁩ ثانية)</string>
+    <string name="playback_buffer_memory">الذاكرة المستهدفة للوسائط المرمّزة (⁦8–128 MiB⁩)</string>
+    <string name="playback_buffer_ahead">عدد المصادر التالية المراد تجهيزها (⁦0–2⁩)</string>
+    <string name="playback_buffer_unmetered">تجهيز مصادر العناصر المجاورة على الشبكات غير محدودة البيانات فقط</string>
+    <string name="playback_buffer_invalid">التزم بالنطاقات المعروضة. يجب ألا تقل المدة القصوى عن الدنيا، وألّا تقل الدنيا عن أيٍّ من مدّتَي بدء التشغيل واستئنافه. يجب أن يكون حجم الذاكرة بين 8 و128 ⁦MiB⁩، وعدد المصادر التالية 0 أو 1 أو 2.</string>
+    <string-array name="playback_buffer_preset_names">
+        <item>الأصلي</item>
+        <item>توفير البيانات</item>
+        <item>تخزين مؤقت أطول</item>
+        <item>مخصّص…</item>
+    </string-array>
+
+    <!-- player_aspect_ratio_strings.xml -->
+    <string name="player_aspect_ratio_title">نسبة أبعاد الفيديو</string>
+    <string name="player_aspect_ratio_original">الأصلية</string>
+    <string name="player_aspect_ratio_custom">مخصّصة…</string>
+    <string name="player_aspect_ratio_help">طريقة العمل</string>
+    <string name="player_aspect_ratio_summary">⁨%1$s⁩ · اضغط مطولًا على زر تغيير حجم الصورة في المشغّل لتعديل النسبة أثناء المشاهدة. تغيّر النسبة المخصّصة أبعاد الصورة.</string>
+    <string name="player_aspect_ratio_control_hint">انقر للتبديل بين ملاءمة الشاشة وملء الشاشة والتكبير. اضغط مطولًا لاختيار نسبة أبعاد الفيديو.</string>
+    <string name="player_aspect_ratio_explanation">يحافظ الخيار «الأصلية» على أبعاد الفيديو. يؤدّي اختيار نسبة أخرى إلى تمديد الصورة لتطابقها. يعرض وضع «ملاءمة الشاشة» الصورة كاملةً مع حواف عند الحاجة، بينما يقتصّ وضع «تكبير» أطرافها لتغطية الشاشة. أما وضع «ملء الشاشة» فيمدّد الصورة لتملأ الشاشة دون مراعاة النسبة المختارة. يُحفَظ هذا الإعداد للفيديو العادي (غير المحيطي)، بما في ذلك المشغّل المصغّر، أما عرض فيديو ⁦360°⁩ فله هندسته الخاصة.</string>
+    <string name="player_aspect_ratio_custom_help">أدخل قيمتَي العرض والارتفاع، مثل 16 و9. يجب أن تكون كل قيمة بين 0.01 و10000، وأن تكون النسبة الناتجة بين ⁦1:4⁩ و⁦4:1⁩.</string>
+    <string name="player_aspect_ratio_width">قيمة العرض في النسبة</string>
+    <string name="player_aspect_ratio_height">قيمة الارتفاع في النسبة</string>
+    <string name="player_aspect_ratio_invalid">أدخل قيمتين موجبتين للعرض والارتفاع بين 0.01 و10000، على أن تكون النسبة بين ⁦1:4⁩ و⁦4:1⁩.</string>
+
+    <!-- player_audio_control_strings.xml -->
+    <string name="player_mute_placement_title">موضع زر كتم الصوت</string>
+    <string name="player_mute_placement_fullscreen">بجوار زر ملء الشاشة</string>
+    <string name="player_mute_placement_actions">في صف أزرار المشغّل</string>
+    <string name="player_mute_placement_hidden">مخفي</string>
+
+    <!-- player_channel_navigation_strings.xml -->
+    <string name="player_open_channel">فتح القناة</string>
+
+    <!-- playlist_service_strings.xml -->
+    <string name="playlist_services_mixed">خدمات متعدّدة</string>
+    <string name="playlist_service_empty">لا توجد قوائم تشغيل لهذه الخدمة. اختر «كل الخدمات» لعرض مكتبتك كاملةً، بما فيها القوائم الفارغة.</string>
+
+    <!-- podcast_strings.xml -->
+    <string name="podcast_search_hint">البحث عن بودكاست عبر ⁦Podcast Index⁩</string>
+    <string name="podcast_search_attribution">البحث عبر ⁦Podcast Index⁩</string>
+    <string name="podcast_search_privacy">سياسة الخصوصية</string>
+    <string name="podcast_search_disclosure">تُرسَل استعلامات البحث وعنوان ⁦IP⁩ الخاص بك إلى ⁦Podcast Index⁩.</string>
+    <plurals name="podcast_episodes">
+        <item quantity="zero">%s حلقة</item>
+        <item quantity="one">حلقة واحدة</item>
+        <item quantity="two">حلقتان</item>
+        <item quantity="few">%s حلقات</item>
+        <item quantity="many">%s حلقة</item>
+        <item quantity="other">%s حلقة</item>
+    </plurals>
+
+    <!-- radio_genre_strings.xml -->
+    <string name="radio_view_genres">عرض الأنواع</string>
+    <string name="radio_station_genres">أنواع المحطة: ⁨%1$s⁩</string>
+
+    <!-- search_filter_memory_strings.xml -->
+    <string name="remember_search_filters_title">تذكّر عوامل تصفية البحث</string>
+    <string name="remember_search_filters_summary">استخدم آخر عوامل التصفية المطبّقة في عمليات البحث الجديدة في هذا الملف الشخصي. يُحفَظ الاختيار لكل خدمة على حدة، وكذلك لـ ⁦YouTube Music⁩. ولا يغيّر البحث في وضع التصفّح الخفي هذه الاختيارات.</string>
+    <string name="clear_remembered_search_filters_title">مسح عوامل تصفية البحث المحفوظة</string>
+    <string name="clear_remembered_search_filters_summary">ابدأ عمليات البحث الجديدة بعوامل التصفية الافتراضية لكل الخدمات في هذا الملف الشخصي.</string>
+    <string name="remembered_search_filters_cleared">مُسحت عوامل تصفية البحث المحفوظة</string>
+
+    <!-- subscription_management_strings.xml -->
+    <string name="feed_exclusions_title">القنوات المستبعدة من خلاصة «الكل»</string>
+    <string name="feed_exclusions_summary">يبقى اشتراكك في القنوات المستبعدة وتظل ظاهرة في مجموعاتها. حدّد القنوات التي تريد إظهارها مجددًا في خلاصة «الكل».</string>
+    <string name="feed_exclusions_search">البحث في القنوات المستبعدة</string>
+    <string name="feed_exclusions_empty">لا توجد قنوات مشترَك فيها مستبعدة من خلاصة «الكل».</string>
+    <string name="feed_exclusions_no_matches">لا توجد قنوات مستبعدة تطابق بحثك.</string>
+    <string name="feed_exclusions_loading">جارٍ جلب القنوات المستبعدة…</string>
+    <string name="feed_exclusions_restore">إظهار في خلاصة «الكل»</string>
+    <string name="feed_exclusions_select_matching">تحديد النتائج المطابقة</string>
+    <string name="feed_exclusions_clear_matching">إلغاء تحديد النتائج المطابقة</string>
+    <plurals name="feed_exclusions_selected">
+        <item quantity="zero">القنوات المحدّدة: %d</item>
+        <item quantity="one">حُدّدت قناة واحدة</item>
+        <item quantity="two">حُدّدت قناتان</item>
+        <item quantity="few">حُدّدت %d قنوات</item>
+        <item quantity="many">حُدّدت %d قناة</item>
+        <item quantity="other">حُدّدت %d قناة</item>
+    </plurals>
+    <plurals name="feed_exclusions_restored">
+        <item quantity="zero">القنوات التي أُعيد إظهارها في خلاصة «الكل»: %d</item>
+        <item quantity="one">أُعيد إظهار قناة واحدة في خلاصة «الكل»</item>
+        <item quantity="two">أُعيد إظهار قناتين في خلاصة «الكل»</item>
+        <item quantity="few">أُعيد إظهار %d قنوات في خلاصة «الكل»</item>
+        <item quantity="many">أُعيد إظهار %d قناة في خلاصة «الكل»</item>
+        <item quantity="other">أُعيد إظهار %d قناة في خلاصة «الكل»</item>
+    </plurals>
+    <string name="subscription_display_order">ترتيب القنوات</string>
+    <string name="subscription_order_manual">يدوي</string>
+    <string name="subscription_order_ascending">حسب الاسم (أبجديًا)</string>
+    <string name="subscription_order_descending">حسب الاسم (عكس الترتيب الأبجدي)</string>
+
+    <!-- tv_region_strings.xml -->
+    <string name="tv_region_afr">أفريقيا</string>
+    <string name="tv_region_amer">الأمريكتان</string>
+    <string name="tv_region_apac">آسيا والمحيط الهادئ</string>
+    <string name="tv_region_arab">العالم العربي</string>
+    <string name="tv_region_asean">رابطة دول جنوب شرق آسيا</string>
+    <string name="tv_region_asia">آسيا</string>
+    <string name="tv_region_balkan">البلقان</string>
+    <string name="tv_region_benelux">دول البنلوكس</string>
+    <string name="tv_region_carib">منطقة البحر الكاريبي</string>
+    <string name="tv_region_cas">آسيا الوسطى</string>
+    <string name="tv_region_cee">أوروبا الوسطى والشرقية</string>
+    <string name="tv_region_cenamer">أمريكا الوسطى</string>
+    <string name="tv_region_ceu">أوروبا الوسطى</string>
+    <string name="tv_region_cis">رابطة الدول المستقلة</string>
+    <string name="tv_region_eaf">شرق أفريقيا</string>
+    <string name="tv_region_eas">شرق آسيا</string>
+    <string name="tv_region_emea">أوروبا والشرق الأوسط وأفريقيا</string>
+    <string name="tv_region_eu">الاتحاد الأوروبي</string>
+    <string name="tv_region_eur">أوروبا</string>
+    <string name="tv_region_gcc">دول مجلس التعاون الخليجي</string>
+    <string name="tv_region_hispam">أمريكا الناطقة بالإسبانية</string>
+    <string name="tv_region_lac">أمريكا اللاتينية ومنطقة البحر الكاريبي</string>
+    <string name="tv_region_latam">أمريكا اللاتينية</string>
+    <string name="tv_region_maghreb">المغرب العربي</string>
+    <string name="tv_region_mena">الشرق الأوسط وشمال أفريقيا</string>
+    <string name="tv_region_mideast">الشرق الأوسط</string>
+    <string name="tv_region_nam">شمال أمريكا</string>
+    <string name="tv_region_neu">شمال أوروبا</string>
+    <string name="tv_region_noram">أمريكا الشمالية</string>
+    <string name="tv_region_nord">بلدان الشمال الأوروبي</string>
+    <string name="tv_region_oce">أوقيانوسيا</string>
+    <string name="tv_region_saf">الجنوب الأفريقي</string>
+    <string name="tv_region_sas">جنوب آسيا</string>
+    <string name="tv_region_sea">جنوب شرق آسيا</string>
+    <string name="tv_region_ser">جنوب أوروبا</string>
+    <string name="tv_region_southam">أمريكا الجنوبية</string>
+    <string name="tv_region_ssa">أفريقيا جنوب الصحراء الكبرى</string>
+    <string name="tv_region_un">الأمم المتحدة</string>
+    <string name="tv_region_waf">غرب أفريقيا</string>
+    <string name="tv_region_was">غرب آسيا</string>
+    <string name="tv_region_wer">أوروبا الغربية</string>
+    <string name="tv_region_ww">حول العالم</string>
+
+    <!-- video_frame_thumbnail_resources.xml -->
+    <string name="video_frame_thumbnail_title">الصور المصغّرة في قوائم الفيديو</string>
+    <string name="video_frame_thumbnail_summary">⁨%1$s⁩ · تُستخدَم لقطات معاينة المزوّد عند توفرها بحسب موضعها التقريبي في الفيديو، أو تُستخرَج لقطة محلية من فيديوهات الجهاز أو التنزيلات المكتملة. وتبقى الصور الأصلية عند تعذّر ذلك. لا يتطلّب هذا الخيار ⁦DeArrow⁩. وقد يلزم طلب بيانات وصفية وصور إضافية من المزوّد لبطاقات الفيديو الظاهرة.</string>
+    <string name="video_frame_thumbnail_unmetered_title">جلب لقطات المعاينة على الشبكات غير محدودة البيانات فقط</string>
+    <string name="video_frame_thumbnail_unmetered_summary">تظل لقطات المعاينة المخزّنة مؤقتًا والفيديوهات المحلية المدعومة متاحة دون اتصال. ويؤدّي إيقاف جلب الصور أيضًا إلى إيقاف استخراج اللقطات وطلب صور المعاينة.</string>
+    <string-array name="video_frame_thumbnail_entries">
+        <item>الصورة الأصلية</item>
+        <item>البداية (تقريبًا)</item>
+        <item>المنتصف (تقريبًا)</item>
+        <item>النهاية (تقريبًا)</item>
+    </string-array>
+</resources>

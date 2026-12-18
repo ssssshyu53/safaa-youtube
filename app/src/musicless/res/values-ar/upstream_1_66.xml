@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autoplay_failed_skipped">تم تخطّي عنصر غير متاح في التشغيل التلقائي</string>
+    <string name="autoplay_failed_stopped">توقّف التشغيل التلقائي لتعذّر المتابعة</string>
+    <string name="regular_playback_stalled">توقّف التشغيل لأن التخزين المؤقت لم يتقدّم. يمكنك إعادة المحاولة يدويًا.</string>
+    <string name="background_feed_interval_custom">فاصل زمني مخصّص</string>
+    <string name="background_feed_interval_minutes">⁦%1$d⁩ دقيقة</string>
+    <string name="background_feed_interval_range">أدخل عددًا صحيحًا من الدقائق بين ١٥ و١٠٬٠٨٠ (٧ أيام). قد يؤخّر Android التحديث المجدول.</string>
+    <string name="bookmark_bulk_remove">إزالة عدة قوائم محفوظة</string>
+    <string name="bookmark_bulk_empty">لا توجد قوائم تشغيل بعيدة محفوظة في الاختيار الحالي.</string>
+    <string name="bookmark_bulk_confirm">أتريد إلغاء حفظ ⁦%1$d⁩ من قوائم التشغيل المحددة؟ لن تُحذف القوائم المحلية ولا القوائم البعيدة الأصلية.</string>
+    <string name="bookmark_bulk_finish_edit">أكمِل حفظ ترتيب قوائم التشغيل قبل إلغاء حفظها.</string>
+    <string name="changelog_current_title">ما الجديد</string>
+    <string name="changelog_auto_show">عرض ملاحظات الإصدار بعد التحديث</string>
+    <string name="changelog_current_unavailable">لا توجد ملاحظات منشورة لهذا الإصدار</string>
+    <plurals name="download_progress_active_count">
+        <item quantity="zero">لا تنزيلات نشطة</item>
+        <item quantity="one">تنزيل واحد نشط</item>
+        <item quantity="two">تنزيلان نشطان</item>
+        <item quantity="few">⁦%d⁩ تنزيلات نشطة</item>
+        <item quantity="many">⁦%d⁩ تنزيلًا نشطًا</item>
+        <item quantity="other">⁦%d⁩ تنزيل نشط</item>
+    </plurals>
+    <string name="download_progress_preparing">جارٍ إعداد التنزيل</string>
+    <string name="download_progress_bytes">⁦%1$s / %2$s⁩ (تقديريًا)</string>
+    <string name="download_progress_percent">⁦%d%%⁩</string>
+    <string name="download_progress_eta">المتبقي: ⁨%s⁩ (تقديريًا)</string>
+    <string name="download_progress_notification_settings">إشعارات تقدّم التنزيل</string>
+    <string name="download_progress_individual_title">إشعار لكل تنزيل</string>
+    <string name="download_progress_individual_summary">عرض ما يصل إلى خمسة تنزيلات نشطة تحت إشعار ملخّص.</string>
+    <string name="download_progress_lockscreen_title">خصوصية إشعارات التنزيل على شاشة القفل</string>
+    <string name="download_progress_cancel">إلغاء التنزيل</string>
+    <string name="download_progress_cancel_confirmation">أتريد إلغاء التنزيل الجاري وحذف ملفه غير المكتمل؟</string>
+    <string-array name="download_progress_lockscreen_entries">
+        <item>إخفاء تفاصيل التنزيل</item>
+        <item>عرض تفاصيل التنزيل</item>
+        <item>إخفاء الإشعار</item>
+    </string-array>
+    <string name="group_unsubscribe_from_profile">إلغاء اشتراكات المجموعة في ملف شخصي</string>
+    <string name="group_move_to_profile">نقل المجموعة إلى ملف شخصي آخر</string>
+    <string name="group_unsubscribe_from_profile_confirm">أتريد إزالة المجموعة «⁨%1$s⁩» من ⁨%2$s⁩؟\n\nالاشتراكات التي ستُزال: ⁦%3$d⁩\nالاشتراكات المشتركة التي ستبقى: ⁦%4$d⁩\n\nلن تتغير المجموعات والملفات الشخصية الأخرى.</string>
+    <string name="group_move_to_profile_confirm">أتريد نقل «⁨%1$s⁩» من ⁨%2$s⁩ إلى ⁨%3$s⁩؟ تُدمج المجموعة المطابقة دون استبدال اشتراكاتها أو إعداداتها.\n\nالاشتراكات التي ستُضاف إلى الوجهة: ⁦%4$d⁩\nالاشتراكات التي ستُزال من المصدر: ⁦%5$d⁩\nالاشتراكات المشتركة التي ستبقى في المصدر: ⁦%6$d⁩</string>
+    <string name="group_transfer_changed">تغيّرت المجموعة أو اشتراكاتها. افتح إجراءات المجموعة وأكّد مجددًا.</string>
+    <string name="group_transfer_profile_unavailable">الملف الشخصي المحدد غير متاح أو الوصول إليه مقيّد.</string>
+    <string name="group_transfer_ambiguous">لأكثر من مجموعة هذا الاسم والأيقونة في الملف المحدد. غيّر أسماءها لتمييز المجموعة المطلوبة، ثم أعد المحاولة.</string>
+    <string name="group_transfer_missing">لا توجد مجموعة بهذا الاسم والأيقونة في الملف المحدد.</string>
+    <string name="group_profile_transfer_complete">حُدّثت اشتراكات المجموعة.</string>
+    <string name="history_sort_control_description">الترتيب: ⁨%1$s⁩</string>
+    <string name="incognito_error_report_suppressed">حدث خطأ. لم يُحفظ إشعار بتقرير الخطأ لجلسة التخفّي هذه.</string>
+    <string name="liquid_appearance_category">مظهر الواجهة</string>
+    <string name="liquid_appearance_style">نمط المظهر</string>
+    <string name="liquid_transparency">شفافية الزجاج</string>
+    <string name="liquid_transparency_summary">اضبط شفافية الزجاج. قد يقلّلها التطبيق للحفاظ على التباين وأداء الجهاز.</string>
+    <string name="liquid_blur">تمويه الخلفية</string>
+    <string name="liquid_blur_summary">تمويه خفيف حيث يتداخل المحتوى مع أشرطة الرئيسية. تُعرض خلفية بسيطة في الفيديو وجلسات التخفّي وعلى الأجهزة محدودة الأداء.</string>
+    <string name="liquid_blur_fallback">يستخدم الجهاز أو وضع الطاقة الحالي خلفية خفيفة دون تمويه.</string>
+    <string name="liquid_motion">نمط الحركة</string>
+    <string name="liquid_preview">معاينة المظهر</string>
+    <string name="liquid_preview_summary">⁨%1$s⁩ · ⁨%2$s⁩</string>
+    <string name="liquid_preview_example_title">يُشغّل الآن</string>
+    <string name="liquid_preview_example_subtitle">نموذج لبطاقة وسائط</string>
+    <string name="liquid_preview_home">الرئيسية</string>
+    <string name="liquid_preview_library">المكتبة</string>
+    <string name="liquid_preview_player">المشغّل</string>
+    <string name="liquid_preview_explanation">اضغط زرًا في المعاينة لتجربة الحركة المحددة. يعتمد تمويه الخلفية على تداخل المحتوى، ولا يظهر في المعاينة.</string>
+    <string-array name="liquid_style_entries">
+        <item>Material 3 أو حزمة السمات الحالية</item>
+        <item>زجاج سائل</item>
+        <item>بسيط</item>
+    </string-array>
+    <string-array name="liquid_motion_entries">
+        <item>قياسي (النظام)</item>
+        <item>حركة الفقاعات</item>
+        <item>انتقالات سلسة</item>
+        <item>بلا تأثيرات إضافية</item>
+    </string-array>
+    <string name="local_file_like">إعجاب بالملف المحلي</string>
+    <string name="local_file_unlike">إلغاء الإعجاب بالملف المحلي</string>
+    <string name="local_file_likes">الملفات المحلية المعجب بها</string>
+    <string name="local_file_likes_empty">لا توجد إعجابات محفوظة بملفات محلية.</string>
+    <string name="local_file_remove_like_prompt">أتريد إلغاء الإعجاب بهذا الملف وإزالته من حساب الاقتراحات؟ لن يُحذف الملف.</string>
+    <string name="local_file_like_failed">تعذّر حفظ الإعجاب أو بُلغ الحد الأقصى (١٬٠٠٠ ملف).</string>
+    <string name="local_media_sort_recommended_history">مقترحات من السجل المحلي</string>
+    <string name="player_overlay_chapter_navigation_title">أزرار الفصول فوق الفيديو</string>
+    <string name="player_overlay_chapter_navigation_summary">عرض زري الفصل السابق والتالي عند توفر الفصول. بعد مرور خمس ثوانٍ، يعيد زر السابق تشغيل الفصل الحالي من بدايته.</string>
+    <string name="plugin_sandbox_permissions">مراجعة أذونات الإضافة المعزولة</string>
+    <string name="plugin_sandbox_permissions_preview">معاينة فقط: وافق على الأذونات لبيئة التشغيل المعزولة. لا يعزل هذا الإضافة المحمّلة حاليًا. قد تكون قيم الإعدادات حساسة، فوافق فقط على ما تريد مشاركته.</string>
+    <string name="plugin_sandbox_network_origin">الشبكة: ⁨%1$s⁩</string>
+    <string name="plugin_sandbox_preference_key">قراءة الإعداد المحفوظ: ⁨%1$s⁩</string>
+    <string name="plugin_sandbox_login_origin">السماح بتسجيل الدخول المحفوظ لدى ⁨%1$s⁩ (إن كان مدعومًا)</string>
+    <string name="plugin_sandbox_revoke">إلغاء الإذن</string>
+    <string name="plugin_sandbox_approve">حفظ الأذونات</string>
+    <string name="plugin_sandbox_permissions_saved">حُدّثت أذونات بيئة التشغيل المعزولة</string>
+    <string name="plugin_sandbox_permissions_failed">تعذّر تحديث أذونات بيئة التشغيل المعزولة</string>
+    <string name="radio_choose_local_artwork">اختيار صورة من الجهاز</string>
+    <string name="radio_remove_local_artwork">إزالة صورة الجهاز</string>
+    <plurals name="radio_station_count">
+        <item quantity="zero">لا محطات</item>
+        <item quantity="one">محطة واحدة</item>
+        <item quantity="two">محطتان</item>
+        <item quantity="few">⁦%d⁩ محطات</item>
+        <item quantity="many">⁦%d⁩ محطةً</item>
+        <item quantity="other">⁦%d⁩ محطة</item>
+    </plurals>
+    <string name="radio_count_message">⁨%1$s⁩ · ⁨%2$s⁩</string>
+    <string name="local_recommendations_reason_provider_disclosure">تراجع ترتيب العنصر بناءً على تفضيلك للمحتوى الذي يصرّح به مقدّم الخدمة</string>
+    <string name="saved_proxy_test_latency">قياس زمن الاتصال</string>
+    <string name="saved_proxy_latency_explanation">قياس زمن اتصال TCP بهذا الوكيل المحفوظ فقط، دون إرسال بيانات اعتماد أو طلب وسائط. لا تشمل النتيجة زمن DNS. لا يختبر هذا المصادقة ولا سرعة البث.</string>
+    <string name="saved_proxy_latency_ms">⁦%1$d⁩ ملّي ثانية (TCP)</string>
+    <string name="saved_proxy_latency_unavailable">الاتصال غير متاح</string>
+    <string name="saved_proxy_manage">الوكلاء المحفوظون</string>
+    <string name="saved_proxy_manage_summary">إدارة خوادم HTTP أو SOCKS5 واختيارها</string>
+    <string name="saved_proxy_legacy">استخدام إعدادات الوكيل القديمة</string>
+    <string name="saved_proxy_legacy_warning">أتريد العودة إلى الإعدادات القديمة؟ قد تُرسل الطلبات مباشرةً إن كان الوكيل القديم متوقفًا.</string>
+    <string name="saved_proxy_add">إضافة وكيل</string>
+    <string name="saved_proxy_activate">تفعيل الوكيل</string>
+    <string name="saved_proxy_rename">إعادة تسمية الوكيل</string>
+    <string name="saved_proxy_password">تعيين كلمة المرور (اتركها فارغة لمسحها)</string>
+    <string name="saved_proxy_remove">إزالة الوكيل</string>
+    <string name="saved_proxy_remove_confirm">أتريد إزالة الوكيل المحفوظ وكلمة مروره؟</string>
+    <string name="saved_proxy_error">تعذّر تحديث الوكلاء المحفوظين. تحقّق من الإعدادات وحاول مجددًا.</string>
+    <string name="saved_proxy_protocol">بروتوكول الوكيل</string>
+    <string name="saved_proxy_name">الاسم</string>
+    <string name="saved_proxy_host">المضيف</string>
+    <string name="saved_proxy_port">المنفذ</string>
+    <string name="saved_proxy_username">اسم المستخدم (اختياري)</string>
+    <string name="saved_proxy_failover">التبديل عند تعذّر الاتصال</string>
+    <string name="saved_proxy_failover_explanation">السماح لتطبيقات الشبكة المتوافقة بتجربة وكلاء آخرين محفوظين ببيانات اعتماد كلٍّ منهم، دون اتصال مباشر بالوجهات العامة. بعض التطبيقات تستخدم الوكيل الأول فقط.</string>
+    <string name="saved_proxy_failover_off">إيقاف</string>
+    <string name="saved_proxy_failover_on">تفعيل</string>
+    <string name="saved_proxy_edit">تعديل الاتصال</string>
+    <string name="saved_proxy_edit_warning">يؤدي تغيير تفاصيل الاتصال إلى مسح كلمة المرور المحفوظة. عيّن كلمة مرور جديدة قبل تفعيل الوكيل المعدّل عند الحاجة.</string>
+    <string name="sb_contribute_range">بداية المقطع ونهايته</string>
+    <string name="sb_contribute_preview_start">معاينة البداية</string>
+    <string name="sb_contribute_preview_end">معاينة النهاية</string>
+    <string name="sb_contribute_media_changed">لم يعد الفيديو متاحًا للتعديل أو الانتقال إلى موضع فيه.</string>
+    <string name="station_bulk_save">حفظ المحطات المحددة</string>
+    <string name="station_bulk_unsave">إلغاء حفظ المحطات المحددة</string>
+    <string name="station_bulk_selected">المحطات المحددة: ⁦%d⁩</string>
+    <string name="station_queue_position">⁦%1$d / %2$d⁩</string>
+    <string name="station_status_title">حالة المحطة</string>
+    <string name="station_status_test">اختبار المحطات</string>
+    <string name="station_status_filter">التصفية حسب الحالة</string>
+    <string name="station_status_all">كل المحطات</string>
+    <string name="station_status_available">متاحة على الأرجح</string>
+    <string name="station_status_unavailable">غير متاحة</string>
+    <string name="station_status_unknown">غير معروفة أو لم تُختبر</string>
+    <string name="station_status_empty">لا توجد محطات ظاهرة لاختبارها.</string>
+    <string name="station_status_pick">حدّد حتى ⁦%d⁩ من المحطات. لا يضمن الفحص المحدود إمكان التشغيل.</string>
+    <string name="station_status_progress">فُحصت ⁦%1$d⁩ من ⁦%2$d⁩ محطة. يمكنك الإلغاء في أي وقت.</string>
+    <string name="station_status_checked">⁨%1$s⁩ · آخر فحص: ⁨%2$s⁩</string>
+    <string name="station_status_count">محطات تطابق التصفية حسب الحالة: ⁦%1$d⁩ من ⁦%2$d⁩</string>
+    <string name="service_authentication_required_advice">تتطلب ⁨%1$s⁩ تسجيل الدخول أو التحقّق قبل إتاحة هذا المحتوى. لا يسجّل صَوْن الدخول إلى الخدمة. قد لا يتاح التشغيل أو التنزيل. أعد المحاولة لاحقًا أو افتح المحتوى في الخدمة الرسمية إن كان متاحًا لك.</string>
+    <string name="feed_group_select_playlists">اختيار قوائم التشغيل المحفوظة</string>
+    <string name="feed_group_select_playlists_count">اختيار قوائم التشغيل المحفوظة (⁦%1$d⁩)</string>
+    <string name="feed_group_no_bookmarked_playlists">لا توجد قوائم تشغيل محفوظة في هذا الملف الشخصي.</string>
+    <string name="feed_group_save_failed">تعذّر حفظ المجموعة. تحقّق من عناصرها وحاول مجددًا.</string>
+    <string name="plugins_catalog_refresh_required">حدّث المستودعات لتصفّح الإضافات المتاحة، أو تحقّق من التحديثات لمراجعة تحديثات الإضافات المثبّتة.</string>
+    <string name="radio_history_title">سجلّ المِذيَاع</string>
+    <string name="subscription_editor_muted_bottom">نقل القنوات المكتومة إلى الأسفل</string>
+    <string name="muted_feed_channels_title">القنوات ذات الخلاصات المكتومة</string>
+    <string name="muted_feed_channels_summary">حدّد القنوات المكتومة لاستئناف تحديث خلاصاتها وإعادة إعدادات إشعاراتها المحفوظة.</string>
+    <string name="muted_feed_channels_search">البحث في القنوات المكتومة</string>
+    <string name="muted_feed_channels_loading">جارٍ تحميل القنوات المكتومة…</string>
+    <string name="muted_feed_channels_empty">لا توجد خلاصات مكتومة في القنوات المشترك بها.</string>
+    <string name="muted_feed_channels_no_matches">لا توجد قنوات مكتومة تطابق البحث.</string>
+    <string name="muted_feed_channels_failed">تعذّر إلغاء كتم القنوات المحددة. أعد المحاولة.</string>
+    <string name="tags_home_title">الوسوم</string>
+    <string name="tags_home_service">الخدمة النشطة: ⁨%1$s⁩</string>
+    <string name="tags_home_pending">جارٍ إعداد تصفّح الوسوم لهذه الخدمة.</string>
+    <string name="tags_private_unavailable">الوسوم المُجمّعة غير متاحة في جلسات التخفّي أو الجلسات المقيّدة.</string>
+    <string name="tags_service_unavailable">تصفّح الوسوم غير متاح للخدمة المحددة.</string>
+    <string name="tags_collection_explanation">يمكن جمع وسوم المحتوى العام الذي تفتحه في هذا الملف الشخصي. تُحفظ بيانات المواضيع والمحتوى على الجهاز دون طلبات إضافية. لا تُجمع وسوم في وضع التخفّي، ولا تُزامن البيانات المُجمّعة أو تُنسخ احتياطيًا.</string>
+    <string name="tags_enable_collection">تفعيل جمع الوسوم على الجهاز</string>
+    <string name="tags_refresh">تحديث الوسوم</string>
+    <string name="tags_loading">جارٍ تحميل الوسوم…</string>
+    <string name="tags_empty">لم تُجمع وسوم بعد. افتح محتوى عامًا له وسوم ثم حدّث القائمة.</string>
+    <string name="tags_collected_source">وسوم مُجمّعة على الجهاز، لا تعكس الانتشار عالميًا</string>
+    <string name="tags_load_failed">تعذّر تحميل الوسوم. حدّث القائمة لإعادة المحاولة.</string>
+    <string name="tags_local_occurrences">ظهر في ⁦%1$d⁩ من عناصر المحتوى المختلفة.</string>
+    <string name="tags_filters">تصفية الوسوم وترتيبها</string>
+    <string name="tags_search">البحث في الوسوم المُجمّعة</string>
+    <string name="tags_sort">ترتيب الوسوم</string>
+    <string name="tags_tag_language">لغة الوسم</string>
+    <string name="tags_content_language">لغة المحتوى</string>
+    <string name="tags_catalog_country">بلد الدليل</string>
+    <string name="tags_content_country">بلد المحتوى</string>
+    <string name="tags_category">التصنيف</string>
+    <string name="tags_publication">تاريخ نشر المحتوى (UTC)</string>
+    <string name="tags_unknown">غير معروف</string>
+    <string name="tags_any_date">أي تاريخ</string>
+    <string name="tags_today">اليوم</string>
+    <string name="tags_past_week">آخر ٧ أيام</string>
+    <string name="tags_past_month">آخر ٣٠ يومًا</string>
+    <string name="tags_past_year">آخر ٣٦٥ يومًا</string>
+    <string name="tags_sort_az">أبجديًا (تصاعدي)</string>
+    <string name="tags_sort_za">أبجديًا (تنازلي)</string>
+    <string name="tags_sort_frequency">الأكثر ظهورًا على الجهاز</string>
+    <string name="tags_sort_discovered">الأحدث اكتشافًا</string>
+    <string name="tags_sort_active">الأحدث ظهورًا</string>
+    <string name="tags_save_preset">حفظ التصفية باسم</string>
+    <string name="tags_load_preset">تحميل تصفية محفوظة</string>
+    <string name="tags_delete_preset">حذف تصفية محفوظة</string>
+    <string name="tags_preset_saved">حُفظت التصفية على الجهاز</string>
+    <string name="tags_reset_filters">إعادة ضبط عوامل التصفية</string>
+    <string name="tags_search_service">البحث عن هذا الوسم في الخدمة</string>
+    <string name="tags_no_matching_content">لا يوجد محتوى مطابق على الجهاز. يمكنك البحث عن الكلمة في الخدمة على حدة.</string>
+    <string name="tags_related_label">وسم ذو صلة: ⁨%1$s⁩</string>
+    <string name="tags_pages">الصفحات</string>
+    <string name="tags_previous_page">١٠٠ عنصر سابق</string>
+    <string name="tags_next_page">١٠٠ عنصر تالٍ</string>
+    <string name="tags_open_related">فتح الوسم ذي الصلة</string>
+    <string name="tags_match_all">دمج بمطابقة كل الوسوم المحددة</string>
+    <string name="tags_match_any">دمج بمطابقة أي وسم محدد</string>
+    <string name="tags_exclude_related">استبعاد هذا الوسم</string>
+    <string name="tags_saved_topics">المواضيع المفضّلة والمتابَعة</string>
+    <string name="tags_favorites">الوسوم المفضّلة</string>
+    <string name="tags_followed">الوسوم المتابَعة</string>
+    <string name="tags_add_favorite">إضافة إلى المفضّلة</string>
+    <string name="tags_remove_favorite">إزالة من المفضّلة</string>
+    <string name="tags_follow">متابعة الوسم</string>
+    <string name="tags_unfollow">إلغاء متابعة الوسم</string>
+    <string name="tags_open_matches">عرض المطابقات التامة على الجهاز</string>
+    <string name="tags_saved_updated">حُدّثت الوسوم المحفوظة</string>
+    <string name="tags_saved_limit">تعذّر حفظ الوسم أو بُلغ الحد الأقصى للمواضيع المحفوظة.</string>
+    <string name="tags_saved_empty">لا توجد بعد وسوم محفوظة أو ذات صلة تطابق الاختيار.</string>
+    <string name="tags_recommended_topics">مقترحات من المواضيع المتابَعة</string>
+    <string name="tags_learning_required">فعّل وضع التعلّم لطلب اقتراحات المواضيع على الجهاز.</string>
+    <string name="tags_choose_seeds">حدّد حتى ثمانية مواضيع متابَعة</string>
+    <string name="tags_blocking_unavailable">لا تتوفر الوسوم عندما يتعذّر تطبيق قواعد حجب المحتوى المفعّلة على الفهرس المُجمّع بأمان.</string>
+    <string name="tags_pause_clear">إيقاف الجمع ومسح الوسوم المُجمّعة</string>
+    <string name="tags_pause_clear_help">يمسح بيانات رصد الوسوم في هذا الملف الشخصي ويوقف جمع المزيد. تبقى الوسوم المفضّلة والمتابَعة وعوامل التصفية المحفوظة والتنزيلات والسجل والملفات الشخصية الأخرى.</string>
+    <string name="tags_content_type">نوع المحتوى</string>
+    <string name="tags_type_video">الفيديوهات</string>
+    <string name="tags_type_short">المقاطع القصيرة</string>
+    <string name="tags_type_audio">الصوت</string>
+    <string name="tags_type_live">البث المباشر</string>
+    <string name="tags_type_ended_live">البث المباشر المنتهي</string>
+    <string name="tags_custom_range">نطاق مخصّص</string>
+    <string name="tags_date_from">من (⁦YYYY-MM-DD⁩، اختياري)</string>
+    <string name="tags_date_through">إلى (⁦YYYY-MM-DD⁩، اختياري)</string>
+    <string name="tags_duration">مدة المحتوى</string>
+    <string name="tags_any_duration">أي مدة</string>
+    <string name="tags_duration_from">الحد الأدنى بالدقائق (اختياري)</string>
+    <string name="tags_duration_through">الحد الأقصى بالدقائق (اختياري)</string>
+    <string name="tags_invalid_range">أدخل نطاقًا صالحًا، بحيث لا تكون البداية بعد النهاية.</string>
+    <string name="tv_manage_playlists">إدارة قوائم التشغيل</string>
+    <string name="tv_directory_only">قنوات الدليل فقط (⁦IPTV-org⁩ و⁦Free-TV⁩)</string>
+    <string name="tv_copy_playlist_url">نسخ رابط قائمة التشغيل</string>
+    <string name="tv_playlist_url_copied">نُسخ رابط قائمة التشغيل</string>
+    <string name="unified_player_actions_title">أزرار إجراءات المشغّل</string>
+    <string name="unified_player_actions_hint">اسحب الأزرار لترتيبها وحدّد ما تريد إظهاره، مثل البث إلى جهاز وKodi والترجمة النصية، في الوضعين الرأسي والأفقي.</string>
+    <string name="video_screenshot_title">لقطة من الفيديو</string>
+    <string name="video_screenshot_placement_title">موضع زر التقاط الصورة</string>
+    <string name="video_screenshot_format_title">صيغة صورة اللقطة</string>
+    <string name="video_screenshot_captions_title">تضمين الترجمة النصية المعروضة</string>
+    <string name="video_screenshot_destination_title">مكان حفظ اللقطة</string>
+    <string name="video_screenshot_action_title">بعد التقاط الصورة</string>
+    <string name="video_screenshot_save">حفظ</string>
+    <string name="video_screenshot_save_share">حفظ ومشاركة</string>
+    <string name="video_screenshot_saved">حُفظت اللقطة</string>
+    <string name="video_screenshot_save_failed">تعذّر حفظ اللقطة</string>
+    <string name="video_screenshot_unavailable">التقاط صورة غير متاح لهذا الفيديو</string>
+    <string-array name="video_screenshot_placement_entries">
+        <item>أزرار المشغّل الإضافية</item>
+        <item>أزرار المشغّل الرئيسية</item>
+        <item>مخفي</item>
+    </string-array>
+    <string-array name="video_screenshot_destination_entries">
+        <item>⁦Pictures/Sawn⁩ (اختر مجلدًا في إصدارات Android القديمة)</item>
+        <item>اختيار المكان في كل مرة</item>
+    </string-array>
+    <string-array name="video_screenshot_action_entries">
+        <item>معاينة</item>
+        <item>حفظ</item>
+        <item>حفظ ومشاركة</item>
+    </string-array>
+</resources>

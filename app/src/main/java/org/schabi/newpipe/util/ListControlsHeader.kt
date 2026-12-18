@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+package org.schabi.newpipe.util
+
+import android.view.View
+import android.widget.CompoundButton
+import androidx.appcompat.widget.TooltipCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.children
+import androidx.core.view.isVisible
+import org.schabi.newpipe.R
+import org.schabi.newpipe.databinding.ListControlsHeaderBinding
+import org.schabi.newpipe.databinding.ListStreamFilterChipsBinding
+
+/** Shared presentation and callback wiring; the owning screen controls filter persistence and queries. */
+class ListControlsHeader @JvmOverloads constructor(
+    private val panel: View,
+    private val enabledControl: CompoundButton,
+    private val expandControl: View,
+    private val chips: ListStreamFilterChipsBinding,
+    private val collapseRowsOnly: Boolean = false
+) {
+    fun interface EnabledListener {
+        fun changed(enabled: Boolean)
+    }
+
+    fun bind(enabled: Boolean, collapsed: Boolean, available: Boolean, changed: EnabledListener, toggle: Runnable) {
+        enabledControl.setOnCheckedChangeListener(null)
+        update(enabled, collapsed, available)
+        enabledControl.setOnCheckedChangeListener { _, value -> changed.changed(value) }
+        expandControl.setOnClickListener { toggle.run() }
+    }
+
+    fun update(enabled: Boolean, collapsed: Boolean, available: Boolean) {
+        val context = panel.context
+        panel.isVisible = available
+        chips.root.isVisible = available && (!collapsed || collapseRowsOnly)
+        if (collapseRowsOnly) {
+            chips.streamFilterScroll.isVisible = available && !collapsed
+            chips.watchFilterScroll.isVisible = available && !collapsed
+        }
+        enabledControl.isChecked = enabled
+        ViewCompat.setStateDescription(
+            enabledControl,
+            context.getString(if (enabled) R.string.feed_quick_filters_on else R.string.feed_quick_filters_off)
+        )
+        val description = context.getString(if (collapsed) R.string.feed_quick_filters_expand else R.string.feed_quick_filters_collapse)
+        expandControl.contentDescription = description
+        TooltipCompat.setTooltipText(expandControl, description)
+        expandControl.rotation = if (collapsed) 0f else 180f
+        (chips.streamFilterChipGroup.children + chips.watchFilterChipGroup.children + sequenceOf(chips.filterDownloaded))
+            .forEach { it.isEnabled = enabled }
+    }
+
+    companion object {
+        @JvmStatic
+        @JvmOverloads
+        fun of(binding: ListControlsHeaderBinding, collapseRowsOnly: Boolean = false) = ListControlsHeader(
+            binding.historyQuickFiltersPanel,
+            binding.historyQuickFiltersEnabled,
+            binding.historyQuickFiltersExpand,
+            binding.streamFilterChips,
+            collapseRowsOnly
+        ).also {
+            org.schabi.newpipe.themes.LiquidUiBindings.surface(binding.root, 16f)
+            org.schabi.newpipe.themes.LiquidMotion.bindPress(binding.historyQuickFiltersExpand)
+            org.schabi.newpipe.themes.LiquidMotion.bindPress(binding.sortButton)
+        }
+
+        @JvmStatic
+        fun setSortVisible(binding: ListControlsHeaderBinding, visible: Boolean) {
+            org.schabi.newpipe.themes.LiquidUiBindings.surface(binding.root, 16f)
+            binding.sortButton.isVisible = visible
+            updateActions(binding)
+        }
+
+        @JvmStatic
+        fun setDateJumpVisible(binding: ListControlsHeaderBinding, visible: Boolean) {
+            binding.historyDateJumpButton.isVisible = visible
+            updateActions(binding)
+        }
+
+        @JvmStatic
+        fun setSortLabel(binding: ListControlsHeaderBinding, label: CharSequence, description: CharSequence) {
+            binding.sortButtonText.text = label
+            binding.sortButton.contentDescription = description
+        }
+
+        private fun updateActions(binding: ListControlsHeaderBinding) {
+            val sort = binding.sortButton.isVisible
+            val date = binding.historyDateJumpButton.isVisible
+            binding.listControlsActions.isVisible = sort || date
+            binding.listControlsActionSpacer.isVisible = sort && !date
+        }
+
+        @JvmStatic
+        fun effectiveSelection(saved: String, enabled: Boolean): String = if (enabled) saved else ""
+    }
+}

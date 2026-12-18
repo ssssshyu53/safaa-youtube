@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:title="@string/settings_category_downloads_title">
+    <org.schabi.newpipe.download.schedule.DownloadWindowPreference
+        android:key="download_window_settings"
+        android:title="@string/download_window_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceCategory
+        android:title="@string/download_progress_notification_settings"
+        app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            android:key="download_progress_individual_notifications"
+            android:defaultValue="true"
+            android:title="@string/download_progress_individual_title"
+            android:summary="@string/download_progress_individual_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+        <ListPreference
+            android:key="download_progress_lockscreen"
+            android:defaultValue="private"
+            android:entries="@array/download_progress_lockscreen_entries"
+            android:entryValues="@array/download_progress_lockscreen_values"
+            android:title="@string/download_progress_lockscreen_title"
+            app:iconSpaceReserved="false"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <SwitchPreferenceCompat
+        android:key="prefer_downloaded_copies"
+        android:defaultValue="true"
+        android:title="@string/prefer_downloaded_copies_title"
+        android:summary="@string/prefer_downloaded_copies_summary"
+        app:singleLineTitle="false" app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:key="download_embed_audio_artwork"
+        android:defaultValue="false"
+        android:title="@string/download_embed_audio_artwork_title"
+        android:summary="@string/download_embed_audio_artwork_summary"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/downloads_storage_ask"
+        android:summary="@string/downloads_storage_ask_summary"
+        android:title="@string/downloads_storage_ask_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/storage_use_saf"
+        android:summary="@string/downloads_storage_use_saf_summary"
+        android:title="@string/downloads_storage_use_saf_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <Preference
+        android:dialogTitle="@string/download_path_dialog_title"
+        android:key="@string/download_path_video_key"
+        android:summary="@string/download_path_summary"
+        android:title="@string/download_path_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <Preference
+        android:dialogTitle="@string/download_path_audio_dialog_title"
+        android:key="@string/download_path_audio_key"
+        android:summary="@string/download_path_audio_summary"
+        android:title="@string/download_path_audio_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/default_file_charset_value"
+        android:entries="@array/settings_filename_charset_name"
+        android:entryValues="@array/settings_filename_charset"
+        android:key="@string/settings_file_charset_key"
+        android:title="@string/settings_file_charset_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        android:defaultValue="@string/settings_file_replacement_character_default_value"
+        android:key="@string/settings_file_replacement_character_key"
+        android:summary="@string/settings_file_replacement_character_summary"
+        android:title="@string/settings_file_replacement_character_title"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <ListPreference
+        android:defaultValue="@string/downloads_maximum_retry_default"
+        android:entries="@array/downloads_maximum_retry_list"
+        android:entryValues="@array/downloads_maximum_retry_list"
+        android:key="@string/downloads_maximum_retry"
+        android:summary="@string/max_retry_desc"
+        android:title="@string/max_retry_msg"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="@string/downloads_cross_network"
+        android:summary="@string/pause_downloads_on_mobile_desc"
+        android:title="@string/pause_downloads_on_mobile"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="@string/downloads_queue_limit"
+        android:summary="@string/enable_queue_limit_desc"
+        android:title="@string/enable_queue_limit"
+        app:singleLineTitle="false"
+        app:iconSpaceReserved="false" />
+
+    <PreferenceCategory android:title="@string/automatic_downloads" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            android:key="automatic_downloads_enabled"
+            android:defaultValue="false"
+            android:title="@string/automatic_downloads"
+            android:summary="@string/automatic_download_instructions"
+            app:iconSpaceReserved="false" app:singleLineTitle="false" />
+        <SwitchPreferenceCompat
+            android:key="automatic_downloads_wifi_only"
+            android:defaultValue="true"
+            android:title="@string/automatic_download_wifi_only"
+            app:iconSpaceReserved="false" />
+        <Preference android:key="automatic_download_channels"
+            android:title="@string/automatic_download_channels" app:iconSpaceReserved="false" />
+        <Preference android:key="automatic_download_status"
+            android:title="@string/automatic_download_status_title"
+            android:selectable="false" app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+    <PreferenceCategory
+        android:title="@string/external_downloader_title">
+        <SwitchPreferenceCompat
+            android:key="external_downloader_enabled"
+            android:defaultValue="false"
+            android:title="@string/external_downloader_title"
+            android:summary="@string/external_downloader_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+        <EditTextPreference
+            android:key="external_downloader_package"
+            android:defaultValue=""
+            android:dependency="external_downloader_enabled"
+            android:title="@string/external_downloader_package_title"
+            android:dialogMessage="@string/external_downloader_package_help"
+            app:useSimpleSummaryProvider="true"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+    </PreferenceCategory>
+</PreferenceScreen>

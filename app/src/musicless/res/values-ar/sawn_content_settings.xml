@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sawn_show_youtube_explore">إظهار خلاصات الاستكشاف في يوتيوب</string>
+    <string name="sawn_hide_youtube_shorts">إخفاء مقاطع يوتيوب القصيرة في البحث والمقاطع ذات الصلة</string>
+</resources>

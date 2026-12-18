@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(__dirname, "..");
-const repoRoot = path.resolve(extRoot, "..");
 const distDir = path.join(extRoot, "dist");
 const publicDir = path.join(extRoot, "public");
 
@@ -26,19 +25,13 @@ function copyRecursive(src, dest) {
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
-// 1. Copy public static assets (manifest, locales, icons, html, css, DNR rules)
+// 1. Copy public static assets (manifest, locales, icons, bundled ONNX models, html, css, DNR rules)
 copyRecursive(publicDir, distDir);
-
-// 2. Copy shared verified ONNX visual models from Android assets (zero git duplication)
-const androidAssets = path.join(repoRoot, "app", "src", "main", "assets");
-const modelsDest = path.join(distDir, "models");
-fs.mkdirSync(modelsDest, { recursive: true });
-for (const modelName of ["nudenet_320n.onnx", "genderage.onnx"]) {
-  const srcModel = path.join(androidAssets, modelName);
-  if (!fs.existsSync(srcModel)) {
-    throw new Error(`Missing required ONNX model asset: ${srcModel}`);
+for (const modelName of ["yunet.onnx", "nudenet_320n.onnx", "genderage.onnx"]) {
+  const modelDest = path.join(distDir, "models", modelName);
+  if (!fs.existsSync(modelDest)) {
+    throw new Error(`Missing required ONNX model asset: ${modelDest}`);
   }
-  fs.copyFileSync(srcModel, path.join(modelsDest, modelName));
 }
 
 // 3. Copy required onnxruntime-web WASM & loader files (JSEP WebGPU+WASM + SIMD WASM only)

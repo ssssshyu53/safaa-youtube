@@ -1,0 +1,21 @@
+Cover people
+
+Analysis and EGL rendering ported from the NewTube Musicless prototype, commit 0d4cad15.
+The idea and model choices follow Naqi by Haitham Assoli:
+https://github.com/haithamassoli/NaqiHalalVideoFilter
+
+All four models are downloaded unchanged from:
+https://github.com/yshalsager/newtube-musicless/releases/download/musicless-models-v1
+
+YuNet: OpenCV Zoo, MIT. See LICENSE-YuNet.
+genderage: InsightFace buffalo_s, non-commercial research use. See LICENSE-genderage.
+This model is used for gender votes in the Women and Men modes.
+YOLO11n-seg: Ultralytics YOLO11n-seg, exported at 320x320, AGPL-3.0.
+See LICENSE-yolo11n-seg.
+nsfw_mnv2_140_int8: GantMan nsfw_model, Naqi's int8 build, MIT. See LICENSE-nsfw.
+
+SHA-256 of the unpacked models:
+8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  yunet.onnx
+4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb  genderage.onnx
+8689867958005c6e8a0362524f1bcfb8029f0e5e5b16ef83d37e66eea4513b68  yolo11n-seg.onnx
+6070dd6da875025b4c8df960a3a46dff583fb2bf8a499e214f98a8984674bba9  nsfw_mnv2_140_int8.onnx

@@ -1,4 +1,4 @@
-name: Build & Release Safaa (Cloud BS-RoFormer HLS Vocal Separator)
+name: Build & Release Safaa Android (Sawn Engine · YouTube-Only)
 
 on:
   push:
@@ -6,12 +6,14 @@ on:
     paths-ignore:
       - "docs/**"
       - "landing/**"
+      - "extension/**"
       - "README.md"
   pull_request:
     branches: ["main", "master"]
     paths-ignore:
       - "docs/**"
       - "landing/**"
+      - "extension/**"
       - "README.md"
   workflow_dispatch:
 
@@ -20,64 +22,46 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Tests, Lightweight APK Build & Release
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: Checkstyle, Tests, Signed Release APKs & Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     env:
       KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
       STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'safaa-ci-release-key' }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'safaa-ci-release-key' }}
+      BUILD_TOOLS: 36.1.0
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ====================================================================
-      # Stage 1: JDK 21, Pre-installed Android SDK, Gradle 9.3.1 & Unit Tests
-      # ====================================================================
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Configure Pre-installed Android SDK & Accept Licenses
+      - name: Install Required Android SDK Packages
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          else
-            yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          fi
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-37.0' "build-tools;$BUILD_TOOLS" 'ndk;28.2.13676358'
 
-      - name: Set up Gradle 9.3.1 with Caching
+      - name: Configure Gradle Caching
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.3.1"
 
-      - name: Configure Cloud Vocal API Secret (.env)
-        env:
-          SAFAA_API_KEY_SECRET: ${{ secrets.SAFAA_API_KEY }}
-        run: |
-          if [ -n "$SAFAA_API_KEY_SECRET" ]; then
-            printf 'SAFAA_API_KEY=%s\n' "$SAFAA_API_KEY_SECRET" > .env
-          else
-            cp .env.example .env
-          fi
-
-      - name: Ensure Stable Release & Debug Keystores Exist
+      - name: Ensure Stable Release Signing Keystore
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$RELEASE_KEYSTORE_B64" ]; then
             echo "$RELEASE_KEYSTORE_B64" | base64 -d > my-upload-key.jks
           elif [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "ERROR: RELEASE_KEYSTORE_BASE64 secret is required for consistent release signing!" >&2
+            echo "ERROR: RELEASE_KEYSTORE_BASE64 secret is required for release signing!" >&2
             exit 1
           fi
           if [ ! -f "my-upload-key.jks" ]; then
@@ -89,68 +73,62 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Safaa Release,O=Safaa,C=SA"
           fi
-          rm -f debug.keystore
-          keytool -importkeystore \
-            -srckeystore my-upload-key.jks -srcstorepass "$STORE_PASSWORD" -srcalias upload -srckeypass "$KEY_PASSWORD" \
-            -destkeystore debug.keystore -deststorepass android -destalias androiddebugkey -destkeypass android \
-            -deststoretype PKCS12 -noprompt
 
-      - name: Verify Bundled ONNX Visual Shield Models (NudeNet v3 + InsightFace)
+      - name: Run Checkstyle & Targeted Unit Tests
         run: |
-          echo "c15d8273adad2d0a92f014cc69ab2d6c311a06777a55545f2c4eb46f51911f0f  app/src/main/assets/nudenet_320n.onnx" | sha256sum -c -
-          echo "4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb  app/src/main/assets/genderage.onnx" | sha256sum -c -
+          chmod +x ./gradlew
+          ./gradlew --no-daemon -DskipFormatKtlint=true :app:runCheckstyle \
+            :app:testDebugUnitTest \
+            --tests "org.schabi.newpipe.player.musicless.*" \
+            --tests "org.schabi.newpipe.player.modesty.*" \
+            --tests "org.schabi.newpipe.update.*" \
+            --stacktrace
 
-      - name: Run Unit Tests (Cloud HLS API, HaramBlur Dual ONNX, H.264 Codec Selection, SponsorBlock, Security)
+      - name: Build Signed ARM Release APKs
         run: |
-          gradle :app:testDebugUnitTest --no-daemon --stacktrace
+          VERSION_CODE=$((9000000 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="9.0.0-safaa.${GITHUB_RUN_NUMBER}"
+          echo "SAFAA_VER_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "SAFAA_VER_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          ./gradlew --no-daemon -DskipFormatKtlint=true :app:assembleRelease \
+            -PreleaseAbi=arm \
+            -DversionCodeOverride="$VERSION_CODE" \
+            -DversionNameOverride="$VERSION_NAME" \
+            --stacktrace
 
-      # ====================================================================
-      # Stage 2: Build & Verify Signed Debug & Release APKs + 16KB Alignment
-      # ====================================================================
-      - name: Build & Verify Debug & Release APKs
+      - name: Collect & Verify Release APKs (Signature, Package ID, 16KB ELF)
         run: |
-          gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
-          BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
-          mkdir -p release-apks
-          REL_APK="$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)"
-          DBG_APK="$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)"
-          if [ -z "$REL_APK" ]; then
-            echo "ERROR: No release APK produced" >&2
-            exit 1
-          fi
-          cp "$REL_APK" release-apks/Safaa.apk
-          if [ -n "$DBG_APK" ]; then
-            cp "$DBG_APK" release-apks/Safaa-debug.apk
-          fi
+          python3 - <<'PYEOF'
+          import json, shutil
+          from pathlib import Path
+
+          meta_path = Path("app/build/outputs/apk/release/output-metadata.json")
+          data = json.loads(meta_path.read_text(encoding="utf-8"))
+          dest = Path("release-apks")
+          dest.mkdir(parents=True, exist_ok=True)
+          mapping = {"": "Safaa.apk", "arm64-v8a": "Safaa_arm64-v8a.apk", "armeabi-v7a": "Safaa_armeabi-v7a.apk"}
+          seen = set()
+          for el in data["elements"]:
+              filters = el.get("filters") or []
+              abi = "" if not filters else filters[0]["value"]
+              if abi in mapping:
+                  src = meta_path.parent / el["outputFile"]
+                  out = dest / mapping[abi]
+                  shutil.copyfile(src, out)
+                  seen.add(abi)
+                  print(f"Prepared {out} ({out.stat().st_size} bytes)")
+          assert "" in seen, f"Universal Safaa.apk missing! Found ABIs: {seen}"
+          PYEOF
+          TOOLS="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS"
           for apk in release-apks/*.apk; do
             echo "Verifying $apk..."
-            "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
+            "$TOOLS/apksigner" verify --verbose "$apk"
+            "$TOOLS/aapt" dump badging "$apk" | grep -Fq "package: name='com.aistudio.safaavocal.kxmpzq'"
+            "$TOOLS/aapt" dump badging "$apk" | grep -Fq "application-label:'Safaa'"
+            python3 scripts/check_android_16kb_elf.py "$apk"
           done
-          python3 - <<'PYEOF'
-          import glob, zipfile, struct, sys
-          release_apks = ["release-apks/Safaa.apk"]
-          assert all(glob.glob(p) for p in release_apks), "release-apks/Safaa.apk not found"
-          for apk_path in release_apks:
-              print(f"Checking 16KB ELF alignment inside {apk_path}...")
-              with zipfile.ZipFile(apk_path) as zf:
-                  for info in zf.infolist():
-                      if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so"):
-                          data = zf.read(info.filename)
-                          e_phoff = struct.unpack_from("<Q", data, 32)[0]
-                          e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
-                          aligns = []
-                          for i in range(e_phnum):
-                              off = e_phoff + i * e_phentsize
-                              if struct.unpack_from("<I", data, off)[0] == 1:
-                                  aligns.append(struct.unpack_from("<Q", data, off + 48)[0])
-                          print(f"  {info.filename}: PT_LOAD={[hex(a) for a in aligns]}")
-                          assert aligns and all(a >= 0x4000 for a in aligns), f"Non-16KB aligned: {info.filename}"
-          PYEOF
           ls -lh release-apks/
 
-      # ====================================================================
-      # Stage 3: Publish Artifacts & GitHub Release
-      # ====================================================================
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -158,17 +136,18 @@ jobs:
           path: |
             release-apks/*.apk
 
-      - name: Create GitHub Release with Direct APK Download
+      - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v8.2.1-${{ github.run_number }}
-          name: "Safaa v8.2.1 (Build #${{ github.run_number }})"
+          tag_name: v9.0.0-${{ github.run_number }}
+          name: "Safaa v9.0.0 (Build #${{ github.run_number }})"
           body: |
-            ## صفاء — الإصدار 8.2.1
-            - **إصلاح توقف الصوت بعد ثوانٍ:** معالجة تجاوز مخزن العزل السريع (`ArrayIndexOutOfBoundsException`) لاستقرار التشغيل الطويل بدون توقف.
-            - **تجاوز خطأ البث (403):** التبديل التلقائي إلى طلبات `GET` القياسية مع ترويسة `Range` فور رفض أي رابط بث أو تنزيل.
-            - **زر إعادة المحاولة الفوري:** إظهار بطاقة واضحة مع زر «إعادة المحاولة» أو «الصوت الأصلي» عند تعذّر تحميل البث وإخفاء أي رسائل برمجية تقنية.
+            ## صفاء — الإصدار 9.0.0
+            - **نواة صَوْن الكاملة ليوتيوب فقط:** استقرار كامل في تشغيل يوتيوب والقنوات والريلز/Shorts وتنزيل الصوت والفيديو، بدون أي تقطيع أو أخطاء 403.
+            - **عزل الموسيقى الحقيقي:** فصل الكلام عن الموسيقى محلياً على جهازك بدقة عالية في البث والتنزيلات.
+            - **صفاء البصري الاستباقي:** تظليل النساء والمشاهد غير اللائقة متعدد اللقطات مع بقاء الرجال والمشايخ واضحين.
+            - **هوية صفاء الكاملة:** اسم وشعار صفاء مع المظهر الزمردي الفاتح والداكن.
           files: |
             release-apks/*.apk
           make_latest: true

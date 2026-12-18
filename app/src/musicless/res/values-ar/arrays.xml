@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- strings.xml -->
+    <string-array name="aislist_warn_behavior_entries">
+        <item>تجاهل</item>
+        <item>وضع علامة فقط</item>
+        <item>التحذير قبل التشغيل</item>
+        <item>إخفاء</item>
+    </string-array>
+    <string-array name="comment_archive_limit_labels">
+        <item>100 تعليق</item>
+        <item>300 تعليق</item>
+        <item>500 تعليق</item>
+        <item>1٬000 تعليق</item>
+    </string-array>
+
+    <!-- background_feed.xml -->
+    <string-array name="background_feed_interval_entries">
+        <item>15 دقيقة</item>
+        <item>30 دقيقة</item>
+        <item>ساعة واحدة</item>
+        <item>3 ساعات</item>
+        <item>6 ساعات</item>
+        <item>12 ساعة</item>
+    </string-array>
+
+    <!-- fullscreen_orientation_options.xml -->
+    <string-array name="fullscreen_orientation_entries">
+        <item>تلقائي (مطابقة اتجاه الفيديو)</item>
+        <item>ملء الشاشة عموديًا</item>
+        <item>ملء الشاشة أفقيًا</item>
+    </string-array>
+
+    <!-- learning_difficulty_strings.xml -->
+    <string-array name="learning_difficulty_labels">
+        <item>بلا تقييم</item>
+        <item>سهل</item>
+        <item>متوسط</item>
+        <item>صعب</item>
+    </string-array>
+    <string-array name="learning_difficulty_modes">
+        <item>متوقفة</item>
+        <item>على هذا الجهاز فقط</item>
+        <item>المزامنة مع الأجهزة الموثوقة</item>
+    </string-array>
+
+    <!-- local_playlist_sort.xml -->
+    <string-array name="local_playlist_sort_entries">
+        <item>ترتيب قائمة التشغيل</item>
+        <item>عكس ترتيب قائمة التشغيل (آخر ما أُضيف أولًا)</item>
+        <item>الأكثر مشاهدة أولًا</item>
+        <item>الأحدث نشرًا أولًا</item>
+        <item>الأقدم نشرًا أولًا</item>
+        <item>الأقصر أولًا</item>
+        <item>الأطول أولًا</item>
+    </string-array>
+
+    <!-- mobile_features.xml -->
+    <string-array name="automatic_backup_intervals">
+        <item>متوقف</item>
+        <item>يوميًا</item>
+        <item>أسبوعيًا</item>
+    </string-array>
+
+    <!-- player_controls_timeout.xml -->
+    <string-array name="player_controls_timeout_entries">
+        <item>افتراضي</item>
+        <item>5 ثوانٍ</item>
+        <item>10 ثوانٍ</item>
+        <item>15 ثانية</item>
+        <item>أبدًا</item>
+    </string-array>
+
+    <!-- profile_transfer.xml -->
+    <string-array name="profile_transfer_types">
+        <item>الاشتراكات</item>
+        <item>قوائم التشغيل المحلية</item>
+        <item>قوائم التشغيل المضافة إلى العلامات المرجعية</item>
+        <item>مجموعات الخلاصة</item>
+        <item>عمليات البحث المحفوظة</item>
+        <item>سجل المشاهدة</item>
+        <item>تقدّم التشغيل</item>
+        <item>سجل البحث</item>
+        <item>جلسات الدراسة</item>
+    </string-array>
+
+    <!-- smart_playlists.xml -->
+    <string-array name="smart_playlist_watch">
+        <item>أي حالة مشاهدة</item>
+        <item>لم يُشاهَد</item>
+        <item>شُوهِد جزئيًا</item>
+    </string-array>
+
+    <!-- sponsorblock_contributions.xml -->
+    <string-array name="sb_contribution_categories">
+        <item>ترويج مدفوع</item>
+        <item>فاصل أو مقدمة</item>
+        <item>بطاقات النهاية أو أسماء المشاركين</item>
+        <item>تذكير بالتفاعل</item>
+        <item>ترويج غير مدفوع أو ترويج ذاتي</item>
+        <item>جزء بلا موسيقى</item>
+        <item>لمحة مسبقة أو ملخص</item>
+        <item>حشو</item>
+        <item>لحظة بارزة</item>
+    </string-array>
+
+    <!-- theme_pack_strings.xml -->
+    <string-array name="theme_pack_presets">
+        <item>الغابة</item>
+        <item>المحيط</item>
+        <item>منتصف الليل</item>
+        <item>أسطوانة زجاجية</item>
+        <item>زجاج</item>
+    </string-array>
+</resources>
