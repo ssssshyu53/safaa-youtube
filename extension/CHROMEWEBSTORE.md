@@ -76,5 +76,6 @@ Arabic
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.1.0 | 2026-12-18 | Smart dedicated face detection + gender/age verification with regional person masking and pixel-exact video alignment (eliminates false positives on men/scholars). | Draft |
 | 1.0.1 | 2026-12-18 | Direct YouTube Web Audio vocal isolation, auto-activation on open YouTube tabs, expanded 2026 thumbnail scanning, official model download redirect permissions, and custom Arabic font switcher. | Draft |
 | 1.0.0 | 2026-12-18 | Initial Manifest V3 desktop release with local vocal isolation, visual shield, ad blocking, SponsorBlock, and accessible RTL Popup + Side Panel. | Draft |

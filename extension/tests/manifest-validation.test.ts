@@ -39,6 +39,7 @@ describe("Chrome Extension MV3 Build Validation", () => {
   });
 
   it("includes bundled ONNX visual shield models, ORT wasm files, and DNR ruleset", () => {
+    expect(fs.existsSync(path.join(distDir, "models", "yunet.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "models", "nudenet_320n.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "models", "genderage.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "audio", "vocal-worklet.js"))).toBe(true);

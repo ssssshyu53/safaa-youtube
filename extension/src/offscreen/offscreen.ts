@@ -10,15 +10,23 @@ import {
   strengthToExponent,
 } from "../audio/spleeter-dsp";
 import { decodeStereoInt16Base64, encodeStereoInt16Base64 } from "../shared/pcm-codec";
-import type { SafaaSettings, VisualAnalysisResult } from "../shared/types";
+import type { NormalizedBox, SafaaSettings, VisualAnalysisResult } from "../shared/types";
 import {
   decodeYoloV8Output,
-  evaluateVisualShield,
+  extractExplicitNsfwBoxes,
   GENDERAGE_INPUT_SIZE,
   NUDENET_INPUT_SIZE,
-  type NudeNetDetection,
   softmaxFemaleProbability,
 } from "../vision/nudenet-decoder";
+import {
+  decodeYuNetOutputs,
+  evaluateSmartVisualShield,
+  filterValidFaces,
+  type VerifiedFaceGender,
+  YUNET_DEFAULT_SCORE,
+  YUNET_SIDE,
+  YUNET_STRIDES,
+} from "../vision/yunet-decoder";
 import {
   areSpleeterModelsReady,
   downloadAndCacheSpleeterModels,
@@ -30,6 +38,7 @@ ort.env.wasm.wasmPaths = chrome.runtime.getURL("ort/");
 ort.env.wasm.numThreads = 1;
 ort.env.wasm.simd = true;
 
+let yuNetSession: ort.InferenceSession | null = null;
 let nudeNetSession: ort.InferenceSession | null = null;
 let genderAgeSession: ort.InferenceSession | null = null;
 let visionInitPromise: Promise<void> | null = null;
@@ -55,7 +64,7 @@ let downloadingModels = false;
 const hannWindow = buildPeriodicHannWindow(SPLEETER_FFT);
 
 async function ensureVisionSessions(): Promise<void> {
-  if (nudeNetSession && genderAgeSession) return;
+  if (yuNetSession && nudeNetSession && genderAgeSession) return;
   if (visionInitPromise) return visionInitPromise;
   visionInitPromise = (async () => {
     try {
@@ -63,12 +72,16 @@ async function ensureVisionSessions(): Promise<void> {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",
       };
-      const [nnBytes, gaBytes] = await Promise.all([
+      const [ynBytes, nnBytes, gaBytes] = await Promise.all([
+        fetch(chrome.runtime.getURL("models/yunet.onnx")).then((r) => r.arrayBuffer()),
         fetch(chrome.runtime.getURL("models/nudenet_320n.onnx")).then((r) => r.arrayBuffer()),
         fetch(chrome.runtime.getURL("models/genderage.onnx")).then((r) => r.arrayBuffer()),
       ]);
-      nudeNetSession = await ort.InferenceSession.create(nnBytes, opts);
-      genderAgeSession = await ort.InferenceSession.create(gaBytes, opts);
+      [yuNetSession, nudeNetSession, genderAgeSession] = await Promise.all([
+        ort.InferenceSession.create(ynBytes, opts),
+        ort.InferenceSession.create(nnBytes, opts),
+        ort.InferenceSession.create(gaBytes, opts),
+      ]);
     } catch (err) {
       visionInitPromise = null;
       throw err;
@@ -115,116 +128,162 @@ async function analyzeImageBitmap(
   settings: Pick<SafaaSettings, "visualStrictness" | "nsfwEnabled">,
 ): Promise<VisualAnalysisResult> {
   await ensureVisionSessions();
-  if (!nudeNetSession || !genderAgeSession) {
+  if (!yuNetSession || !nudeNetSession || !genderAgeSession) {
     return { shouldBlur: false, fullFrame: false, reason: "غير جاهز", boxes: [] };
   }
 
   const srcW = Math.max(1, bitmap.width);
   const srcH = Math.max(1, bitmap.height);
   const maxSide = Math.max(srcW, srcH);
-  const destW = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcW / maxSide) * NUDENET_INPUT_SIZE)));
-  const destH = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcH / maxSide) * NUDENET_INPUT_SIZE)));
 
-  const canvas = new OffscreenCanvas(NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) {
+  // 1. YuNet dedicated face detection (640x640 top-left BGR 0..255)
+  const ynScale = YUNET_SIDE / maxSide;
+  const ynW = Math.max(1, Math.min(YUNET_SIDE, Math.round(srcW * ynScale)));
+  const ynH = Math.max(1, Math.min(YUNET_SIDE, Math.round(srcH * ynScale)));
+  const ynCanvas = new OffscreenCanvas(YUNET_SIDE, YUNET_SIDE);
+  const ynCtx = ynCanvas.getContext("2d", { willReadFrequently: true });
+  if (!ynCtx) {
     return { shouldBlur: false, fullFrame: false, reason: "خطأ سياق", boxes: [] };
   }
+  ynCtx.fillStyle = "#000000";
+  ynCtx.fillRect(0, 0, YUNET_SIDE, YUNET_SIDE);
+  ynCtx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, ynW, ynH);
+  const ynRgba = ynCtx.getImageData(0, 0, YUNET_SIDE, YUNET_SIDE).data;
 
-  ctx.fillStyle = "#000000";
-  ctx.fillRect(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
-  ctx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, destW, destH);
-  const rgba = ctx.getImageData(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE).data;
-
-  const planeSize = NUDENET_INPUT_SIZE * NUDENET_INPUT_SIZE;
-  const nnInput = new Float32Array(3 * planeSize);
-  const inv255 = 1 / 255;
-  for (let i = 0; i < planeSize; i++) {
+  const ynPlane = YUNET_SIDE * YUNET_SIDE;
+  const ynInput = new Float32Array(3 * ynPlane);
+  for (let i = 0; i < ynPlane; i++) {
     const o = i * 4;
-    nnInput[i] = rgba[o] * inv255;
-    nnInput[planeSize + i] = rgba[o + 1] * inv255;
-    nnInput[2 * planeSize + i] = rgba[o + 2] * inv255;
+    ynInput[i] = ynRgba[o + 2]; // B
+    ynInput[ynPlane + i] = ynRgba[o + 1]; // G
+    ynInput[2 * ynPlane + i] = ynRgba[o]; // R
   }
 
-  const nnTensor = new ort.Tensor("float32", nnInput, [1, 3, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE]);
-  const inputName = nudeNetSession.inputNames[0] ?? "images";
-  const results = await nudeNetSession.run({ [inputName]: nnTensor });
-  const outTensor = results[nudeNetSession.outputNames[0]];
-  const dims = outTensor.dims;
-  const channels = Number(dims[1] ?? 22);
-  const anchors = Number(dims[2] ?? 2100);
-  const flatOutput = outTensor.data as Float32Array;
-  nnTensor.dispose();
+  const ynTensor = new ort.Tensor("float32", ynInput, [1, 3, YUNET_SIDE, YUNET_SIDE]);
+  const ynInName = yuNetSession.inputNames[0] ?? "input";
+  const ynOut = await yuNetSession.run({ [ynInName]: ynTensor });
+  ynTensor.dispose();
 
-  const detections = decodeYoloV8Output(flatOutput, channels, anchors, srcW, srcH, 0.22, 0.45);
-  const faceFemaleScores = new Map<NudeNetDetection, number>();
+  const clsByStride = YUNET_STRIDES.map((s) => ynOut[`cls_${s}`].data as Float32Array);
+  const objByStride = YUNET_STRIDES.map((s) => ynOut[`obj_${s}`].data as Float32Array);
+  const boxByStride = YUNET_STRIDES.map((s) => ynOut[`bbox_${s}`].data as Float32Array);
 
-  // Cross-verify face detections with InsightFace genderage.onnx (96x96 raw RGB 0..255, 1.5x context crop)
-  const cropCanvas = new OffscreenCanvas(GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
-  const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
-  const gaInputName = genderAgeSession.inputNames[0] ?? "data";
+  const scoreThresh = settings.visualStrictness === "strict" ? 0.52 : YUNET_DEFAULT_SCORE;
+  const rawFaces = decodeYuNetOutputs(clsByStride, objByStride, boxByStride, ynW, ynH, scoreThresh);
+  const validFaces = filterValidFaces(rawFaces, srcW, srcH, scoreThresh).slice(0, 8);
 
-  for (const det of detections) {
-    if (!det.meta.isFemaleFace && !det.meta.isMaleFace) continue;
-    if (!cropCtx) continue;
-    const bw = Math.max(1, (det.right - det.left) * srcW);
-    const bh = Math.max(1, (det.bottom - det.top) * srcH);
-    const cropSide = Math.max(bw, bh) * 1.5;
-    const cx = ((det.left + det.right) * 0.5) * srcW;
-    const cy = ((det.top + det.bottom) * 0.5) * srcH;
-
-    const rawLeft = cx - cropSide * 0.5;
-    const rawTop = cy - cropSide * 0.5;
-    const rawRight = cx + cropSide * 0.5;
-    const rawBottom = cy + cropSide * 0.5;
-
-    const cLeft = Math.max(0, Math.min(srcW, rawLeft));
-    const cTop = Math.max(0, Math.min(srcH, rawTop));
-    const cRight = Math.max(cLeft + 1, Math.min(srcW, rawRight));
-    const cBottom = Math.max(cTop + 1, Math.min(srcH, rawBottom));
-
-    const scale = GENDERAGE_INPUT_SIZE / cropSide;
-    cropCtx.fillStyle = "#000000";
-    cropCtx.fillRect(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
-    cropCtx.drawImage(
-      bitmap,
-      cLeft,
-      cTop,
-      cRight - cLeft,
-      cBottom - cTop,
-      (cLeft - rawLeft) * scale,
-      (cTop - rawTop) * scale,
-      (cRight - cLeft) * scale,
-      (cBottom - cTop) * scale,
-    );
-
-    const cropData = cropCtx.getImageData(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE).data;
+  // 2. Run InsightFace GenderAge on EVERY valid detected face (96x96 RGB 0..255, 1.5x context crop)
+  const facesWithGender: VerifiedFaceGender[] = [];
+  if (validFaces.length > 0) {
+    const cropCanvas = new OffscreenCanvas(GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
+    const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
+    const gaInputName = genderAgeSession.inputNames[0] ?? "data";
     const gaPlane = GENDERAGE_INPUT_SIZE * GENDERAGE_INPUT_SIZE;
-    const gaInput = new Float32Array(3 * gaPlane);
-    for (let i = 0; i < gaPlane; i++) {
-      const o = i * 4;
-      gaInput[i] = cropData[o];
-      gaInput[gaPlane + i] = cropData[o + 1];
-      gaInput[2 * gaPlane + i] = cropData[o + 2];
-    }
-    const gaTensor = new ort.Tensor("float32", gaInput, [1, 3, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE]);
-    const gaOutMap = await genderAgeSession.run({ [gaInputName]: gaTensor });
-    const gaData = gaOutMap[genderAgeSession.outputNames[0]].data as Float32Array;
-    gaTensor.dispose();
 
-    if (gaData.length >= 2) {
-      faceFemaleScores.set(det, softmaxFemaleProbability(gaData[0], gaData[1]));
+    for (const face of validFaces) {
+      if (!cropCtx) continue;
+      const bw = Math.max(1, (face.right - face.left) * srcW);
+      const bh = Math.max(1, (face.bottom - face.top) * srcH);
+      const cropSide = Math.max(bw, bh) * 1.5;
+      const cx = (face.left + face.right) * 0.5 * srcW;
+      const cy = (face.top + face.bottom) * 0.5 * srcH;
+
+      const rawLeft = cx - cropSide * 0.5;
+      const rawTop = cy - cropSide * 0.5;
+      const rawRight = cx + cropSide * 0.5;
+      const rawBottom = cy + cropSide * 0.5;
+
+      const cLeft = Math.max(0, Math.min(srcW, rawLeft));
+      const cTop = Math.max(0, Math.min(srcH, rawTop));
+      const cRight = Math.max(cLeft + 1, Math.min(srcW, rawRight));
+      const cBottom = Math.max(cTop + 1, Math.min(srcH, rawBottom));
+
+      const scale = GENDERAGE_INPUT_SIZE / cropSide;
+      cropCtx.fillStyle = "#000000";
+      cropCtx.fillRect(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE);
+      cropCtx.drawImage(
+        bitmap,
+        cLeft,
+        cTop,
+        cRight - cLeft,
+        cBottom - cTop,
+        (cLeft - rawLeft) * scale,
+        (cTop - rawTop) * scale,
+        (cRight - cLeft) * scale,
+        (cBottom - cTop) * scale,
+      );
+
+      const cropData = cropCtx.getImageData(0, 0, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE).data;
+      const gaInput = new Float32Array(3 * gaPlane);
+      for (let i = 0; i < gaPlane; i++) {
+        const o = i * 4;
+        gaInput[i] = cropData[o];
+        gaInput[gaPlane + i] = cropData[o + 1];
+        gaInput[2 * gaPlane + i] = cropData[o + 2];
+      }
+      const gaTensor = new ort.Tensor("float32", gaInput, [1, 3, GENDERAGE_INPUT_SIZE, GENDERAGE_INPUT_SIZE]);
+      const gaOutMap = await genderAgeSession.run({ [gaInputName]: gaTensor });
+      const gaData = gaOutMap[genderAgeSession.outputNames[0]].data as Float32Array;
+      gaTensor.dispose();
+
+      if (gaData.length >= 3) {
+        facesWithGender.push({
+          face,
+          femaleProb: softmaxFemaleProbability(gaData[0], gaData[1]),
+          age: Math.round(gaData[2] * 100),
+        });
+      }
     }
   }
 
-  return evaluateVisualShield(detections, faceFemaleScores, settings.visualStrictness, settings.nsfwEnabled);
+  // 3. Optional explicit exposed-NSFW scan using NudeNet v3 (ignores covered bodies so men/sheikhs stay safe)
+  let explicitBoxes: NormalizedBox[] = [];
+  if (settings.nsfwEnabled) {
+    const destW = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcW / maxSide) * NUDENET_INPUT_SIZE)));
+    const destH = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcH / maxSide) * NUDENET_INPUT_SIZE)));
+    const nnCanvas = new OffscreenCanvas(NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
+    const nnCtx = nnCanvas.getContext("2d", { willReadFrequently: true });
+    if (nnCtx) {
+      nnCtx.fillStyle = "#000000";
+      nnCtx.fillRect(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE);
+      nnCtx.drawImage(bitmap, 0, 0, srcW, srcH, 0, 0, destW, destH);
+      const rgba = nnCtx.getImageData(0, 0, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE).data;
+      const planeSize = NUDENET_INPUT_SIZE * NUDENET_INPUT_SIZE;
+      const nnInput = new Float32Array(3 * planeSize);
+      const inv255 = 1 / 255;
+      for (let i = 0; i < planeSize; i++) {
+        const o = i * 4;
+        nnInput[i] = rgba[o] * inv255;
+        nnInput[planeSize + i] = rgba[o + 1] * inv255;
+        nnInput[2 * planeSize + i] = rgba[o + 2] * inv255;
+      }
+      const nnTensor = new ort.Tensor("float32", nnInput, [1, 3, NUDENET_INPUT_SIZE, NUDENET_INPUT_SIZE]);
+      const nnInName = nudeNetSession.inputNames[0] ?? "images";
+      const results = await nudeNetSession.run({ [nnInName]: nnTensor });
+      const outTensor = results[nudeNetSession.outputNames[0]];
+      const dims = outTensor.dims;
+      const dets = decodeYoloV8Output(
+        outTensor.data as Float32Array,
+        Number(dims[1] ?? 22),
+        Number(dims[2] ?? 2100),
+        srcW,
+        srcH,
+        0.3,
+        0.45,
+      );
+      nnTensor.dispose();
+      explicitBoxes = extractExplicitNsfwBoxes(dets, settings.visualStrictness);
+    }
+  }
+
+  return evaluateSmartVisualShield(facesWithGender, explicitBoxes, settings.visualStrictness, settings.nsfwEnabled);
 }
 
 async function analyzeThumbnailUrl(
   url: string,
   settings: Pick<SafaaSettings, "visualStrictness" | "nsfwEnabled">,
 ): Promise<VisualAnalysisResult> {
-  const cacheKey = `${url}|${settings.visualStrictness}|${settings.nsfwEnabled ? 1 : 0}`;
+  const cacheKey = `v2|${url}|${settings.visualStrictness}|${settings.nsfwEnabled ? 1 : 0}`;
   const cached = thumbResultCache.get(cacheKey);
   if (cached) return cached;
 

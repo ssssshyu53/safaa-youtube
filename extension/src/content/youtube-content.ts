@@ -360,11 +360,12 @@ if (!window.__safaaExtLoaded) {
   let sponsorSegments: SponsorSegment[] = [];
   const skippedUuids = new Set<string>();
 
+  const lastThumbResult = new WeakMap<HTMLImageElement, VisualAnalysisResult>();
   let overlayCanvas: HTMLCanvasElement | null = null;
   let frameCanvas: HTMLCanvasElement | null = null;
   let frameInFlight = false;
   let lastFrameCheckMs = 0;
-  let lastHoldUntilMs = 0;
+  let consecutiveSafeFrames = 0;
   let lastBoxes: NormalizedBox[] = [];
   let lastFullFrame = false;
 
@@ -430,10 +431,53 @@ if (!window.__safaaExtLoaded) {
     );
   };
 
+  const getThumbHost = (img: HTMLImageElement): HTMLElement | null => {
+    return (
+      (img.closest("ytd-thumbnail, yt-thumbnail-view-model, a#thumbnail") as HTMLElement | null) ??
+      img.parentElement
+    );
+  };
+
+  const removeRegionMasks = (img: HTMLImageElement): void => {
+    const host = getThumbHost(img);
+    host?.querySelectorAll(".safaa-ext-region-mask").forEach((el) => el.remove());
+  };
+
+  const applyRegionalMasks = (img: HTMLImageElement, boxes: NormalizedBox[]): void => {
+    const host = getThumbHost(img);
+    if (!host) return;
+    if (getComputedStyle(host).position === "static") {
+      host.style.position = "relative";
+    }
+    removeRegionMasks(img);
+    const hostRect = host.getBoundingClientRect();
+    const imgRect = img.getBoundingClientRect();
+    const baseLeft = imgRect.width > 0 ? imgRect.left - hostRect.left : 0;
+    const baseTop = imgRect.height > 0 ? imgRect.top - hostRect.top : 0;
+    const baseW = imgRect.width > 0 ? imgRect.width : hostRect.width;
+    const baseH = imgRect.height > 0 ? imgRect.height : hostRect.height;
+
+    const styleModifier =
+      settings.coverStyle === "pixelate"
+        ? "safaa-ext-region-mask--pixelate"
+        : settings.coverStyle === "solid"
+        ? "safaa-ext-region-mask--solid"
+        : "safaa-ext-region-mask--blur";
+
+    for (const box of boxes) {
+      const mask = document.createElement("div");
+      mask.className = `safaa-ext-region-mask ${styleModifier}`;
+      mask.setAttribute("aria-hidden", "true");
+      mask.style.left = `${baseLeft + box.left * baseW}px`;
+      mask.style.top = `${baseTop + box.top * baseH}px`;
+      mask.style.width = `${Math.max(16, (box.right - box.left) * baseW)}px`;
+      mask.style.height = `${Math.max(16, (box.bottom - box.top) * baseH)}px`;
+      host.appendChild(mask);
+    }
+  };
+
   const ensureRevealButton = (img: HTMLImageElement, reason: string): void => {
-    const host = img.closest(
-      "ytd-thumbnail, yt-thumbnail-view-model, a#thumbnail, yt-lockup-view-model",
-    ) as HTMLElement | null;
+    const host = getThumbHost(img);
     if (!host) return;
     let btn = host.querySelector<HTMLButtonElement>(".safaa-ext-reveal-btn");
     if (!btn) {
@@ -448,11 +492,17 @@ if (!window.__safaaExtLoaded) {
         const revealed = manualRevealSet.has(img);
         if (revealed) {
           manualRevealSet.delete(img);
-          img.classList.add(veilClassForStyle(settings.coverStyle));
+          const res = lastThumbResult.get(img);
+          if (res?.fullFrame || !res?.boxes.length) {
+            img.classList.add(veilClassForStyle(settings.coverStyle));
+          } else {
+            applyRegionalMasks(img, res.boxes);
+          }
           btn!.textContent = "محجوب · عرض";
         } else {
           manualRevealSet.add(img);
           clearVeilClasses(img);
+          removeRegionMasks(img);
           btn!.textContent = "حجب";
         }
       });
@@ -461,9 +511,7 @@ if (!window.__safaaExtLoaded) {
   };
 
   const removeRevealButton = (img: HTMLImageElement): void => {
-    const host = img.closest(
-      "ytd-thumbnail, yt-thumbnail-view-model, a#thumbnail, yt-lockup-view-model",
-    ) as HTMLElement | null;
+    const host = getThumbHost(img);
     host?.querySelector(".safaa-ext-reveal-btn")?.remove();
   };
 
@@ -528,15 +576,23 @@ if (!window.__safaaExtLoaded) {
         img.classList.remove("safaa-ext-pending");
         if (!settings.visualShieldEnabled || manualRevealSet.has(img)) {
           clearVeilClasses(img);
+          removeRegionMasks(img);
           removeRevealButton(img);
           return;
         }
         if (resp?.ok && resp.result?.shouldBlur) {
+          lastThumbResult.set(img, resp.result);
           clearVeilClasses(img);
-          img.classList.add(veilClassForStyle(settings.coverStyle));
+          if (resp.result.fullFrame || resp.result.boxes.length === 0) {
+            removeRegionMasks(img);
+            img.classList.add(veilClassForStyle(settings.coverStyle));
+          } else {
+            applyRegionalMasks(img, resp.result.boxes);
+          }
           ensureRevealButton(img, resp.result.reason);
         } else {
           clearVeilClasses(img);
+          removeRegionMasks(img);
           removeRevealButton(img);
         }
       });
@@ -592,15 +648,51 @@ if (!window.__safaaExtLoaded) {
     }
   };
 
-  const ensureVideoOverlayCanvas = (playerEl: Element): HTMLCanvasElement => {
-    if (overlayCanvas && overlayCanvas.isConnected && overlayCanvas.parentElement === playerEl) {
-      return overlayCanvas;
+  const calculateFittedVideoRect = (
+    playerEl: Element,
+    video: HTMLVideoElement,
+  ): { left: number; top: number; width: number; height: number } => {
+    const playerRect = playerEl.getBoundingClientRect();
+    const vidRect = video.getBoundingClientRect();
+    const boxW = Math.max(2, vidRect.width || playerRect.width);
+    const boxH = Math.max(2, vidRect.height || playerRect.height);
+    const aspect =
+      video.videoWidth > 0 && video.videoHeight > 0 ? video.videoWidth / video.videoHeight : boxW / boxH;
+
+    let fittedW = boxW;
+    let fittedH = boxW / aspect;
+    if (fittedH > boxH) {
+      fittedH = boxH;
+      fittedW = boxH * aspect;
     }
-    const c = document.createElement("canvas");
-    c.className = "safaa-ext-video-canvas";
-    c.setAttribute("aria-hidden", "true");
-    playerEl.appendChild(c);
-    overlayCanvas = c;
+    const left = vidRect.left - playerRect.left + (boxW - fittedW) * 0.5;
+    const top = vidRect.top - playerRect.top + (boxH - fittedH) * 0.5;
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.max(2, Math.round(fittedW)),
+      height: Math.max(2, Math.round(fittedH)),
+    };
+  };
+
+  const ensureVideoOverlayCanvas = (playerEl: Element, video: HTMLVideoElement): HTMLCanvasElement => {
+    let c = overlayCanvas;
+    if (!c || !c.isConnected || c.parentElement !== playerEl) {
+      c = document.createElement("canvas");
+      c.className = "safaa-ext-video-canvas";
+      c.setAttribute("aria-hidden", "true");
+      playerEl.appendChild(c);
+      overlayCanvas = c;
+    }
+    const rect = calculateFittedVideoRect(playerEl, video);
+    c.style.left = `${rect.left}px`;
+    c.style.top = `${rect.top}px`;
+    c.style.width = `${rect.width}px`;
+    c.style.height = `${rect.height}px`;
+    if (c.width !== rect.width || c.height !== rect.height) {
+      c.width = rect.width;
+      c.height = rect.height;
+    }
     return c;
   };
 
@@ -662,13 +754,11 @@ if (!window.__safaaExtLoaded) {
     }
 
     for (const box of boxes) {
-      const padX = (box.right - box.left) * 0.14;
-      const padY = (box.bottom - box.top) * 0.14;
-      const left = Math.max(0, box.left - padX) * w;
-      const top = Math.max(0, box.top - padY) * h;
-      const right = Math.min(1, box.right + padX) * w;
-      const bottom = Math.min(1, box.bottom + padY) * h;
-      paintRegion(left, top, Math.max(8, right - left), Math.max(8, bottom - top));
+      const left = Math.max(0, box.left) * w;
+      const top = Math.max(0, box.top) * h;
+      const right = Math.min(1, box.right) * w;
+      const bottom = Math.min(1, box.bottom) * h;
+      paintRegion(left, top, Math.max(12, right - left), Math.max(12, bottom - top));
     }
   };
 
@@ -677,9 +767,12 @@ if (!window.__safaaExtLoaded) {
     const video = document.querySelector<HTMLVideoElement>("video.html5-main-video");
     if (!player || !video) return;
 
-    const canvas = ensureVideoOverlayCanvas(player);
+    const canvas = ensureVideoOverlayCanvas(player, video);
     const channel = getCurrentChannelName();
     if (!settings.visualShieldEnabled || (channel && isChannelTrusted(settings, channel))) {
+      consecutiveSafeFrames = 0;
+      lastBoxes = [];
+      lastFullFrame = false;
       drawVideoVeilOverlay(canvas, [], false);
       return;
     }
@@ -687,10 +780,10 @@ if (!window.__safaaExtLoaded) {
     if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
 
     const now = performance.now();
-    if (now < lastHoldUntilMs) {
+    if (lastBoxes.length > 0 || lastFullFrame) {
       drawVideoVeilOverlay(canvas, lastBoxes, lastFullFrame);
     }
-    if (!force && (frameInFlight || now - lastFrameCheckMs < 330)) return;
+    if (!force && (frameInFlight || now - lastFrameCheckMs < 220)) return;
     if (video.paused && !force) return;
 
     frameInFlight = true;
@@ -713,14 +806,18 @@ if (!window.__safaaExtLoaded) {
 
       if (resp?.ok && resp.result) {
         if (resp.result.shouldBlur) {
+          consecutiveSafeFrames = 0;
           lastBoxes = resp.result.boxes;
           lastFullFrame = resp.result.fullFrame;
-          lastHoldUntilMs = performance.now() + 650;
           drawVideoVeilOverlay(canvas, lastBoxes, lastFullFrame);
-        } else if (performance.now() >= lastHoldUntilMs) {
-          lastBoxes = [];
-          lastFullFrame = false;
-          drawVideoVeilOverlay(canvas, [], false);
+        } else {
+          // HaramBlur-style 3-frame hysteresis prevents flicker across cuts and rapid motion
+          consecutiveSafeFrames++;
+          if (consecutiveSafeFrames >= 3) {
+            lastBoxes = [];
+            lastFullFrame = false;
+            drawVideoVeilOverlay(canvas, [], false);
+          }
         }
       }
     } catch {
@@ -841,6 +938,7 @@ if (!window.__safaaExtLoaded) {
     if (!settings.visualShieldEnabled) {
       for (const img of document.querySelectorAll<HTMLImageElement>(THUMB_SELECTOR)) {
         clearVeilClasses(img);
+        removeRegionMasks(img);
         removeRevealButton(img);
       }
       if (overlayCanvas) {
@@ -892,7 +990,7 @@ if (!window.__safaaExtLoaded) {
       handlePlaybackTick();
       audioEngine.tickTelemetry();
       void sampleActiveVideoFrame(false);
-    }, 340);
+    }, 220);
 
     window.setInterval(() => {
       observeAllThumbnails();

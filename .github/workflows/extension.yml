@@ -57,10 +57,10 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: extension-v1.0.1-${{ github.run_number }}
-          name: "Safaa Desktop Extension v1.0.1 (Build #${{ github.run_number }})"
+          tag_name: extension-v1.1.0-${{ github.run_number }}
+          name: "Safaa Desktop Extension v1.1.0 (Build #${{ github.run_number }})"
           body: |
-            ## صفاء للكمبيوتر — إضافة كروم / إيدج / بريف (v1.0.1)
+            ## صفاء للكمبيوتر — إضافة كروم / إيدج / بريف (v1.1.0)
             - **عزل الموسيقى الفوري:** فصل الصوت البشري وإزالة الموسيقى مباشرة على التبويب مع خيار العزل العميق عالي الدقة.
             - **صفاء البصري:** تظليل الصور والمقاطع التي تحوي نساءً أو مشاهد غير لائقة محلياً على جهازك.
             - **منع الإعلانات وتخطي الرعاة:** إزالة لافتات وإعلانات يوتيوب وتخطي مقاطع الرعاة مع زر تراجع فوري.

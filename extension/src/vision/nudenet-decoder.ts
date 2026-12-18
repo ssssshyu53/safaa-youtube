@@ -238,3 +238,37 @@ export function evaluateVisualShield(
     boxes,
   };
 }
+
+const EXPLICIT_EXPOSED_LABELS = new Set<string>([
+  "FEMALE_BREAST_EXPOSED",
+  "FEMALE_GENITALIA_EXPOSED",
+  "BUTTOCKS_EXPOSED",
+  "ANUS_EXPOSED",
+  "MALE_GENITALIA_EXPOSED",
+]);
+
+/**
+ * Extracts strictly explicit exposed awrah regions from NudeNet v3 detections so clothed men's
+ * shirts or sheikhs' robes never trigger false positives.
+ */
+export function extractExplicitNsfwBoxes(
+  detections: readonly NudeNetDetection[],
+  strictness: VisualStrictness,
+): NormalizedBox[] {
+  const thresh = strictness === "strict" ? 0.35 : strictness === "low" ? 0.58 : 0.45;
+  const boxes: NormalizedBox[] = [];
+  for (const det of detections) {
+    if (EXPLICIT_EXPOSED_LABELS.has(det.meta.label) && det.score >= thresh) {
+      boxes.push({
+        left: det.left,
+        top: det.top,
+        right: det.right,
+        bottom: det.bottom,
+        kind: "nsfw",
+        label: det.meta.label,
+        score: det.score,
+      });
+    }
+  }
+  return boxes;
+}
