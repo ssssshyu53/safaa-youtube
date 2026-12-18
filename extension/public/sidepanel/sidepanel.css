@@ -32,7 +32,7 @@ body {
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+  font-family: var(--font-sans);
   line-height: 1.5;
   padding: 16px;
 }

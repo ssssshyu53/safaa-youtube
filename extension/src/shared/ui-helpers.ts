@@ -1,7 +1,11 @@
-import type { ThemeMode } from "./types";
+import type { FontFamilyId, ThemeMode } from "./types";
 
 export function applyTheme(theme: ThemeMode): void {
   document.documentElement.setAttribute("data-theme", theme);
+}
+
+export function applyFontFamily(fontFamily: FontFamilyId): void {
+  document.documentElement.setAttribute("data-font", fontFamily);
 }
 
 export async function safeSendMessage<T = Record<string, unknown>>(

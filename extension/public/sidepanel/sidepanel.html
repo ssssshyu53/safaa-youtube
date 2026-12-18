@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="ar" dir="rtl" data-theme="dark">
+<html lang="ar" dir="rtl" data-theme="dark" data-font="ibm_plex">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="لوحة تحكم صفاء للكمبيوتر — إدارة عزل الموسيقى والحجب البصري والقنوات الموثوقة والإحصائيات." />
     <title>صفاء — لوحة التحكم الجانبية</title>
     <link rel="icon" type="image/png" href="../icons/icon-32.png" />
+    <link rel="stylesheet" href="../shared/fonts.css" />
     <link rel="stylesheet" href="./sidepanel.css" />
   </head>
   <body>
@@ -192,6 +193,21 @@
         </form>
 
         <ul id="sp-channels-list" class="sp-channel-list" aria-label="قائمة القنوات الموثوقة"></ul>
+      </section>
+
+      <!-- Appearance & Arabic Font Switcher -->
+      <section class="sp-card" aria-labelledby="sp-h-appearance">
+        <h2 id="sp-h-appearance" class="sp-section-title">المظهر ونوع الخط</h2>
+        <p class="sp-muted">اختر الخط العربي المريح لعينيك ويُطبّق فوراً على النوافذ والقوائم.</p>
+        <div class="sp-meter-wrap">
+          <label for="sp-font-family" class="sp-field-label">نوع الخط</label>
+          <select id="sp-font-family" class="sp-select">
+            <option value="ibm_plex">IBM Plex Arabic (عصري — افتراضي)</option>
+            <option value="cairo">خط القاهرة (Cairo — واضح وعريض)</option>
+            <option value="tajawal">خط تجوّل (Tajawal — ناعم ومريح)</option>
+            <option value="system">خط النظام الافتراضي</option>
+          </select>
+        </div>
       </section>
 
       <!-- Live Protection Counters -->

@@ -5,7 +5,7 @@ import {
   updateSettings,
 } from "../shared/storage";
 import type { AudioMode, CoverStyle, SafaaSessionState, SafaaSettings } from "../shared/types";
-import { applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
+import { applyFontFamily, applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
 
 let currentSettings: SafaaSettings;
 let currentSession: SafaaSessionState;
@@ -28,6 +28,7 @@ function setStatusFeedback(msg: string): void {
 
 function renderUi(): void {
   applyTheme(currentSettings.theme);
+  applyFontFamily(currentSettings.fontFamily);
 
   const themeBtn = document.getElementById("btn-theme");
   if (themeBtn) {

@@ -8,13 +8,14 @@ import {
 import type {
   AudioMode,
   CoverStyle,
+  FontFamilyId,
   SafaaSessionState,
   SafaaSettings,
   SafaaStats,
   SuppressionStrength,
   VisualStrictness,
 } from "../shared/types";
-import { applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
+import { applyFontFamily, applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
 
 let currentSettings: SafaaSettings;
 let currentStats: SafaaStats;
@@ -35,6 +36,10 @@ function setSwitchState(id: string, on: boolean, onLabel = "مفعّل", offLabe
 
 function renderSidePanel(): void {
   applyTheme(currentSettings.theme);
+  applyFontFamily(currentSettings.fontFamily);
+
+  const fontSel = document.getElementById("sp-font-family") as HTMLSelectElement | null;
+  if (fontSel) fontSel.value = currentSettings.fontFamily;
 
   const themeBtn = document.getElementById("sp-theme-btn");
   if (themeBtn) {
@@ -225,6 +230,12 @@ async function initSidePanel(): Promise<void> {
 
   document.getElementById("sp-cover-style")?.addEventListener("change", async (e) => {
     await patchSettings({ coverStyle: (e.target as HTMLSelectElement).value as CoverStyle });
+  });
+
+  document.getElementById("sp-font-family")?.addEventListener("change", async (e) => {
+    const fontFamily = (e.target as HTMLSelectElement).value as FontFamilyId;
+    await patchSettings({ fontFamily });
+    setLiveStatus("تم تحديث نوع الخط بنجاح");
   });
 
   document.getElementById("sp-nsfw-check")?.addEventListener("change", async (e) => {

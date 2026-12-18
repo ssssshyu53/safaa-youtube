@@ -51,6 +51,28 @@ for (const file of fs.readdirSync(ortSrcDir)) {
   }
 }
 
+// 3b. Copy offline Arabic webfont weights (.woff2) for IBM Plex Sans Arabic, Cairo & Tajawal
+const fontsDestDir = path.join(distDir, "fonts");
+fs.mkdirSync(fontsDestDir, { recursive: true });
+const fontSpecs = [
+  { pkg: "@fontsource/ibm-plex-sans-arabic", prefix: "ibm-plex-sans-arabic", weights: [400, 600, 700] },
+  { pkg: "@fontsource/cairo", prefix: "cairo", weights: [400, 600, 700] },
+  { pkg: "@fontsource/tajawal", prefix: "tajawal", weights: [400, 500, 700] },
+];
+for (const spec of fontSpecs) {
+  const srcFiles = path.join(extRoot, "node_modules", spec.pkg, "files");
+  for (const subset of ["arabic", "latin"]) {
+    for (const weight of spec.weights) {
+      const filename = `${spec.prefix}-${subset}-${weight}-normal.woff2`;
+      const fullSrc = path.join(srcFiles, filename);
+      if (!fs.existsSync(fullSrc)) {
+        throw new Error(`Missing required font file: ${fullSrc}`);
+      }
+      fs.copyFileSync(fullSrc, path.join(fontsDestDir, filename));
+    }
+  }
+}
+
 // 4. Bundle MV3 TypeScript entrypoints with esbuild
 const entryPoints = [
   { in: "src/background/service-worker.ts", out: "background/service-worker.js", format: "esm" },

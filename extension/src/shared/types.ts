@@ -1,4 +1,5 @@
 export type ThemeMode = "dark" | "light";
+export type FontFamilyId = "ibm_plex" | "cairo" | "tajawal" | "system";
 export type AudioMode = "fast_dsp" | "ai_spleeter";
 export type SuppressionStrength = "balanced" | "strong" | "max";
 export type VisualStrictness = "low" | "balanced" | "strict";
@@ -9,6 +10,7 @@ export type ModelCacheStatus = "not_downloaded" | "downloading" | "ready" | "err
 
 export interface SafaaSettings {
   theme: ThemeMode;
+  fontFamily: FontFamilyId;
   audioEnabled: boolean;
   audioMode: AudioMode;
   suppressionStrength: SuppressionStrength;
@@ -42,6 +44,7 @@ export interface SafaaSessionState {
 
 export const DEFAULT_SETTINGS: SafaaSettings = {
   theme: "dark",
+  fontFamily: "ibm_plex",
   audioEnabled: true,
   audioMode: "fast_dsp",
   suppressionStrength: "strong",

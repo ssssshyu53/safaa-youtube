@@ -42,6 +42,12 @@ describe("Chrome Extension MV3 Build Validation", () => {
     expect(fs.existsSync(path.join(distDir, "models", "nudenet_320n.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "models", "genderage.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "audio", "vocal-worklet.js"))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "shared", "fonts.css"))).toBe(true);
+    expect(
+      fs.existsSync(path.join(distDir, "fonts", "ibm-plex-sans-arabic-arabic-400-normal.woff2")),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "fonts", "cairo-arabic-400-normal.woff2"))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "fonts", "tajawal-arabic-400-normal.woff2"))).toBe(true);
     const rules = JSON.parse(
       fs.readFileSync(path.join(distDir, "rules", "youtube-ads.json"), "utf-8"),
     );

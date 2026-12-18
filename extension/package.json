@@ -11,6 +11,9 @@
     "zip": "node scripts/zip-extension.mjs"
   },
   "dependencies": {
+    "@fontsource/cairo": "^5.3.1",
+    "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
+    "@fontsource/tajawal": "^5.3.1",
     "onnxruntime-web": "^1.21.0"
   },
   "devDependencies": {
