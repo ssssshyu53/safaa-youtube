@@ -1,15 +1,16 @@
-import { SPLEETER_HOP, SPLEETER_FIRST_FRAMES } from "../audio/spleeter-dsp";
+import { SPLEETER_STEP_SAMPLES } from "../audio/spleeter-dsp";
 import { decodeStereoInt16Base64, encodeStereoInt16Base64 } from "../shared/pcm-codec";
 import { fetchSponsorSegments, type SponsorSegment } from "../shared/sponsorblock";
 import { getSettings, isChannelTrusted } from "../shared/storage";
 import {
   DEFAULT_SETTINGS,
-  type AudioMode,
+  type CoverStyle,
   type NormalizedBox,
   type SafaaSettings,
   type SuppressionStrength,
   type VisualAnalysisResult,
 } from "../shared/types";
+import { computeFrameLumaDiff } from "../vision/yunet-decoder";
 
 declare global {
   interface Window {
@@ -24,26 +25,20 @@ class YouTubeAudioEngine {
   private activeVideo: HTMLVideoElement | null = null;
 
   private bypassGain: GainNode | null = null;
-  private fastGain: GainNode | null = null;
   private aiGain: GainNode | null = null;
-
-  private hpFilter: BiquadFilterNode | null = null;
-  private voicePeak: BiquadFilterNode | null = null;
-  private lpFilter: BiquadFilterNode | null = null;
   private analyser: AnalyserNode | null = null;
   private aiProcessor: ScriptProcessorNode | null = null;
 
   private enabled = true;
-  private mode: AudioMode = "fast_dsp";
   private strength: SuppressionStrength = "strong";
   private aiReady = false;
+  private streamToken = 1;
+  private autoDownloadTriggered = false;
 
-  // Spleeter AI chunk queue
-  private readonly windowFrames = SPLEETER_FIRST_FRAMES * SPLEETER_HOP; // 65536
-  private readonly overlapFrames = 3072;
-  private readonly strideFrames = SPLEETER_FIRST_FRAMES * SPLEETER_HOP - 3072; // 62464
-  private readonly inBufL = new Float32Array(this.windowFrames);
-  private readonly inBufR = new Float32Array(this.windowFrames);
+  // Spleeter 32-frame rolling step buffers (32,768 samples = ~0.743s)
+  private readonly stepSamples = SPLEETER_STEP_SAMPLES;
+  private readonly inBufL = new Float32Array(this.stepSamples);
+  private readonly inBufR = new Float32Array(this.stepSamples);
   private inFilled = 0;
   private outQueueL: Float32Array[] = [];
   private outQueueR: Float32Array[] = [];
@@ -57,26 +52,52 @@ class YouTubeAudioEngine {
     return this.enabled;
   }
 
+  isAiReady(): boolean {
+    return this.aiReady;
+  }
+
+  flushStream(): void {
+    this.streamToken++;
+    this.inFilled = 0;
+    this.outQueueL = [];
+    this.outQueueR = [];
+    this.outOffset = 0;
+    this.aiLastOutputMs = 0;
+    this.applyGraphState();
+  }
+
+  onModelsReady(): void {
+    this.aiReady = true;
+    this.autoDownloadTriggered = false;
+    this.flushStream();
+  }
+
   setConfig(
     enabled: boolean,
-    mode: AudioMode,
     strength: SuppressionStrength,
     aiReady?: boolean,
   ): void {
-    const modeChanged = this.mode !== mode;
+    const enabledChanged = this.enabled !== enabled;
+    const readyChanged = typeof aiReady === "boolean" && this.aiReady !== aiReady;
     this.enabled = enabled;
-    this.mode = mode;
     this.strength = strength;
     if (typeof aiReady === "boolean") {
       this.aiReady = aiReady;
     }
-    if (modeChanged) {
-      this.inFilled = 0;
-      this.outQueueL = [];
-      this.outQueueR = [];
-      this.outOffset = 0;
+    if (enabledChanged || readyChanged) {
+      this.flushStream();
+    } else {
+      this.applyGraphState();
     }
-    this.applyGraphState();
+  }
+
+  requestAutoDownloadIfNeeded(notifyToast: (text: string) => void): void {
+    if (!this.enabled || this.aiReady || this.autoDownloadTriggered) return;
+    this.autoDownloadTriggered = true;
+    notifyToast("جاري تجهيز ملفات عزل الموسيقى الذكي لأول مرة...");
+    void chrome.runtime.sendMessage({ type: "ENSURE_SPLEETER_DOWNLOAD" }).catch(() => {
+      this.autoDownloadTriggered = false;
+    });
   }
 
   attachToVideo(video: HTMLVideoElement): void {
@@ -91,8 +112,14 @@ class YouTubeAudioEngine {
           this.applyGraphState();
         }
       });
+      video.addEventListener("seeked", () => {
+        this.flushStream();
+      });
     }
-    this.activeVideo = video;
+    if (this.activeVideo !== video) {
+      this.activeVideo = video;
+      this.flushStream();
+    }
     if (this.enabled && !video.paused) {
       this.ensureGraph(video);
       this.applyGraphState();
@@ -107,57 +134,23 @@ class YouTubeAudioEngine {
       return;
     }
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx({ sampleRate: 44100 });
       const source = ctx.createMediaElementSource(video);
 
       const bypassGain = ctx.createGain();
-      const fastGain = ctx.createGain();
       const aiGain = ctx.createGain();
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
 
-      // Fast Mid-Side vocal extractor: averages L+R with 0.5 weights to cancel stereo instrumentation
-      const splitter = ctx.createChannelSplitter(2);
-      const midMerger = ctx.createGain();
-      midMerger.gain.value = 0.55;
-      splitter.connect(midMerger, 0);
-      splitter.connect(midMerger, 1);
-
-      const hpFilter = ctx.createBiquadFilter();
-      hpFilter.type = "highpass";
-      hpFilter.frequency.value = 130;
-      hpFilter.Q.value = 0.85;
-
-      const voicePeak = ctx.createBiquadFilter();
-      voicePeak.type = "peaking";
-      voicePeak.frequency.value = 1950;
-      voicePeak.Q.value = 0.85;
-      voicePeak.gain.value = 4.5;
-
-      const lpFilter = ctx.createBiquadFilter();
-      lpFilter.type = "lowpass";
-      lpFilter.frequency.value = 4500;
-      lpFilter.Q.value = 0.7;
-
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -24;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 3.5;
-
+      // Clean bypass path (untouched original audio — zero telephone EQ)
       source.connect(bypassGain);
+      bypassGain.connect(analyser);
       bypassGain.connect(ctx.destination);
 
-      source.connect(splitter);
-      midMerger.connect(hpFilter);
-      hpFilter.connect(voicePeak);
-      voicePeak.connect(lpFilter);
-      lpFilter.connect(compressor);
-      compressor.connect(fastGain);
-      fastGain.connect(analyser);
-      fastGain.connect(ctx.destination);
-
-      // ScriptProcessor hook for optional AI Spleeter chunks
+      // ScriptProcessor collecting 32-frame steps for real Spleeter neural separation
       const aiProcessor = ctx.createScriptProcessor(4096, 2, 2);
       aiProcessor.onaudioprocess = (ev) => {
         const inL = ev.inputBuffer.getChannelData(0);
@@ -165,7 +158,7 @@ class YouTubeAudioEngine {
         const outL = ev.outputBuffer.getChannelData(0);
         const outR = ev.outputBuffer.getChannelData(1);
 
-        if (!this.enabled || this.mode !== "ai_spleeter" || !this.aiReady) {
+        if (!this.enabled || !this.aiReady) {
           outL.fill(0);
           outR.fill(0);
           return;
@@ -176,13 +169,16 @@ class YouTubeAudioEngine {
           this.inBufL[this.inFilled] = inL[i];
           this.inBufR[this.inFilled] = inR[i];
           this.inFilled++;
-          if (this.inFilled === this.windowFrames) {
+          if (this.inFilled === this.stepSamples) {
             if (this.aiInFlight < 2) {
-              this.submitSpleeterChunk(this.inBufL.slice(0), this.inBufR.slice(0));
+              this.submitSpleeterStep(
+                this.inBufL.slice(0),
+                this.inBufR.slice(0),
+                this.streamToken,
+                ctx.sampleRate,
+              );
             }
-            this.inBufL.copyWithin(0, this.strideFrames, this.windowFrames);
-            this.inBufR.copyWithin(0, this.strideFrames, this.windowFrames);
-            this.inFilled = this.overlapFrames;
+            this.inFilled = 0;
           }
         }
 
@@ -213,20 +209,21 @@ class YouTubeAudioEngine {
       this.source = source;
       this.activeVideo = video;
       this.bypassGain = bypassGain;
-      this.fastGain = fastGain;
       this.aiGain = aiGain;
-      this.hpFilter = hpFilter;
-      this.voicePeak = voicePeak;
-      this.lpFilter = lpFilter;
       this.analyser = analyser;
       this.aiProcessor = aiProcessor;
       this.telemetryBins = new Uint8Array(analyser.frequencyBinCount);
     } catch {
-      // Fallback safely if browser blocks attaching twice
+      // Safely ignore if Web Audio graph already attached to element
     }
   }
 
-  private submitSpleeterChunk(left: Float32Array, right: Float32Array): void {
+  private submitSpleeterStep(
+    left: Float32Array,
+    right: Float32Array,
+    token: number,
+    sampleRate: number,
+  ): void {
     this.aiInFlight++;
     const pcmBase64 = encodeStereoInt16Base64(left, right);
     void chrome.runtime
@@ -234,13 +231,15 @@ class YouTubeAudioEngine {
         type: "PROCESS_SPLEETER_CHUNK",
         pcmBase64,
         strength: this.strength,
+        token,
+        sampleRate,
       })
-      .then((res: { ok?: boolean; pcmBase64?: string } | undefined) => {
-        if (res?.ok && res.pcmBase64) {
-          const decoded = decodeStereoInt16Base64(res.pcmBase64);
-          this.outQueueL.push(decoded.left);
-          this.outQueueR.push(decoded.right);
-        }
+      .then((res: { ok?: boolean; pcmBase64?: string; token?: number } | undefined) => {
+        if (!res?.ok || !res.pcmBase64) return;
+        if (typeof res.token === "number" && res.token !== this.streamToken) return;
+        const decoded = decodeStereoInt16Base64(res.pcmBase64);
+        this.outQueueL.push(decoded.left);
+        this.outQueueR.push(decoded.right);
       })
       .catch(() => {})
       .finally(() => {
@@ -270,38 +269,31 @@ class YouTubeAudioEngine {
     if (this.enabled && video && !this.source) {
       this.ensureGraph(video);
     }
-    if (!this.ctx || !this.bypassGain || !this.fastGain || !this.aiGain) return;
+    if (!this.ctx || !this.bypassGain || !this.aiGain) return;
 
     if (this.enabled && this.ctx.state === "suspended") {
       void this.ctx.resume();
     }
 
-    if (this.hpFilter && this.voicePeak && this.lpFilter) {
-      if (this.strength === "max") {
-        this.hpFilter.frequency.value = 155;
-        this.voicePeak.gain.value = 5.5;
-        this.lpFilter.frequency.value = 3700;
-      } else if (this.strength === "strong") {
-        this.hpFilter.frequency.value = 130;
-        this.voicePeak.gain.value = 4.5;
-        this.lpFilter.frequency.value = 4400;
-      } else {
-        this.hpFilter.frequency.value = 95;
-        this.voicePeak.gain.value = 3.0;
-        this.lpFilter.frequency.value = 6000;
-      }
-    }
-
     const aiStreaming =
       this.enabled &&
-      this.mode === "ai_spleeter" &&
       this.aiReady &&
-      performance.now() - this.aiLastOutputMs < 1800;
+      performance.now() - this.aiLastOutputMs < 1500;
 
     const t = this.ctx.currentTime;
-    this.bypassGain.gain.setTargetAtTime(this.enabled ? 0 : 1, t, 0.03);
-    this.fastGain.gain.setTargetAtTime(this.enabled && !aiStreaming ? 1.15 : 0, t, 0.04);
-    this.aiGain.gain.setTargetAtTime(aiStreaming ? 1.15 : 0, t, 0.04);
+    if (!this.enabled || !this.aiReady) {
+      // Untouched original audio when off or waiting for one-time model download
+      this.bypassGain.gain.setTargetAtTime(1.0, t, 0.03);
+      this.aiGain.gain.setTargetAtTime(0.0, t, 0.03);
+    } else if (aiStreaming) {
+      // Pure Spleeter separated vocals
+      this.bypassGain.gain.setTargetAtTime(0.0, t, 0.04);
+      this.aiGain.gain.setTargetAtTime(1.05, t, 0.04);
+    } else {
+      // Gentle clean attenuation during initial 0.74s Spleeter buffer warm-up
+      this.bypassGain.gain.setTargetAtTime(0.18, t, 0.03);
+      this.aiGain.gain.setTargetAtTime(0.0, t, 0.03);
+    }
   }
 
   tickTelemetry(): void {
@@ -333,7 +325,7 @@ class YouTubeAudioEngine {
       sum += this.telemetryBins[i];
     }
     const level = Math.min(1, (sum / (this.telemetryBins.length * 140)) * 1.4);
-    const aiStreaming = this.mode === "ai_spleeter" && this.aiReady && now - this.aiLastOutputMs < 1800;
+    const aiStreaming = this.aiReady && now - this.aiLastOutputMs < 1500;
     void chrome.runtime
       .sendMessage({
         type: "PAGE_AUDIO_TELEMETRY",
@@ -352,22 +344,29 @@ if (!window.__safaaExtLoaded) {
   const audioEngine = new YouTubeAudioEngine();
   const manualRevealSet = new WeakSet<HTMLImageElement>();
   const scannedUrls = new WeakMap<HTMLImageElement, string>();
-  const inFlightThumbUrls = new Set<string>();
-  const pendingDomQueue: HTMLImageElement[] = [];
-  let rafScheduled = false;
+  const queuedImgs = new WeakSet<HTMLImageElement>();
+  const pendingThumbQueue: HTMLImageElement[] = [];
+  let thumbPumpRunning = false;
 
   let activeVideoId = "";
   let sponsorSegments: SponsorSegment[] = [];
   const skippedUuids = new Set<string>();
 
   const lastThumbResult = new WeakMap<HTMLImageElement, VisualAnalysisResult>();
+  const observedVideos = new WeakSet<HTMLVideoElement>();
   let overlayCanvas: HTMLCanvasElement | null = null;
   let frameCanvas: HTMLCanvasElement | null = null;
+  let diffCanvas: HTMLCanvasElement | null = null;
+  let prevDiffRgba: Uint8ClampedArray | null = null;
   let frameInFlight = false;
   let lastFrameCheckMs = 0;
+  let lastOnnxRunMs = 0;
+  let lastNsfwMs = 0;
   let consecutiveSafeFrames = 0;
   let lastBoxes: NormalizedBox[] = [];
+  let lastShouldBlur = false;
   let lastFullFrame = false;
+  let videoRevealOverride = false;
 
   const THUMB_SELECTOR = [
     "ytd-thumbnail img",
@@ -416,10 +415,16 @@ if (!window.__safaaExtLoaded) {
     return chEl?.innerText?.trim() ?? "";
   };
 
-  const veilClassForStyle = (style: SafaaSettings["coverStyle"]): string => {
+  const veilClassForStyle = (style: CoverStyle): string => {
     if (style === "pixelate") return "safaa-ext-veiled-pixelate";
     if (style === "solid") return "safaa-ext-veiled-solid";
     return "safaa-ext-veiled-blur";
+  };
+
+  const videoVeilClassForStyle = (style: CoverStyle): string => {
+    if (style === "pixelate") return "safaa-ext-video-pixelate";
+    if (style === "solid") return "safaa-ext-video-solid";
+    return "safaa-ext-video-blur";
   };
 
   const clearVeilClasses = (img: HTMLImageElement): void => {
@@ -428,6 +433,15 @@ if (!window.__safaaExtLoaded) {
       "safaa-ext-veiled-blur",
       "safaa-ext-veiled-pixelate",
       "safaa-ext-veiled-solid",
+    );
+  };
+
+  const clearVideoBlurClasses = (video: HTMLVideoElement | null): void => {
+    if (!video) return;
+    video.classList.remove(
+      "safaa-ext-video-blur",
+      "safaa-ext-video-pixelate",
+      "safaa-ext-video-solid",
     );
   };
 
@@ -441,39 +455,6 @@ if (!window.__safaaExtLoaded) {
   const removeRegionMasks = (img: HTMLImageElement): void => {
     const host = getThumbHost(img);
     host?.querySelectorAll(".safaa-ext-region-mask").forEach((el) => el.remove());
-  };
-
-  const applyRegionalMasks = (img: HTMLImageElement, boxes: NormalizedBox[]): void => {
-    const host = getThumbHost(img);
-    if (!host) return;
-    if (getComputedStyle(host).position === "static") {
-      host.style.position = "relative";
-    }
-    removeRegionMasks(img);
-    const hostRect = host.getBoundingClientRect();
-    const imgRect = img.getBoundingClientRect();
-    const baseLeft = imgRect.width > 0 ? imgRect.left - hostRect.left : 0;
-    const baseTop = imgRect.height > 0 ? imgRect.top - hostRect.top : 0;
-    const baseW = imgRect.width > 0 ? imgRect.width : hostRect.width;
-    const baseH = imgRect.height > 0 ? imgRect.height : hostRect.height;
-
-    const styleModifier =
-      settings.coverStyle === "pixelate"
-        ? "safaa-ext-region-mask--pixelate"
-        : settings.coverStyle === "solid"
-        ? "safaa-ext-region-mask--solid"
-        : "safaa-ext-region-mask--blur";
-
-    for (const box of boxes) {
-      const mask = document.createElement("div");
-      mask.className = `safaa-ext-region-mask ${styleModifier}`;
-      mask.setAttribute("aria-hidden", "true");
-      mask.style.left = `${baseLeft + box.left * baseW}px`;
-      mask.style.top = `${baseTop + box.top * baseH}px`;
-      mask.style.width = `${Math.max(16, (box.right - box.left) * baseW)}px`;
-      mask.style.height = `${Math.max(16, (box.bottom - box.top) * baseH)}px`;
-      host.appendChild(mask);
-    }
   };
 
   const ensureRevealButton = (img: HTMLImageElement, reason: string): void => {
@@ -492,12 +473,7 @@ if (!window.__safaaExtLoaded) {
         const revealed = manualRevealSet.has(img);
         if (revealed) {
           manualRevealSet.delete(img);
-          const res = lastThumbResult.get(img);
-          if (res?.fullFrame || !res?.boxes.length) {
-            img.classList.add(veilClassForStyle(settings.coverStyle));
-          } else {
-            applyRegionalMasks(img, res.boxes);
-          }
+          img.classList.add(veilClassForStyle(settings.coverStyle));
           btn!.textContent = "محجوب · عرض";
         } else {
           manualRevealSet.add(img);
@@ -550,21 +526,19 @@ if (!window.__safaaExtLoaded) {
     }
     if (!settings.visualShieldEnabled || manualRevealSet.has(img)) {
       clearVeilClasses(img);
+      removeRegionMasks(img);
       removeRevealButton(img);
       return;
     }
     const channel = getCardChannelName(img);
     if (channel && isChannelTrusted(settings, channel)) {
       clearVeilClasses(img);
+      removeRegionMasks(img);
       removeRevealButton(img);
       return;
     }
     if (scannedUrls.get(img) === src) return;
     scannedUrls.set(img, src);
-
-    if (inFlightThumbUrls.has(src)) return;
-    inFlightThumbUrls.add(src);
-    img.classList.add("safaa-ext-pending");
 
     try {
       const resp = (await chrome.runtime.sendMessage({
@@ -573,7 +547,6 @@ if (!window.__safaaExtLoaded) {
       })) as { ok?: boolean; result?: VisualAnalysisResult };
 
       requestAnimationFrame(() => {
-        img.classList.remove("safaa-ext-pending");
         if (!settings.visualShieldEnabled || manualRevealSet.has(img)) {
           clearVeilClasses(img);
           removeRegionMasks(img);
@@ -583,12 +556,9 @@ if (!window.__safaaExtLoaded) {
         if (resp?.ok && resp.result?.shouldBlur) {
           lastThumbResult.set(img, resp.result);
           clearVeilClasses(img);
-          if (resp.result.fullFrame || resp.result.boxes.length === 0) {
-            removeRegionMasks(img);
-            img.classList.add(veilClassForStyle(settings.coverStyle));
-          } else {
-            applyRegionalMasks(img, resp.result.boxes);
-          }
+          removeRegionMasks(img);
+          // Always apply direct GPU CSS veil to thumbnail <img> so 4:3 -> 16:9 crop never drifts
+          img.classList.add(veilClassForStyle(settings.coverStyle));
           ensureRevealButton(img, resp.result.reason);
         } else {
           clearVeilClasses(img);
@@ -597,44 +567,49 @@ if (!window.__safaaExtLoaded) {
         }
       });
     } catch {
-      requestAnimationFrame(() => img.classList.remove("safaa-ext-pending"));
+      // Ignore transient navigation error
+    }
+  };
+
+  // Strict 1-at-a-time sequential thumbnail queue so UI and video never lag
+  const pumpThumbnailQueue = async (): Promise<void> => {
+    if (thumbPumpRunning) return;
+    thumbPumpRunning = true;
+    try {
+      while (pendingThumbQueue.length > 0) {
+        const img = pendingThumbQueue.shift()!;
+        queuedImgs.delete(img);
+        if (!img.isConnected) continue;
+        await analyzeThumbnailElement(img);
+      }
     } finally {
-      inFlightThumbUrls.delete(src);
+      thumbPumpRunning = false;
     }
   };
 
-  const flushThumbnailBatch = (): void => {
-    rafScheduled = false;
-    const batch = pendingDomQueue.splice(0, 12);
-    for (const img of batch) {
-      void analyzeThumbnailElement(img);
-    }
-    if (pendingDomQueue.length > 0) {
-      rafScheduled = true;
-      requestAnimationFrame(flushThumbnailBatch);
-    }
-  };
-
-  const enqueueThumbnail = (img: HTMLImageElement): void => {
+  const enqueueThumbnail = (img: HTMLImageElement, prioritize = false): void => {
     if (!settings.visualShieldEnabled) return;
     const src = img.currentSrc || img.src;
     if (!src || !src.startsWith("http") || scannedUrls.get(img) === src) return;
-    pendingDomQueue.push(img);
-    if (!rafScheduled) {
-      rafScheduled = true;
-      requestAnimationFrame(flushThumbnailBatch);
+    if (queuedImgs.has(img)) return;
+    queuedImgs.add(img);
+    if (prioritize) {
+      pendingThumbQueue.unshift(img);
+    } else {
+      pendingThumbQueue.push(img);
     }
+    void pumpThumbnailQueue();
   };
 
   const thumbIntersectionObserver = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting && entry.target instanceof HTMLImageElement) {
-          enqueueThumbnail(entry.target);
+          enqueueThumbnail(entry.target, true);
         }
       }
     },
-    { rootMargin: "280px 0px" },
+    { rootMargin: "240px 0px" },
   );
 
   const observeAllThumbnails = (): void => {
@@ -642,8 +617,8 @@ if (!window.__safaaExtLoaded) {
     for (const img of imgs) {
       thumbIntersectionObserver.observe(img);
       const r = img.getBoundingClientRect();
-      if (r.width > 0 && r.top < window.innerHeight + 280 && r.bottom > -100) {
-        enqueueThumbnail(img);
+      if (r.width > 0 && r.top < window.innerHeight + 240 && r.bottom > -80) {
+        enqueueThumbnail(img, true);
       }
     }
   };
@@ -696,7 +671,29 @@ if (!window.__safaaExtLoaded) {
     return c;
   };
 
-  const drawVideoVeilOverlay = (
+  const ensureVideoBadge = (playerEl: Element): HTMLButtonElement => {
+    let badge = playerEl.querySelector<HTMLButtonElement>(".safaa-ext-video-badge");
+    if (!badge) {
+      badge = document.createElement("button");
+      badge.type = "button";
+      badge.className = "safaa-ext-video-badge";
+      badge.setAttribute("aria-label", "صفاء البصري يحجب المشهد — اضغط للإظهار أو الإخفاء مؤقتاً");
+      badge.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        videoRevealOverride = !videoRevealOverride;
+        renderVideoShieldState();
+      });
+      playerEl.appendChild(badge);
+    }
+    return badge;
+  };
+
+  const removeVideoBadge = (playerEl: Element | null): void => {
+    playerEl?.querySelector(".safaa-ext-video-badge")?.remove();
+  };
+
+  const drawRegionalOverlay = (
     canvas: HTMLCanvasElement,
     boxes: NormalizedBox[],
     fullFrame: boolean,
@@ -712,7 +709,9 @@ if (!window.__safaaExtLoaded) {
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
 
-    if (!settings.visualShieldEnabled || (boxes.length === 0 && !fullFrame)) return;
+    if (!settings.visualShieldEnabled || videoRevealOverride || (!fullFrame && boxes.length === 0)) {
+      return;
+    }
 
     const paintRegion = (x: number, y: number, rw: number, rh: number) => {
       if (settings.coverStyle === "solid") {
@@ -721,14 +720,15 @@ if (!window.__safaaExtLoaded) {
         return;
       }
       if (settings.coverStyle === "pixelate") {
-        ctx.fillStyle = "rgba(18, 28, 24, 0.88)";
+        ctx.fillStyle = "rgba(18, 28, 24, 0.9)";
         ctx.fillRect(x, y, rw, rh);
         const cell = Math.max(12, Math.round(Math.min(rw, rh) / 6));
         for (let py = y; py < y + rh; py += cell) {
           for (let px = x; px < x + rw; px += cell) {
-            ctx.fillStyle = ((Math.floor(px / cell) + Math.floor(py / cell)) % 2 === 0)
-              ? "rgba(255,255,255,0.08)"
-              : "rgba(0,229,163,0.14)";
+            ctx.fillStyle =
+              (Math.floor(px / cell) + Math.floor(py / cell)) % 2 === 0
+                ? "rgba(255,255,255,0.08)"
+                : "rgba(0,229,163,0.14)";
             ctx.fillRect(px, py, Math.min(cell, x + rw - px), Math.min(cell, y + rh - py));
           }
         }
@@ -743,7 +743,7 @@ if (!window.__safaaExtLoaded) {
         Math.max(rw, rh) * 0.75,
       );
       grad.addColorStop(0, "rgba(15, 22, 19, 0.96)");
-      grad.addColorStop(1, "rgba(15, 22, 19, 0.84)");
+      grad.addColorStop(1, "rgba(15, 22, 19, 0.86)");
       ctx.fillStyle = grad;
       ctx.fillRect(x, y, rw, rh);
     };
@@ -758,8 +758,63 @@ if (!window.__safaaExtLoaded) {
       const top = Math.max(0, box.top) * h;
       const right = Math.min(1, box.right) * w;
       const bottom = Math.min(1, box.bottom) * h;
-      paintRegion(left, top, Math.max(12, right - left), Math.max(12, bottom - top));
+      paintRegion(left, top, Math.max(14, right - left), Math.max(14, bottom - top));
     }
+  };
+
+  const renderVideoShieldState = (): void => {
+    const player = document.querySelector(".html5-video-player");
+    const video = document.querySelector<HTMLVideoElement>("video.html5-main-video");
+    if (!player || !video) return;
+
+    const channel = getCurrentChannelName();
+    const trusted = Boolean(channel && isChannelTrusted(settings, channel));
+    if (!settings.visualShieldEnabled || trusted) {
+      clearVideoBlurClasses(video);
+      removeVideoBadge(player);
+      if (overlayCanvas) drawRegionalOverlay(overlayCanvas, [], false);
+      return;
+    }
+
+    if (!lastShouldBlur) {
+      clearVideoBlurClasses(video);
+      removeVideoBadge(player);
+      if (overlayCanvas) drawRegionalOverlay(overlayCanvas, [], false);
+      return;
+    }
+
+    const badge = ensureVideoBadge(player);
+    badge.textContent = videoRevealOverride ? "إعادة الحجب" : "صفاء البصري · محجوب (عرض)";
+
+    if (videoRevealOverride) {
+      clearVideoBlurClasses(video);
+      if (overlayCanvas) drawRegionalOverlay(overlayCanvas, [], false);
+      return;
+    }
+
+    if (settings.videoCoverMode === "full" || lastFullFrame) {
+      if (overlayCanvas) drawRegionalOverlay(overlayCanvas, [], false);
+      clearVideoBlurClasses(video);
+      video.classList.add(videoVeilClassForStyle(settings.coverStyle));
+    } else {
+      clearVideoBlurClasses(video);
+      const canvas = ensureVideoOverlayCanvas(player, video);
+      drawRegionalOverlay(canvas, lastBoxes, false);
+    }
+  };
+
+  const attachVideoEvents = (video: HTMLVideoElement): void => {
+    if (observedVideos.has(video)) return;
+    observedVideos.add(video);
+    video.addEventListener("loadeddata", () => {
+      prevDiffRgba = null;
+      videoRevealOverride = false;
+      void sampleActiveVideoFrame(true);
+    });
+    video.addEventListener("seeked", () => {
+      prevDiffRgba = null;
+      void sampleActiveVideoFrame(true);
+    });
   };
 
   const sampleActiveVideoFrame = async (force = false): Promise<void> => {
@@ -767,61 +822,100 @@ if (!window.__safaaExtLoaded) {
     const video = document.querySelector<HTMLVideoElement>("video.html5-main-video");
     if (!player || !video) return;
 
-    const canvas = ensureVideoOverlayCanvas(player, video);
+    attachVideoEvents(video);
+
     const channel = getCurrentChannelName();
     if (!settings.visualShieldEnabled || (channel && isChannelTrusted(settings, channel))) {
       consecutiveSafeFrames = 0;
       lastBoxes = [];
+      lastShouldBlur = false;
       lastFullFrame = false;
-      drawVideoVeilOverlay(canvas, [], false);
+      renderVideoShieldState();
       return;
     }
 
     if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
 
+    renderVideoShieldState();
     const now = performance.now();
-    if (lastBoxes.length > 0 || lastFullFrame) {
-      drawVideoVeilOverlay(canvas, lastBoxes, lastFullFrame);
-    }
-    if (!force && (frameInFlight || now - lastFrameCheckMs < 220)) return;
+    if (!force && (frameInFlight || now - lastFrameCheckMs < 180)) return;
     if (video.paused && !force) return;
 
-    frameInFlight = true;
     lastFrameCheckMs = now;
+
+    // Ultra-fast 32x18 frame-diff gate skips static/talking-head frames with zero ONNX overhead
+    if (!diffCanvas) {
+      diffCanvas = document.createElement("canvas");
+      diffCanvas.width = 32;
+      diffCanvas.height = 18;
+    }
+    const dCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
+    let frameDiff = 255;
+    let currDiffCopy: Uint8ClampedArray | null = null;
+    if (dCtx) {
+      dCtx.drawImage(video, 0, 0, 32, 18);
+      const currRgba = dCtx.getImageData(0, 0, 32, 18).data;
+      frameDiff = computeFrameLumaDiff(prevDiffRgba, currRgba);
+      currDiffCopy = new Uint8ClampedArray(currRgba);
+    }
+
+    if (!force && frameDiff < 4.5 && now - lastOnnxRunMs < 1800) {
+      return;
+    }
+
+    frameInFlight = true;
+    lastOnnxRunMs = now;
+    const runNsfw =
+      settings.nsfwEnabled && (force || now - lastNsfwMs >= 3500 || frameDiff > 22);
+    if (runNsfw) {
+      lastNsfwMs = now;
+    }
+
+    const reqTime = video.currentTime;
+    const reqVid = activeVideoId;
+
     try {
       if (!frameCanvas) frameCanvas = document.createElement("canvas");
-      const targetW = 320;
-      const targetH = Math.max(120, Math.round((video.videoHeight / video.videoWidth) * targetW));
+      const targetW = 480;
+      const targetH = Math.max(180, Math.round((video.videoHeight / video.videoWidth) * targetW));
       frameCanvas.width = targetW;
       frameCanvas.height = targetH;
       const fCtx = frameCanvas.getContext("2d");
       if (!fCtx) return;
       fCtx.drawImage(video, 0, 0, targetW, targetH);
-      const dataUrl = frameCanvas.toDataURL("image/jpeg", 0.65);
+      const dataUrl = frameCanvas.toDataURL("image/jpeg", 0.78);
 
       const resp = (await chrome.runtime.sendMessage({
         type: "ANALYZE_VIDEO_FRAME",
         dataUrl,
-      })) as { ok?: boolean; result?: VisualAnalysisResult };
+        runNsfw,
+      })) as { ok?: boolean; skipped?: boolean; result?: VisualAnalysisResult };
 
-      if (resp?.ok && resp.result) {
-        if (resp.result.shouldBlur) {
-          consecutiveSafeFrames = 0;
-          lastBoxes = resp.result.boxes;
-          lastFullFrame = resp.result.fullFrame;
-          drawVideoVeilOverlay(canvas, lastBoxes, lastFullFrame);
-        } else {
-          // HaramBlur-style 3-frame hysteresis prevents flicker across cuts and rapid motion
-          consecutiveSafeFrames++;
-          if (consecutiveSafeFrames >= 3) {
-            lastBoxes = [];
-            lastFullFrame = false;
-            drawVideoVeilOverlay(canvas, [], false);
-          }
+      if (!resp?.ok || resp.skipped || !resp.result) return;
+      if (activeVideoId !== reqVid || Math.abs(video.currentTime - reqTime) > 0.75) {
+        return; // Discard stale frame after seek/navigation
+      }
+      if (currDiffCopy) {
+        prevDiffRgba = currDiffCopy;
+      }
+
+      if (resp.result.shouldBlur) {
+        consecutiveSafeFrames = 0;
+        lastShouldBlur = true;
+        lastBoxes = resp.result.boxes;
+        lastFullFrame = resp.result.fullFrame;
+        renderVideoShieldState();
+      } else {
+        consecutiveSafeFrames++;
+        if (consecutiveSafeFrames >= 3) {
+          lastShouldBlur = false;
+          lastBoxes = [];
+          lastFullFrame = false;
+          renderVideoShieldState();
         }
       }
     } catch {
-      // Ignore transient canvas taint or navigation error
+      // Ignore transient navigation or canvas taint
     } finally {
       frameInFlight = false;
     }
@@ -835,9 +929,9 @@ if (!window.__safaaExtLoaded) {
       const audioBtn = document.createElement("button");
       audioBtn.type = "button";
       audioBtn.className = "ytp-button safaa-ext-audio-btn";
-      audioBtn.setAttribute("aria-label", "تبديل عزل الموسيقى الفوري");
+      audioBtn.setAttribute("aria-label", "تبديل عزل الموسيقى الذكي");
       audioBtn.setAttribute("aria-pressed", String(settings.audioEnabled));
-      audioBtn.title = "عزل الموسيقى (صفاء)";
+      audioBtn.title = "عزل الموسيقى الذكي (صفاء)";
       audioBtn.textContent = settings.audioEnabled ? "بدون موسيقى" : "الصوت الأصلي";
       audioBtn.addEventListener("click", async () => {
         const res = (await chrome.runtime.sendMessage({
@@ -846,10 +940,19 @@ if (!window.__safaaExtLoaded) {
         })) as { settings?: SafaaSettings };
         if (res?.settings) {
           settings = res.settings;
-          audioEngine.setConfig(settings.audioEnabled, settings.audioMode, settings.suppressionStrength);
+          audioEngine.setConfig(settings.audioEnabled, settings.suppressionStrength);
+          if (settings.audioEnabled) {
+            audioEngine.requestAutoDownloadIfNeeded(showToast);
+          }
           audioBtn.setAttribute("aria-pressed", String(settings.audioEnabled));
           audioBtn.textContent = settings.audioEnabled ? "بدون موسيقى" : "الصوت الأصلي";
-          showToast(settings.audioEnabled ? "عزل الموسيقى: مفعّل" : "تم التبديل إلى الصوت الأصلي");
+          showToast(
+            settings.audioEnabled
+              ? audioEngine.isAiReady()
+                ? "عزل الموسيقى الذكي: مفعّل"
+                : "جاري تجهيز عزل الموسيقى الذكي..."
+              : "تم التبديل إلى الصوت الأصلي",
+          );
         }
       });
       controls.prepend(audioBtn);
@@ -886,6 +989,12 @@ if (!window.__safaaExtLoaded) {
   const refreshSponsorBlockForVideo = async (videoId: string): Promise<void> => {
     if (!videoId || videoId === activeVideoId) return;
     activeVideoId = videoId;
+    videoRevealOverride = false;
+    prevDiffRgba = null;
+    lastShouldBlur = false;
+    lastBoxes = [];
+    lastFullFrame = false;
+    renderVideoShieldState();
     sponsorSegments = [];
     skippedUuids.clear();
     if (!settings.sponsorBlockEnabled) return;
@@ -941,10 +1050,8 @@ if (!window.__safaaExtLoaded) {
         removeRegionMasks(img);
         removeRevealButton(img);
       }
-      if (overlayCanvas) {
-        drawVideoVeilOverlay(overlayCanvas, [], false);
-      }
     }
+    renderVideoShieldState();
   };
 
   const bindNavigationAndObservers = (): void => {
@@ -956,13 +1063,12 @@ if (!window.__safaaExtLoaded) {
     });
     mutationObserver.observe(document.body, { childList: true, subtree: true });
 
-    // Capture image loads so lazy-loaded YouTube thumbnails are always screened once src populates
     document.addEventListener(
       "load",
       (ev) => {
         const target = ev.target;
         if (target instanceof HTMLImageElement && target.matches(THUMB_SELECTOR)) {
-          enqueueThumbnail(target);
+          enqueueThumbnail(target, true);
         }
       },
       true,
@@ -971,26 +1077,17 @@ if (!window.__safaaExtLoaded) {
     document.addEventListener("yt-navigate-finish", () => {
       const vid = extractVideoIdFromUrl(location.href);
       void refreshSponsorBlockForVideo(vid);
+      audioEngine.flushStream();
       observeAllThumbnails();
       injectPlayerButtons();
       void sampleActiveVideoFrame(true);
     });
 
-    document.addEventListener(
-      "seeked",
-      (ev) => {
-        if (ev.target instanceof HTMLVideoElement && ev.target.classList.contains("html5-main-video")) {
-          void sampleActiveVideoFrame(true);
-        }
-      },
-      true,
-    );
-
     window.setInterval(() => {
       handlePlaybackTick();
       audioEngine.tickTelemetry();
       void sampleActiveVideoFrame(false);
-    }, 220);
+    }, 180);
 
     window.setInterval(() => {
       observeAllThumbnails();
@@ -1009,19 +1106,33 @@ if (!window.__safaaExtLoaded) {
     if (msg.type === "SET_PAGE_AUDIO") {
       audioEngine.setConfig(
         Boolean(msg.enabled),
-        (msg.mode as AudioMode) ?? settings.audioMode,
         (msg.strength as SuppressionStrength) ?? settings.suppressionStrength,
         typeof msg.aiReady === "boolean" ? msg.aiReady : undefined,
       );
       settings = { ...settings, audioEnabled: Boolean(msg.enabled) };
+      if (settings.audioEnabled) {
+        audioEngine.requestAutoDownloadIfNeeded(showToast);
+      }
       applyGlobalAttributes();
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    if (msg.type === "SPLEETER_MODELS_READY") {
+      audioEngine.onModelsReady();
+      if (settings.audioEnabled) {
+        showToast("تم تفعيل عزل الموسيقى الذكي بنجاح");
+      }
       sendResponse({ ok: true });
       return true;
     }
 
     if (msg.type === "SETTINGS_UPDATED") {
       settings = msg.settings as SafaaSettings;
-      audioEngine.setConfig(settings.audioEnabled, settings.audioMode, settings.suppressionStrength);
+      audioEngine.setConfig(settings.audioEnabled, settings.suppressionStrength);
+      if (settings.audioEnabled) {
+        audioEngine.requestAutoDownloadIfNeeded(showToast);
+      }
       applyGlobalAttributes();
       observeAllThumbnails();
       void sampleActiveVideoFrame(true);
@@ -1052,12 +1163,11 @@ if (!window.__safaaExtLoaded) {
     const modelRes = (await chrome.runtime.sendMessage({ type: "GET_MODEL_STATUS" }).catch(() => null)) as {
       status?: string;
     } | null;
-    audioEngine.setConfig(
-      settings.audioEnabled,
-      settings.audioMode,
-      settings.suppressionStrength,
-      modelRes?.status === "ready",
-    );
+    const aiReady = modelRes?.status === "ready";
+    audioEngine.setConfig(settings.audioEnabled, settings.suppressionStrength, aiReady);
+    if (settings.audioEnabled && !aiReady) {
+      audioEngine.requestAutoDownloadIfNeeded(showToast);
+    }
     applyGlobalAttributes();
     observeAllThumbnails();
     injectPlayerButtons();

@@ -94,6 +94,47 @@ img.safaa-ext-veiled-solid {
   z-index: 18;
 }
 
+video.safaa-ext-video-blur {
+  filter: blur(28px) saturate(0.42) brightness(0.55) !important;
+  transition: filter 140ms ease;
+}
+
+video.safaa-ext-video-pixelate {
+  filter: blur(20px) contrast(1.45) saturate(0.25) brightness(0.58) !important;
+  transition: filter 120ms ease;
+}
+
+video.safaa-ext-video-solid {
+  filter: brightness(0.05) contrast(0.3) !important;
+}
+
+.safaa-ext-video-badge {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 163, 0.6);
+  background: rgba(12, 18, 15, 0.88);
+  color: #f4f7f5;
+  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  direction: rtl;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+}
+
+.safaa-ext-video-badge:focus-visible {
+  outline: 2px solid #00e5a3;
+  outline-offset: 2px;
+}
+
 .safaa-ext-player-btn {
   display: inline-flex !important;
   align-items: center !important;

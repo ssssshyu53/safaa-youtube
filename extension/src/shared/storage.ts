@@ -16,9 +16,12 @@ function hasChromeStorage(): boolean {
 }
 
 function normalizeSettings(raw: Partial<SafaaSettings> | undefined): SafaaSettings {
-  return {
+  const merged = {
     ...DEFAULT_SETTINGS,
     ...raw,
+    audioMode: "ai_spleeter" as const,
+    videoCoverMode:
+      raw?.videoCoverMode === "regional" ? ("regional" as const) : ("full" as const),
     sponsorCategories: {
       ...DEFAULT_SETTINGS.sponsorCategories,
       ...(raw?.sponsorCategories ?? {}),
@@ -27,6 +30,7 @@ function normalizeSettings(raw: Partial<SafaaSettings> | undefined): SafaaSettin
       ? Array.from(new Set(raw.trustedChannels.map((c) => String(c).trim()).filter(Boolean)))
       : [],
   };
+  return merged;
 }
 
 export function normalizeChannelName(name: string): string {

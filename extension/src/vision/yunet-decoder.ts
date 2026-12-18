@@ -2,7 +2,7 @@ import type { NormalizedBox, VisualAnalysisResult, VisualStrictness } from "../s
 
 export const YUNET_SIDE = 640;
 export const YUNET_STRIDES = [8, 16, 32] as const;
-export const YUNET_DEFAULT_SCORE = 0.58;
+export const YUNET_DEFAULT_SCORE = 0.5;
 export const YUNET_NMS_IOU = 0.3;
 
 export interface YuNetFaceBox {
@@ -97,7 +97,7 @@ export function decodeYuNetOutputs(
 }
 
 /**
- * Discards micro background faces/icons (< 18px or < 7.5% of shorter image edge) whose lack of
+ * Discards micro background faces/icons (< 14px or < 4.5% of shorter image edge) whose lack of
  * facial detail causes false female classifications when upscaled into InsightFace 96x96.
  */
 export function filterValidFaces(
@@ -113,8 +113,29 @@ export function filterValidFaces(
     const pxH = (f.bottom - f.top) * imgHeight;
     const longestPx = Math.max(pxW, pxH);
     const edgeFrac = longestPx / minEdge;
-    return longestPx >= 18 && edgeFrac >= 0.075;
+    return longestPx >= 14 && edgeFrac >= 0.045;
   });
+}
+
+/**
+ * Computes fast mean absolute luminance difference (0..255) on tiny RGBA thumbnails
+ * (e.g. 32x18) so unchanged video scenes skip ONNX inference completely.
+ */
+export function computeFrameLumaDiff(
+  prevRgba: Uint8ClampedArray | null,
+  currRgba: Uint8ClampedArray,
+): number {
+  if (!prevRgba || prevRgba.length !== currRgba.length || currRgba.length < 4) {
+    return 255;
+  }
+  const pixelCount = currRgba.length >> 2;
+  let totalDiff = 0;
+  for (let i = 0; i < currRgba.length; i += 4) {
+    const lPrev = prevRgba[i] * 0.299 + prevRgba[i + 1] * 0.587 + prevRgba[i + 2] * 0.114;
+    const lCurr = currRgba[i] * 0.299 + currRgba[i + 1] * 0.587 + currRgba[i + 2] * 0.114;
+    totalDiff += Math.abs(lCurr - lPrev);
+  }
+  return totalDiff / pixelCount;
 }
 
 /**

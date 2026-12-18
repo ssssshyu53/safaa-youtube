@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractExplicitNsfwBoxes, NUDENET_CLASSES } from "../src/vision/nudenet-decoder";
 import {
+  computeFrameLumaDiff,
   decodeYuNetOutputs,
   evaluateSmartVisualShield,
   expandFemaleFaceToPersonBox,
@@ -39,11 +40,20 @@ describe("Smart YuNet + InsightFace GenderAge Visual Shield", () => {
     expect(decoded[0].left).toBeCloseTo((320 - 32) / 640, 2);
   });
 
-  it("filters out tiny background noise (< 18px or < 7.5% height) so icons never false-trigger", () => {
+  it("filters out tiny background noise (< 14px or < 4.5% height) so icons never false-trigger", () => {
     const valid = { score: 0.9, left: 0.2, top: 0.2, right: 0.35, bottom: 0.45 };
-    const tiny = { score: 0.85, left: 0.8, top: 0.8, right: 0.82, bottom: 0.83 }; // ~6x5 px in 320x180
-    const filtered = filterValidFaces([valid, tiny], 320, 180, 0.58);
+    const tiny = { score: 0.85, left: 0.8, top: 0.8, right: 0.81, bottom: 0.82 }; // ~3x3.6 px in 320x180
+    const filtered = filterValidFaces([valid, tiny], 320, 180, 0.5);
     expect(filtered).toEqual([valid]);
+  });
+
+  it("skips unchanged frames using fast luma diff while detecting scene cuts", () => {
+    const f1 = new Uint8ClampedArray(32 * 18 * 4).fill(100);
+    const f2 = new Uint8ClampedArray(32 * 18 * 4).fill(100);
+    const f3 = new Uint8ClampedArray(32 * 18 * 4).fill(160);
+    expect(computeFrameLumaDiff(null, f1)).toBe(255);
+    expect(computeFrameLumaDiff(f1, f2)).toBe(0);
+    expect(computeFrameLumaDiff(f1, f3)).toBeGreaterThan(25);
   });
 
   it("keeps bearded men and sheikhs 100% clear while veiling women with expanded person boxes", () => {

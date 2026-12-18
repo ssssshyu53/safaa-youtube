@@ -127,6 +127,55 @@ async function broadcastSettingsToYouTubeTabs(settings: SafaaSettings): Promise<
   }
 }
 
+async function broadcastSpleeterModelsReady(): Promise<void> {
+  const tabs = await chrome.tabs.query({
+    url: [
+      "https://www.youtube.com/*",
+      "https://m.youtube.com/*",
+      "https://music.youtube.com/*",
+    ],
+  });
+  for (const tab of tabs) {
+    if (tab.id !== undefined) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, { type: "SPLEETER_MODELS_READY" });
+      } catch {
+        // Ignore unloaded tab
+      }
+    }
+  }
+}
+
+async function triggerModelDownloadAndBroadcast(): Promise<{
+  ok: boolean;
+  status?: string;
+  error?: string;
+}> {
+  const current = await getSessionState();
+  if (current.modelStatus === "downloading") {
+    return { ok: true, status: "downloading" };
+  }
+  const statusRes = await sendToOffscreen<{ ok: boolean; status?: string }>("GET_MODEL_STATUS");
+  if (statusRes?.status === "ready") {
+    await updateSessionState({ modelStatus: "ready", modelProgress: 100, modelError: null });
+    await broadcastSpleeterModelsReady();
+    return { ok: true, status: "ready" };
+  }
+  await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
+  const res = await sendToOffscreen<{ ok: boolean; status?: string; error?: string }>(
+    "DOWNLOAD_SPLEETER_MODELS",
+  );
+  await updateSessionState({
+    modelStatus: res?.ok ? "ready" : "error",
+    modelProgress: res?.ok ? 100 : 0,
+    modelError: res?.error ?? null,
+  });
+  if (res?.ok) {
+    await broadcastSpleeterModelsReady();
+  }
+  return res;
+}
+
 async function showTabToast(tabId: number | undefined, text: string): Promise<void> {
   if (tabId === undefined) return;
   try {
@@ -155,20 +204,23 @@ async function startTabAudioCapture(tabId: number): Promise<{ ok: boolean; error
       return { ok: false, error: "أعد تحميل صفحة يوتيوب ثم أعد المحاولة" };
     }
     try {
+      const modelCheck = await sendToOffscreen<{ ok: boolean; status?: string }>("GET_MODEL_STATUS").catch(() => null);
+      const aiReady = modelCheck?.status === "ready" || session.modelStatus === "ready";
+      if (!aiReady) {
+        void triggerModelDownloadAndBroadcast();
+      }
       await chrome.tabs.sendMessage(tabId, {
         type: "SET_PAGE_AUDIO",
         enabled: true,
-        mode: settings.audioMode,
+        mode: "ai_spleeter",
         strength: settings.suppressionStrength,
-        aiReady: session.modelStatus === "ready",
+        aiReady,
       });
       await updateSessionState({
         captureState: "active",
         capturedTabId: tabId,
-        activeAudioEngine:
-          settings.audioMode === "ai_spleeter" && session.modelStatus === "ready"
-            ? "ai_spleeter"
-            : "fast_dsp",
+        activeAudioEngine: "ai_spleeter",
+        modelStatus: aiReady ? "ready" : session.modelStatus,
       });
       await chrome.action.setBadgeText({ text: "عزل" });
       await chrome.action.setBadgeBackgroundColor({ color: "#00E5A3" });
@@ -213,7 +265,7 @@ async function startTabAudioCapture(tabId: number): Promise<{ ok: boolean; error
     await updateSessionState({
       captureState: "active",
       capturedTabId: tabId,
-      activeAudioEngine: res.aiReady && settings.audioMode === "ai_spleeter" ? "ai_spleeter" : "fast_dsp",
+      activeAudioEngine: "ai_spleeter",
     });
     await chrome.action.setBadgeText({ text: settings.audioEnabled ? "عزل" : "" });
     await chrome.action.setBadgeBackgroundColor({ color: "#00E5A3" });
@@ -279,7 +331,7 @@ async function syncAudioSettingsWithOffscreen(settings: SafaaSettings): Promise<
       },
     );
     await updateSessionState({
-      activeAudioEngine: res.aiReady && settings.audioMode === "ai_spleeter" ? "ai_spleeter" : "fast_dsp",
+      activeAudioEngine: "ai_spleeter",
     });
     await chrome.action.setBadgeText({ text: settings.audioEnabled ? "عزل" : "" });
   } catch {
@@ -426,7 +478,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case "AUDIO_TELEMETRY": {
           await updateSessionState({
             audioLevel: Number(message.level ?? 0),
-            activeAudioEngine: message.aiStreaming ? "ai_spleeter" : "fast_dsp",
+            activeAudioEngine: "ai_spleeter",
           });
           sendResponse({ ok: true });
           break;
@@ -437,7 +489,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             captureState: active ? "active" : "idle",
             capturedTabId: active ? (sender.tab?.id ?? null) : null,
             audioLevel: active ? Number(message.level ?? 0) : 0,
-            activeAudioEngine: message.aiStreaming ? "ai_spleeter" : "fast_dsp",
+            activeAudioEngine: "ai_spleeter",
           });
           await chrome.action.setBadgeText({ text: active ? "عزل" : "" });
           if (active) {
@@ -447,13 +499,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case "PROCESS_SPLEETER_CHUNK": {
-          const res = await sendToOffscreen<{ ok: boolean; pcmBase64?: string; error?: string }>(
-            "PROCESS_SPLEETER_CHUNK",
-            {
-              pcmBase64: message.pcmBase64,
-              strength: message.strength,
-            },
-          );
+          const res = await sendToOffscreen<{
+            ok: boolean;
+            pcmBase64?: string;
+            token?: number;
+            error?: string;
+          }>("PROCESS_SPLEETER_CHUNK", {
+            pcmBase64: message.pcmBase64,
+            strength: message.strength,
+            token: message.token,
+            sampleRate: message.sampleRate,
+          });
+          sendResponse(res);
+          break;
+        }
+        case "ENSURE_SPLEETER_DOWNLOAD": {
+          const res = await triggerModelDownloadAndBroadcast();
           sendResponse(res);
           break;
         }
@@ -523,15 +584,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           const res = await sendToOffscreen<{
             ok: boolean;
+            skipped?: boolean;
             result?: { shouldBlur: boolean; fullFrame: boolean; reason: string; boxes: unknown[] };
           }>("ANALYZE_VIDEO_FRAME", {
             dataUrl: message.dataUrl,
+            runNsfw: Boolean(message.runNsfw),
             settings: {
               visualStrictness: settings.visualStrictness,
               nsfwEnabled: settings.nsfwEnabled,
             },
           });
-          if (res?.ok && res.result) {
+          if (res?.ok && res.result && !res.skipped) {
             await incrementStats({
               framesScanned: 1,
               itemsVeiled: res.result.shouldBlur ? 1 : 0,
@@ -556,15 +619,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case "DOWNLOAD_SPLEETER_MODELS": {
-          await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
-          const res = await sendToOffscreen<{ ok: boolean; status?: string; error?: string }>(
-            "DOWNLOAD_SPLEETER_MODELS",
-          );
-          await updateSessionState({
-            modelStatus: res?.ok ? "ready" : "error",
-            modelProgress: res?.ok ? 100 : 0,
-            modelError: res?.error ?? null,
-          });
+          const res = await triggerModelDownloadAndBroadcast();
           sendResponse(res);
           break;
         }

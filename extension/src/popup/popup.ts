@@ -4,7 +4,7 @@ import {
   isChannelTrusted,
   updateSettings,
 } from "../shared/storage";
-import type { AudioMode, CoverStyle, SafaaSessionState, SafaaSettings } from "../shared/types";
+import type { CoverStyle, SafaaSessionState, SafaaSettings, SuppressionStrength } from "../shared/types";
 import { applyFontFamily, applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
 
 let currentSettings: SafaaSettings;
@@ -42,20 +42,22 @@ function renderUi(): void {
   setSwitchVisual(document.getElementById("switch-audio-capture"), audioActive, "نشط", "إيقاف");
   const audioStatusEl = document.getElementById("audio-status-text");
   if (audioStatusEl) {
-    if (!isYouTubeTab) {
+    if (currentSession.modelStatus === "downloading") {
+      audioStatusEl.textContent = `جاري تجهيز ملفات العزل الذكي (${currentSession.modelProgress}%)…`;
+    } else if (!isYouTubeTab) {
       audioStatusEl.textContent = "افتح تبويب يوتيوب ثم شغّل عزل الصوت";
     } else if (audioActive) {
       audioStatusEl.textContent =
-        currentSession.activeAudioEngine === "ai_spleeter"
-          ? "عزل عميق ذكي نشط الآن"
-          : "عزل فوري للموسيقى نشط على التبويب";
+        currentSession.modelStatus === "ready"
+          ? "عزل موسيقى ذكي نشط ✓"
+          : "جاري تجهيز ملفات العزل الذكي تلقائياً...";
     } else {
-      audioStatusEl.textContent = "اضغط تشغيل لعزل موسيقى هذا التبويب فوراً";
+      audioStatusEl.textContent = "الصوت الأصلي — اضغط تشغيل لعزل الموسيقى";
     }
   }
 
-  document.querySelectorAll<HTMLButtonElement>("[data-audio-mode]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.audioMode === currentSettings.audioMode));
+  document.querySelectorAll<HTMLButtonElement>("[data-strength]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.strength === currentSettings.suppressionStrength));
   });
 
   setSwitchVisual(document.getElementById("switch-visual-shield"), currentSettings.visualShieldEnabled);
@@ -147,15 +149,24 @@ async function initPopup(): Promise<void> {
     }
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-audio-mode]").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-strength]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const mode = btn.dataset.audioMode as AudioMode;
-      await applySettingsPatch({ audioMode: mode });
-      if (mode === "ai_spleeter" && currentSession.modelStatus !== "ready") {
-        setStatusFeedback("يمكنك تنزيل ملف العزل العميق من لوحة التحكم الجانبية");
-      }
+      const strength = btn.dataset.strength as SuppressionStrength;
+      await applySettingsPatch({ suppressionStrength: strength });
     });
   });
+
+  void safeSendMessage({ type: "GET_MODEL_STATUS" }).then(async () => {
+    currentSession = await getSessionState();
+    renderUi();
+  });
+
+  if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener(async () => {
+      currentSession = await getSessionState();
+      renderUi();
+    });
+  }
 
   document.getElementById("switch-visual-shield")?.addEventListener("click", async () => {
     const next = !currentSettings.visualShieldEnabled;

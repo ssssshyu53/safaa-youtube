@@ -41,14 +41,22 @@ for (const modelName of ["nudenet_320n.onnx", "genderage.onnx"]) {
   fs.copyFileSync(srcModel, path.join(modelsDest, modelName));
 }
 
-// 3. Copy onnxruntime-web WASM & loader files
+// 3. Copy required onnxruntime-web WASM & loader files (JSEP WebGPU+WASM + SIMD WASM only)
 const ortSrcDir = path.join(extRoot, "node_modules", "onnxruntime-web", "dist");
 const ortDestDir = path.join(distDir, "ort");
 fs.mkdirSync(ortDestDir, { recursive: true });
-for (const file of fs.readdirSync(ortSrcDir)) {
-  if (file.startsWith("ort-wasm") && (file.endsWith(".wasm") || file.endsWith(".mjs"))) {
-    fs.copyFileSync(path.join(ortSrcDir, file), path.join(ortDestDir, file));
+const requiredOrtFiles = [
+  "ort-wasm-simd-threaded.jsep.wasm",
+  "ort-wasm-simd-threaded.jsep.mjs",
+  "ort-wasm-simd-threaded.wasm",
+  "ort-wasm-simd-threaded.mjs",
+];
+for (const file of requiredOrtFiles) {
+  const fullSrc = path.join(ortSrcDir, file);
+  if (!fs.existsSync(fullSrc)) {
+    throw new Error(`Missing required ORT runtime file: ${fullSrc}`);
   }
+  fs.copyFileSync(fullSrc, path.join(ortDestDir, file));
 }
 
 // 3b. Copy offline Arabic webfont weights (.woff2) for IBM Plex Sans Arabic, Cairo & Tajawal
@@ -77,6 +85,8 @@ for (const spec of fontSpecs) {
 const entryPoints = [
   { in: "src/background/service-worker.ts", out: "background/service-worker.js", format: "esm" },
   { in: "src/offscreen/offscreen.ts", out: "offscreen/offscreen.js", format: "esm" },
+  { in: "src/offscreen/spleeter-worker.ts", out: "offscreen/spleeter-worker.js", format: "esm" },
+  { in: "src/offscreen/vision-worker.ts", out: "offscreen/vision-worker.js", format: "esm" },
   { in: "src/popup/popup.ts", out: "popup/popup.js", format: "esm" },
   { in: "src/sidepanel/sidepanel.ts", out: "sidepanel/sidepanel.js", format: "esm" },
   { in: "src/content/youtube-content.ts", out: "content/youtube-content.js", format: "iife" },

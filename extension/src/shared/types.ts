@@ -1,9 +1,10 @@
 export type ThemeMode = "dark" | "light";
 export type FontFamilyId = "ibm_plex" | "cairo" | "tajawal" | "system";
-export type AudioMode = "fast_dsp" | "ai_spleeter";
+export type AudioMode = "ai_spleeter";
 export type SuppressionStrength = "balanced" | "strong" | "max";
 export type VisualStrictness = "low" | "balanced" | "strict";
 export type CoverStyle = "blur" | "pixelate" | "solid";
+export type VideoCoverMode = "full" | "regional";
 export type SponsorCategoryKey = "sponsor" | "selfpromo" | "interaction";
 export type CaptureState = "idle" | "starting" | "active" | "stopping";
 export type ModelCacheStatus = "not_downloaded" | "downloading" | "ready" | "error";
@@ -17,6 +18,7 @@ export interface SafaaSettings {
   visualShieldEnabled: boolean;
   visualStrictness: VisualStrictness;
   coverStyle: CoverStyle;
+  videoCoverMode: VideoCoverMode;
   nsfwEnabled: boolean;
   adBlockEnabled: boolean;
   sponsorBlockEnabled: boolean;
@@ -46,11 +48,12 @@ export const DEFAULT_SETTINGS: SafaaSettings = {
   theme: "dark",
   fontFamily: "ibm_plex",
   audioEnabled: true,
-  audioMode: "fast_dsp",
+  audioMode: "ai_spleeter",
   suppressionStrength: "strong",
   visualShieldEnabled: true,
   visualStrictness: "balanced",
   coverStyle: "blur",
+  videoCoverMode: "full",
   nsfwEnabled: true,
   adBlockEnabled: true,
   sponsorBlockEnabled: true,
@@ -74,7 +77,7 @@ export const DEFAULT_SESSION_STATE: SafaaSessionState = {
   captureState: "idle",
   capturedTabId: null,
   audioLevel: 0,
-  activeAudioEngine: "fast_dsp",
+  activeAudioEngine: "ai_spleeter",
   modelStatus: "not_downloaded",
   modelProgress: 0,
   modelError: null,

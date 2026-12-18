@@ -63,29 +63,20 @@
           ></progress>
         </div>
 
-        <div class="sp-grid-2">
-          <div>
-            <label for="sp-audio-mode" class="sp-field-label">طريقة العزل</label>
-            <select id="sp-audio-mode" class="sp-select">
-              <option value="fast_dsp">عزل فوري مباشر (بدون تنزيل)</option>
-              <option value="ai_spleeter">عزل عميق ذكي (دقة أعلى)</option>
-            </select>
-          </div>
-          <div>
-            <label for="sp-strength" class="sp-field-label">شدة إزالة الموسيقى</label>
-            <select id="sp-strength" class="sp-select">
-              <option value="balanced">متوازن</option>
-              <option value="strong">قوي (موصى به)</option>
-              <option value="max">أقصى عزل</option>
-            </select>
-          </div>
+        <div class="sp-meter-wrap">
+          <label for="sp-strength" class="sp-field-label">شدة إزالة الموسيقى</label>
+          <select id="sp-strength" class="sp-select">
+            <option value="balanced">متوازن</option>
+            <option value="strong">قوي (موصى به)</option>
+            <option value="max">أقصى عزل</option>
+          </select>
         </div>
 
         <div class="sp-subbox">
           <div class="sp-row-between">
             <div>
-              <h3 class="sp-sub-title">ملفات العزل العميق الذكي</h3>
-              <p id="sp-model-status" class="sp-muted">غير محمّلة — اختيارية لعزل الإيقاعات القوية</p>
+              <h3 class="sp-sub-title">ملفات العزل الذكي المحلي</h3>
+              <p id="sp-model-status" class="sp-muted">يتم تنزيلها تلقائياً مرة واحدة وتبقى على جهازك</p>
             </div>
             <button id="sp-download-models" type="button" class="sp-btn-primary">
               تنزيل الملفات
@@ -137,6 +128,14 @@
               <option value="solid">تعتيم كامل</option>
             </select>
           </div>
+        </div>
+
+        <div class="sp-meter-wrap">
+          <label for="sp-video-cover-mode" class="sp-field-label">نطاق الحجب داخل الفيديو</label>
+          <select id="sp-video-cover-mode" class="sp-select">
+            <option value="full">تغطية كاملة ثابتة (موصى به)</option>
+            <option value="regional">تغطية موضعية للمنطقة فقط</option>
+          </select>
         </div>
 
         <div class="sp-check-row">

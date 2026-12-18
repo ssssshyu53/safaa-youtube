@@ -6,13 +6,13 @@ import {
   updateSettings,
 } from "../shared/storage";
 import type {
-  AudioMode,
   CoverStyle,
   FontFamilyId,
   SafaaSessionState,
   SafaaSettings,
   SafaaStats,
   SuppressionStrength,
+  VideoCoverMode,
   VisualStrictness,
 } from "../shared/types";
 import { applyFontFamily, applyTheme, getActiveTabInfo, safeSendMessage } from "../shared/ui-helpers";
@@ -52,11 +52,16 @@ function renderSidePanel(): void {
   setSwitchState("sp-audio-toggle", audioActive, "نشط", "إيقاف");
   const audioStateEl = document.getElementById("sp-audio-state");
   if (audioStateEl) {
-    audioStateEl.textContent = audioActive
-      ? currentSession.activeAudioEngine === "ai_spleeter"
-        ? "يعمل الآن بالعزل العميق الذكي"
-        : "عزل الموسيقى الفوري نشط"
-      : "متوقف — اضغط تشغيل لعزل الموسيقى عن تبويب يوتيوب";
+    if (currentSession.modelStatus === "downloading") {
+      audioStateEl.textContent = `جاري تجهيز ملفات العزل الذكي (${currentSession.modelProgress}%)…`;
+    } else if (audioActive) {
+      audioStateEl.textContent =
+        currentSession.modelStatus === "ready"
+          ? "عزل موسيقى ذكي نشط الآن ✓"
+          : "جاري تجهيز ملفات العزل الذكي تلقائياً...";
+    } else {
+      audioStateEl.textContent = "الصوت الأصلي — اضغط تشغيل لعزل الموسيقى عن تبويب يوتيوب";
+    }
   }
 
   const vuPct = audioActive ? Math.round(currentSession.audioLevel * 100) : 0;
@@ -64,9 +69,6 @@ function renderSidePanel(): void {
   const meterLbl = document.getElementById("sp-vu-percent");
   if (meter) meter.value = vuPct;
   if (meterLbl) meterLbl.textContent = `${vuPct}%`;
-
-  const modeSelect = document.getElementById("sp-audio-mode") as HTMLSelectElement | null;
-  if (modeSelect) modeSelect.value = currentSettings.audioMode;
 
   const strengthSelect = document.getElementById("sp-strength") as HTMLSelectElement | null;
   if (strengthSelect) strengthSelect.value = currentSettings.suppressionStrength;
@@ -101,6 +103,9 @@ function renderSidePanel(): void {
 
   const coverSel = document.getElementById("sp-cover-style") as HTMLSelectElement | null;
   if (coverSel) coverSel.value = currentSettings.coverStyle;
+
+  const videoCoverSel = document.getElementById("sp-video-cover-mode") as HTMLSelectElement | null;
+  if (videoCoverSel) videoCoverSel.value = currentSettings.videoCoverMode;
 
   (document.getElementById("sp-nsfw-check") as HTMLInputElement).checked = currentSettings.nsfwEnabled;
   (document.getElementById("sp-adblock-check") as HTMLInputElement).checked = currentSettings.adBlockEnabled;
@@ -202,11 +207,6 @@ async function initSidePanel(): Promise<void> {
     renderSidePanel();
   });
 
-  document.getElementById("sp-audio-mode")?.addEventListener("change", async (e) => {
-    const mode = (e.target as HTMLSelectElement).value as AudioMode;
-    await patchSettings({ audioMode: mode });
-  });
-
   document.getElementById("sp-strength")?.addEventListener("change", async (e) => {
     const strength = (e.target as HTMLSelectElement).value as SuppressionStrength;
     await patchSettings({ suppressionStrength: strength });
@@ -233,6 +233,12 @@ async function initSidePanel(): Promise<void> {
 
   document.getElementById("sp-cover-style")?.addEventListener("change", async (e) => {
     await patchSettings({ coverStyle: (e.target as HTMLSelectElement).value as CoverStyle });
+  });
+
+  document.getElementById("sp-video-cover-mode")?.addEventListener("change", async (e) => {
+    await patchSettings({
+      videoCoverMode: (e.target as HTMLSelectElement).value as VideoCoverMode,
+    });
   });
 
   document.getElementById("sp-font-family")?.addEventListener("change", async (e) => {

@@ -23,11 +23,14 @@ describe("Chrome Extension MV3 Build Validation", () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
 
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe("1.2.0");
     expect(manifest.description.length).toBeLessThanOrEqual(132);
     expect(manifest.background.service_worker).toBe("background/service-worker.js");
     expect(fs.existsSync(path.join(distDir, manifest.background.service_worker))).toBe(true);
     expect(fs.existsSync(path.join(distDir, manifest.action.default_popup))).toBe(true);
     expect(fs.existsSync(path.join(distDir, manifest.side_panel.default_path))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "offscreen", "spleeter-worker.js"))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "offscreen", "vision-worker.js"))).toBe(true);
 
     for (const [sizeStr, relPath] of Object.entries<string>(manifest.icons)) {
       const fullPath = path.join(distDir, relPath);
