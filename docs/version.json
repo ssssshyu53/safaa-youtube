@@ -1,10 +1,11 @@
 {
-  "tag_name": "v9.1.0-39",
-  "version_name": "9.1.0",
-  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.1.0-39/Safaa.apk",
-  "apk_size": 61805015,
-  "sha256": "92f0afa521c51d6b2e49b49693f6e1899b89f696bccaedf897c11bd5d842ae10",
-  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.1.0-39",
-  "published_at": "2026-12-20T20:20:09Z",
-  "notes": "Safaa v9.1.0: الحفاظ الكامل على واجهة صفاء الأصلية مع نسخ محركات صون حرفياً (عزل الموسيقى Musicless النقي بدون زنة، الحجب البصري بدون ML Kit مع YuNet المدمج، وبث DASH السريع ضد أخطاء 403)."
+  "tag_name": "v9.2.0-40",
+  "version_name": "9.2.0",
+  "version_code": 9200040,
+  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa.apk",
+  "apk_size": 61827935,
+  "sha256": "6444b965bccdd0f60e4b53e45c799a24356c1e0ba9122e6316d1621f914f2a8d",
+  "published_at": "2026-12-20T21:39:56Z",
+  "release_page_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.2.0-40",
+  "notes": "صفاء v9.2.0: تفعيل جميع أزرار الإعدادات والنماذج لحظياً، إزالة العزل السحابي مؤقتاً، إصلاح الشاشة السوداء عند إيقاف الحجب، تحسين دقة التمييز بين الرجال والمشايخ والنساء، إصلاح توقف التحميل عند 90%، وواجهة متجاوبة لجميع الأجهزة."
 }

@@ -4,15 +4,15 @@ export type AudioStrengthId = "BALANCED" | "STRONG" | "MAXIMUM";
 
 export const SAFAA_LINKS = {
   version: "9.2.0",
-  releaseTag: "v9.2.0",
-  apkSizeLabel: "58.9 MB",
-  debugApkSizeLabel: "112 MB",
+  releaseTag: "v9.2.0-40",
+  apkSizeLabel: "59.0 MB",
+  debugApkSizeLabel: "104.3 MB",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.2.0-40",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/latest/download/Safaa.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/latest/download/Safaa-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
