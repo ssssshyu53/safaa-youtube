@@ -76,10 +76,10 @@
           <div class="sp-row-between">
             <div>
               <h3 class="sp-sub-title">ملفات العزل الذكي المحلي</h3>
-              <p id="sp-model-status" class="sp-muted">يتم تنزيلها تلقائياً مرة واحدة وتبقى على جهازك</p>
+              <p id="sp-model-status" class="sp-muted">مدمجة بالكامل داخل الإضافة وتعمل محلياً دون إنترنت</p>
             </div>
             <button id="sp-download-models" type="button" class="sp-btn-primary">
-              تنزيل الملفات
+              إعادة تهيئة
             </button>
           </div>
           <progress
@@ -123,8 +123,8 @@
           <div>
             <label for="sp-cover-style" class="sp-field-label">أسلوب التغطية</label>
             <select id="sp-cover-style" class="sp-select">
+              <option value="pixelate">تظليل مربعات (موصى به)</option>
               <option value="blur">تمويه ناعم</option>
-              <option value="pixelate">تظليل مربعات</option>
               <option value="solid">تعتيم كامل</option>
             </select>
           </div>
@@ -133,8 +133,8 @@
         <div class="sp-meter-wrap">
           <label for="sp-video-cover-mode" class="sp-field-label">نطاق الحجب داخل الفيديو</label>
           <select id="sp-video-cover-mode" class="sp-select">
-            <option value="full">تغطية كاملة ثابتة (موصى به)</option>
-            <option value="regional">تغطية موضعية للمنطقة فقط</option>
+            <option value="regional">تغطية موضعية للمنطقة فقط (موصى به)</option>
+            <option value="full">تغطية كاملة ثابتة</option>
           </select>
         </div>
 

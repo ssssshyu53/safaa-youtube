@@ -23,7 +23,7 @@ describe("Chrome Extension MV3 Build Validation", () => {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
 
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.version).toBe("1.2.0");
+    expect(manifest.version).toBe("1.3.0");
     expect(manifest.description.length).toBeLessThanOrEqual(132);
     expect(manifest.background.service_worker).toBe("background/service-worker.js");
     expect(fs.existsSync(path.join(distDir, manifest.background.service_worker))).toBe(true);
@@ -45,10 +45,15 @@ describe("Chrome Extension MV3 Build Validation", () => {
     expect(fs.existsSync(path.join(distDir, "models", "yunet.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "models", "nudenet_320n.onnx"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "models", "genderage.onnx"))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "models", "vocals.onnx.gz"))).toBe(true);
+    expect(fs.existsSync(path.join(distDir, "models", "accompaniment.onnx.gz"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "audio", "vocal-worklet.js"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "shared", "fonts.css"))).toBe(true);
     expect(
       fs.existsSync(path.join(distDir, "fonts", "ibm-plex-sans-arabic-arabic-400-normal.woff2")),
+    ).toBe(true);
+    expect(
+      fs.existsSync(path.join(distDir, "fonts", "ibm-plex-sans-arabic-arabic-500-normal.woff2")),
     ).toBe(true);
     expect(fs.existsSync(path.join(distDir, "fonts", "cairo-arabic-400-normal.woff2"))).toBe(true);
     expect(fs.existsSync(path.join(distDir, "fonts", "tajawal-arabic-400-normal.woff2"))).toBe(true);

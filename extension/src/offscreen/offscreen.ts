@@ -465,6 +465,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           });
           break;
         }
+        case "RELOAD_SPLEETER_MODELS": {
+          const ready = await ensureWorkerModelsLoaded();
+          pushConfigToWorklet();
+          sendResponse({ ok: ready, status: ready ? "ready" : "not_downloaded" });
+          break;
+        }
         case "DOWNLOAD_SPLEETER_MODELS": {
           if (downloadingModels) {
             sendResponse({ ok: true, status: "downloading" });

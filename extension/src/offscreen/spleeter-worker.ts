@@ -4,7 +4,7 @@ import {
   resampleStereoLinear,
   RollingSpleeterStream,
   SPLEETER_SAMPLE_RATE,
-  strengthToExponent,
+  strengthToMusicWeight,
 } from "../audio/spleeter-dsp";
 import type { SuppressionStrength } from "../shared/types";
 import { loadCachedSpleeterModels } from "./model-cache";
@@ -27,7 +27,7 @@ let vocalsSession: ort.InferenceSession | null = null;
 let accompanimentSession: ort.InferenceSession | null = null;
 let modelLoadPromise: Promise<boolean> | null = null;
 let cachedBytes: { vocals: Uint8Array; accompaniment: Uint8Array } | null = null;
-let useWasmOnly = false;
+let useWasmOnly = true; // Fast SIMD WASM avoids WebGPU->CPU readback stalls in Chromium offscreen workers
 
 const stream = new RollingSpleeterStream();
 
@@ -123,10 +123,10 @@ async function predictMask(
     }
   }
 
-  const exp = strengthToExponent(strength);
+  const weight = strengthToMusicWeight(strength);
   const mask = new Float32Array(vMag.length);
   for (let i = 0; i < mask.length; i++) {
-    mask[i] = computeSeparationMask(vMag[i], aMag[i], exp);
+    mask[i] = computeSeparationMask(vMag[i], aMag[i], weight);
   }
   return mask;
 }

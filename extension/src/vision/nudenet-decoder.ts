@@ -272,3 +272,154 @@ export function extractExplicitNsfwBoxes(
   }
   return boxes;
 }
+
+export interface EnsembleFrameCues {
+  explicitBoxes: NormalizedBox[];
+  extraForcedBoxes: NormalizedBox[];
+  perFaceFemaleScore: number[];
+  perFaceMaleScore: number[];
+  perFaceHasFemaleBody: boolean[];
+}
+
+function boxIouCoords(
+  ax1: number,
+  ay1: number,
+  ax2: number,
+  ay2: number,
+  bx1: number,
+  by1: number,
+  bx2: number,
+  by2: number,
+): number {
+  const ix = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
+  const iy = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
+  const inter = ix * iy;
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, ax2 - ax1) * Math.max(0, ay2 - ay1);
+  const areaB = Math.max(0, bx2 - bx1) * Math.max(0, by2 - by1);
+  const union = areaA + areaB - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Port of Android `NudeNetFrameDetector.evaluateFrameCues` — maps NudeNet v3 face/body detections
+ * onto YuNet boxes so bearded men / sheikhs are spared via `FACE_MALE` while profile, hijab, and
+ * body-only women are caught via unmatched `FACE_FEMALE` & female body classes.
+ */
+export function evaluateEnsembleFrameCues(
+  yuNetFaces: readonly { left: number; top: number; right: number; bottom: number }[],
+  detections: readonly NudeNetDetection[],
+  strictness: VisualStrictness,
+): EnsembleFrameCues {
+  const perFaceFemaleScore = yuNetFaces.map(() => 0);
+  const perFaceMaleScore = yuNetFaces.map(() => 0);
+  const perFaceHasFemaleBody = yuNetFaces.map(() => false);
+  const explicitBoxes = extractExplicitNsfwBoxes(detections, strictness);
+  const extraForcedBoxes: NormalizedBox[] = [];
+
+  if (detections.length === 0) {
+    return {
+      explicitBoxes,
+      extraForcedBoxes,
+      perFaceFemaleScore,
+      perFaceMaleScore,
+      perFaceHasFemaleBody,
+    };
+  }
+
+  const directFaceFloor = strictness === "strict" ? 0.34 : strictness === "low" ? 0.54 : 0.42;
+  const breastCoveredFloor = strictness === "strict" ? 0.48 : strictness === "low" ? 0.72 : 0.58;
+  const buttocksCoveredFloor = strictness === "strict" ? 0.54 : strictness === "low" ? 0.76 : 0.64;
+
+  const maleFaces = detections.filter((d) => d.meta.isMaleFace);
+  const femaleFaces = detections.filter((d) => d.meta.isFemaleFace);
+  const femaleBodies = detections.filter((d) => {
+    if (d.meta.label === "FEMALE_BREAST_COVERED") return d.score >= breastCoveredFloor;
+    if (d.meta.label === "BUTTOCKS_COVERED") return d.score >= buttocksCoveredFloor;
+    return false;
+  });
+
+  for (let i = 0; i < yuNetFaces.length; i++) {
+    const f = yuNetFaces[i];
+    const fw = Math.max(1e-4, f.right - f.left);
+    const fh = Math.max(1e-4, f.bottom - f.top);
+    const fcx = (f.left + f.right) * 0.5;
+
+    for (const mf of maleFaces) {
+      if (boxIouCoords(f.left, f.top, f.right, f.bottom, mf.left, mf.top, mf.right, mf.bottom) > 0.28) {
+        if (mf.score > perFaceMaleScore[i]) perFaceMaleScore[i] = mf.score;
+      }
+    }
+    for (const ff of femaleFaces) {
+      if (boxIouCoords(f.left, f.top, f.right, f.bottom, ff.left, ff.top, ff.right, ff.bottom) > 0.28) {
+        if (ff.score > perFaceFemaleScore[i]) perFaceFemaleScore[i] = ff.score;
+      }
+    }
+    for (const body of femaleBodies) {
+      const bcx = (body.left + body.right) * 0.5;
+      const torsoBelow = body.top >= f.top && body.top <= f.bottom + fh * 2.2;
+      const alignedX = Math.abs(bcx - fcx) <= Math.max(fw * 1.4, (body.right - body.left) * 0.6);
+      if (torsoBelow && alignedX) {
+        perFaceHasFemaleBody[i] = true;
+        break;
+      }
+    }
+  }
+
+  for (const ff of femaleFaces) {
+    if (ff.score < directFaceFloor) continue;
+    const contradictedByMale = maleFaces.some(
+      (mf) =>
+        boxIouCoords(ff.left, ff.top, ff.right, ff.bottom, mf.left, mf.top, mf.right, mf.bottom) > 0.35 &&
+        mf.score > ff.score * 1.1,
+    );
+    if (contradictedByMale) continue;
+    const matched = yuNetFaces.some(
+      (f) => boxIouCoords(f.left, f.top, f.right, f.bottom, ff.left, ff.top, ff.right, ff.bottom) > 0.28,
+    );
+    if (!matched) {
+      const w = ff.right - ff.left;
+      const h = ff.bottom - ff.top;
+      extraForcedBoxes.push({
+        left: clamp01(ff.left - w * 0.85),
+        top: clamp01(ff.top - h * 0.55),
+        right: clamp01(ff.right + w * 0.85),
+        bottom: clamp01(ff.bottom + h * 2.4),
+        kind: "face",
+        label: "FACE_FEMALE_UNMATCHED",
+        score: ff.score,
+      });
+    }
+  }
+
+  for (const body of femaleBodies) {
+    const bw = body.right - body.left;
+    const bh = body.bottom - body.top;
+    // Skip false-positive body boxes right beneath a strongly corroborated male face
+    const beneathStrongMale = yuNetFaces.some((f, idx) => {
+      if (perFaceMaleScore[idx] < 0.6 || perFaceFemaleScore[idx] >= 0.28) return false;
+      const fcx = (f.left + f.right) * 0.5;
+      const bcx = (body.left + body.right) * 0.5;
+      return Math.abs(bcx - fcx) <= bw * 0.7 && body.top >= f.top;
+    });
+    if (beneathStrongMale && body.score < 0.78) continue;
+
+    extraForcedBoxes.push({
+      left: clamp01(body.left - bw * 0.15),
+      top: clamp01(body.top - bh * 0.55),
+      right: clamp01(body.right + bw * 0.15),
+      bottom: clamp01(body.bottom + bh * 0.25),
+      kind: "body",
+      label: body.meta.label,
+      score: body.score,
+    });
+  }
+
+  return {
+    explicitBoxes,
+    extraForcedBoxes,
+    perFaceFemaleScore,
+    perFaceMaleScore,
+    perFaceHasFemaleBody,
+  };
+}

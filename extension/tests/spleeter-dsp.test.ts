@@ -11,18 +11,22 @@ import {
   SPLEETER_WINDOW,
   SpleeterDsp,
   StereoDcBlocker,
-  strengthToExponent,
+  strengthToMusicWeight,
 } from "../src/audio/spleeter-dsp";
 import { decodeStereoInt16Base64, encodeStereoInt16Base64 } from "../src/shared/pcm-codec";
 
 describe("Spleeter Wiener DSP & FFT", () => {
-  it("computes monotonic continuous Wiener mask matching Safaa v8.2 curves", () => {
-    const quietVocal = computeSeparationMask(1e-5, 0, 2.6);
+  it("computes Sawn/Safaa v9.3 linear Wiener mask monotonically with silence floor", () => {
+    const quietVocal = computeSeparationMask(1e-5, 0, 2.15);
     expect(quietVocal).toBeGreaterThan(0.95);
+    expect(computeSeparationMask(0, 0, 2.15)).toBeCloseTo(0.5, 4);
 
-    const balanced = computeSeparationMask(1.0, 3.0, strengthToExponent("balanced"));
-    const strong = computeSeparationMask(1.0, 3.0, strengthToExponent("strong"));
-    const max = computeSeparationMask(1.0, 3.0, strengthToExponent("max"));
+    const balanced = computeSeparationMask(1.0, 3.0, strengthToMusicWeight("balanced"));
+    const strong = computeSeparationMask(1.0, 3.0, strengthToMusicWeight("strong"));
+    const max = computeSeparationMask(1.0, 3.0, strengthToMusicWeight("max"));
+    expect(strengthToMusicWeight("balanced")).toBeCloseTo(1.45, 2);
+    expect(strengthToMusicWeight("strong")).toBeCloseTo(2.15, 2);
+    expect(strengthToMusicWeight("max")).toBeCloseTo(3.4, 2);
     expect(max).toBeLessThan(strong);
     expect(strong).toBeLessThan(balanced);
   });

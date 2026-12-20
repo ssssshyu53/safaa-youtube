@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { extractExplicitNsfwBoxes, NUDENET_CLASSES } from "../src/vision/nudenet-decoder";
+import {
+  evaluateEnsembleFrameCues,
+  extractExplicitNsfwBoxes,
+  NUDENET_CLASSES,
+} from "../src/vision/nudenet-decoder";
 import {
   computeFrameLumaDiff,
+  decideEnsemble,
   decodeYuNetOutputs,
   evaluateSmartVisualShield,
   expandFemaleFaceToPersonBox,
   filterValidFaces,
+  MIN_FACE_PX,
+  YUNET_DEFAULT_SCORE,
   YUNET_SIDE,
   YUNET_STRIDES,
 } from "../src/vision/yunet-decoder";
@@ -116,5 +123,31 @@ describe("Smart YuNet + InsightFace GenderAge Visual Shield", () => {
     );
     expect(nsfwVerdict.shouldBlur).toBe(true);
     expect(nsfwVerdict.fullFrame).toBe(true);
+  });
+
+  it("corroborates bearded sheikhs via FACE_MALE while catching unmatched profile & body-only women", () => {
+    expect(YUNET_DEFAULT_SCORE).toBeCloseTo(0.44, 2);
+    expect(MIN_FACE_PX).toBe(24);
+
+    // Bearded sheikh in ghutra: ambiguous InsightFace (0.44) + strong NudeNet FACE_MALE (0.82) -> +1 (spare!)
+    expect(decideEnsemble(0.44, 0.05, 0.82, false, 0.58, 0.48)).toBe(1);
+    // Profile woman detected only by NudeNet -> -1 (cover!)
+    expect(decideEnsemble(Number.NaN, 0.58, 0.05, false, 0.58, 0.48)).toBe(-1);
+    // Female body beneath face overrides ambiguous male face -> -1 (cover!)
+    expect(decideEnsemble(0.2, 0, 0.4, true, 0.58, 0.48)).toBe(-1);
+
+    const cues = evaluateEnsembleFrameCues(
+      [{ left: 0.1, top: 0.1, right: 0.3, bottom: 0.4 }],
+      [
+        { meta: NUDENET_CLASSES[12], score: 0.85, left: 0.1, top: 0.1, right: 0.3, bottom: 0.4 }, // FACE_MALE
+        { meta: NUDENET_CLASSES[1], score: 0.62, left: 0.6, top: 0.15, right: 0.8, bottom: 0.45 }, // unmatched FACE_FEMALE
+        { meta: NUDENET_CLASSES[16], score: 0.65, left: 0.58, top: 0.45, right: 0.84, bottom: 0.78 }, // female torso
+      ],
+      "strict",
+    );
+    expect(cues.perFaceMaleScore[0]).toBeCloseTo(0.85, 2);
+    expect(cues.perFaceFemaleScore[0]).toBe(0);
+    expect(cues.perFaceHasFemaleBody[0]).toBe(false);
+    expect(cues.extraForcedBoxes.length).toBe(2);
   });
 });

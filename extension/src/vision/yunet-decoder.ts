@@ -2,8 +2,9 @@ import type { NormalizedBox, VisualAnalysisResult, VisualStrictness } from "../s
 
 export const YUNET_SIDE = 640;
 export const YUNET_STRIDES = [8, 16, 32] as const;
-export const YUNET_DEFAULT_SCORE = 0.5;
+export const YUNET_DEFAULT_SCORE = 0.44;
 export const YUNET_NMS_IOU = 0.3;
+export const MIN_FACE_PX = 24;
 
 export interface YuNetFaceBox {
   score: number;
@@ -97,7 +98,7 @@ export function decodeYuNetOutputs(
 }
 
 /**
- * Discards micro background faces/icons (< 14px or < 4.5% of shorter image edge) whose lack of
+ * Discards micro background faces/icons (< 24px or < 4.5% of shorter image edge) whose lack of
  * facial detail causes false female classifications when upscaled into InsightFace 96x96.
  */
 export function filterValidFaces(
@@ -113,7 +114,7 @@ export function filterValidFaces(
     const pxH = (f.bottom - f.top) * imgHeight;
     const longestPx = Math.max(pxW, pxH);
     const edgeFrac = longestPx / minEdge;
-    return longestPx >= 14 && edgeFrac >= 0.045;
+    return longestPx >= MIN_FACE_PX && edgeFrac >= 0.045;
   });
 }
 
@@ -157,16 +158,75 @@ export function expandFemaleFaceToPersonBox(face: YuNetFaceBox): NormalizedBox {
 }
 
 /**
- * Combines YuNet + InsightFace GenderAge verdicts with explicit exposed NSFW boxes.
- * Confirmed males/sheikhs are never veiled, while verified women are expanded to head+torso shields.
+ * Exact TypeScript port of Safaa Android v9.2 `GenderVoter.decideEnsemble`:
+ * - Returns `+1` male (spare — protects bearded men & sheikhs in ghutra/turban),
+ * - `-1` female (cover — catches front, profile, hijab & body-only women),
+ * - `0` unsure.
+ */
+export function decideEnsemble(
+  pFemaleInsight: number,
+  nudeNetFemaleFaceScore: number,
+  nudeNetMaleFaceScore: number,
+  hasOverlappingFemaleBody: boolean,
+  maleClearFloor: number,
+  femaleBlockFloor: number,
+): 1 | -1 | 0 {
+  if (hasOverlappingFemaleBody) {
+    return -1;
+  }
+  if (nudeNetFemaleFaceScore >= 0.36 && nudeNetFemaleFaceScore >= nudeNetMaleFaceScore * 0.95) {
+    return -1;
+  }
+  if (Number.isFinite(pFemaleInsight)) {
+    // Corroborate bearded men / sheikhs in ghutra or turban so InsightFace ambiguity never blurs them
+    if (nudeNetMaleFaceScore >= 0.52 && nudeNetFemaleFaceScore < 0.28 && pFemaleInsight < 0.68) {
+      return 1;
+    }
+    if (pFemaleInsight >= femaleBlockFloor) {
+      return -1;
+    }
+    if (1 - pFemaleInsight >= maleClearFloor) {
+      return 1;
+    }
+  } else {
+    if (nudeNetMaleFaceScore >= 0.55 && nudeNetFemaleFaceScore < 0.25) {
+      return 1;
+    }
+    if (nudeNetFemaleFaceScore >= 0.3) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Expands a verified female body region upward slightly to include neck/head/hair when face wasn't matched.
+ */
+export function expandBodyBoxToIncludeHead(box: NormalizedBox): NormalizedBox {
+  const w = box.right - box.left;
+  const h = box.bottom - box.top;
+  return {
+    ...box,
+    left: clamp01(box.left - w * 0.15),
+    top: clamp01(box.top - h * 0.55),
+    right: clamp01(box.right + w * 0.15),
+    bottom: clamp01(box.bottom + h * 0.25),
+  };
+}
+
+/**
+ * Combines YuNet + InsightFace GenderAge verdicts with NudeNet v3 face/body cues & explicit exposed NSFW boxes.
+ * Confirmed males/sheikhs are never veiled, while verified women (even profile or body-only) are expanded to head+torso shields.
  */
 export function evaluateSmartVisualShield(
   facesWithGender: readonly VerifiedFaceGender[],
   explicitNsfwBoxes: readonly NormalizedBox[],
   strictness: VisualStrictness,
   nsfwEnabled: boolean,
+  extraForcedBoxes: readonly NormalizedBox[] = [],
 ): VisualAnalysisResult {
-  const femaleThresh = strictness === "strict" ? 0.46 : strictness === "low" ? 0.72 : 0.56;
+  const femaleFloor = strictness === "strict" ? 0.42 : strictness === "low" ? 0.66 : 0.52;
+  const maleClearFloor = strictness === "strict" ? 0.58 : strictness === "low" ? 0.52 : 0.56;
   const minAge = strictness === "strict" ? 10 : strictness === "low" ? 14 : 12;
 
   const boxes: NormalizedBox[] = [];
@@ -179,10 +239,28 @@ export function evaluateSmartVisualShield(
   }
 
   for (const item of facesWithGender) {
-    if (item.femaleProb >= femaleThresh && item.age >= minAge) {
+    const ext = item as VerifiedFaceGender & {
+      nudeNetFemaleFaceScore?: number;
+      nudeNetMaleFaceScore?: number;
+      hasOverlappingFemaleBody?: boolean;
+    };
+    const vote = decideEnsemble(
+      item.femaleProb,
+      ext.nudeNetFemaleFaceScore ?? 0,
+      ext.nudeNetMaleFaceScore ?? 0,
+      Boolean(ext.hasOverlappingFemaleBody),
+      maleClearFloor,
+      femaleFloor,
+    );
+    if (vote === -1 && (item.age >= minAge || Boolean(ext.hasOverlappingFemaleBody) || (ext.nudeNetFemaleFaceScore ?? 0) >= 0.45)) {
       femaleFound = true;
       boxes.push(expandFemaleFaceToPersonBox(item.face));
     }
+  }
+
+  if (extraForcedBoxes.length > 0) {
+    femaleFound = true;
+    boxes.push(...extraForcedBoxes);
   }
 
   return {

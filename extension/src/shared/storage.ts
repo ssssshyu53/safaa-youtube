@@ -21,7 +21,7 @@ function normalizeSettings(raw: Partial<SafaaSettings> | undefined): SafaaSettin
     ...raw,
     audioMode: "ai_spleeter" as const,
     videoCoverMode:
-      raw?.videoCoverMode === "regional" ? ("regional" as const) : ("full" as const),
+      raw?.videoCoverMode === "full" ? ("full" as const) : ("regional" as const),
     sponsorCategories: {
       ...DEFAULT_SETTINGS.sponsorCategories,
       ...(raw?.sponsorCategories ?? {}),

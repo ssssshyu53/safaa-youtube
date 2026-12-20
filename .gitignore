@@ -20,4 +20,5 @@ landing/node_modules/
 landing/dist/
 extension/node_modules/
 extension/dist/
+extension/.model-cache/
 extension/*.zip

@@ -1,8 +1,8 @@
 import * as ort from "onnxruntime-web";
-import type { NormalizedBox, SafaaSettings, VisualAnalysisResult } from "../shared/types";
+import type { SafaaSettings, VisualAnalysisResult } from "../shared/types";
 import {
   decodeYoloV8Output,
-  extractExplicitNsfwBoxes,
+  evaluateEnsembleFrameCues,
   GENDERAGE_INPUT_SIZE,
   NUDENET_INPUT_SIZE,
   softmaxFemaleProbability,
@@ -40,7 +40,7 @@ let yuNetSession: ort.InferenceSession | null = null;
 let genderAgeSession: ort.InferenceSession | null = null;
 let nudeNetSession: ort.InferenceSession | null = null;
 let initPromise: Promise<void> | null = null;
-let useWasmOnly = false;
+let useWasmOnly = true;
 
 // Reusable offscreen canvases & preallocated tensor input buffers (zero per-frame GC allocation)
 const ynCanvas = new OffscreenCanvas(YUNET_SIDE, YUNET_SIDE);
@@ -162,9 +162,9 @@ async function runInference(
 
   const scoreThresh =
     settings.visualStrictness === "strict"
-      ? 0.45
+      ? 0.38
       : settings.visualStrictness === "low"
-      ? 0.58
+      ? 0.54
       : YUNET_DEFAULT_SCORE;
   const rawFaces = decodeYuNetOutputs(clsByStride, objByStride, boxByStride, ynW, ynH, scoreThresh);
   const validFaces = filterValidFaces(rawFaces, srcW, srcH, scoreThresh).slice(0, 6);
@@ -237,20 +237,10 @@ async function runInference(
     }
   }
 
-  // Short-circuit: if a female face is already confirmed, skip NudeNet inference completely (~50% faster)
-  const faceOnlyVerdict = evaluateSmartVisualShield(
-    facesWithGender,
-    [],
-    settings.visualStrictness,
-    settings.nsfwEnabled,
-  );
-  if (faceOnlyVerdict.shouldBlur) {
-    return faceOnlyVerdict;
-  }
-
-  // 3. Throttled exposed-NSFW scan using NudeNet v3 only when requested and needed
-  let explicitBoxes: NormalizedBox[] = [];
-  if (settings.nsfwEnabled && runNsfw && nnCtx) {
+  // 3. Always run NudeNet v3 ensemble corroboration when requested (or when any face is detected / no clear male yet)
+  //    so bearded men & sheikhs are spared via FACE_MALE while profile, hijab & body-only women are caught.
+  let nnDets: ReturnType<typeof decodeYoloV8Output> = [];
+  if ((runNsfw || facesWithGender.length > 0 || validFaces.length === 0) && nnCtx) {
     const destW = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcW / maxSide) * NUDENET_INPUT_SIZE)));
     const destH = Math.max(1, Math.min(NUDENET_INPUT_SIZE, Math.round((srcH / maxSide) * NUDENET_INPUT_SIZE)));
     nnCtx.fillStyle = "#000000";
@@ -272,23 +262,36 @@ async function runInference(
     const outData = new Float32Array((await outTensor.getData(true)) as Float32Array);
     outTensor.dispose();
     nnTensor.dispose();
-    const dets = decodeYoloV8Output(
+    nnDets = decodeYoloV8Output(
       outData,
       Number(dims[1] ?? 22),
       Number(dims[2] ?? 2100),
       srcW,
       srcH,
-      0.3,
+      0.24,
       0.45,
     );
-    explicitBoxes = extractExplicitNsfwBoxes(dets, settings.visualStrictness);
   }
 
+  const cues = evaluateEnsembleFrameCues(
+    facesWithGender.map((f) => f.face),
+    nnDets,
+    settings.visualStrictness,
+  );
+
+  const enrichedFaces = facesWithGender.map((f, idx) => ({
+    ...f,
+    nudeNetFemaleFaceScore: cues.perFaceFemaleScore[idx] ?? 0,
+    nudeNetMaleFaceScore: cues.perFaceMaleScore[idx] ?? 0,
+    hasOverlappingFemaleBody: cues.perFaceHasFemaleBody[idx] ?? false,
+  }));
+
   return evaluateSmartVisualShield(
-    facesWithGender,
-    explicitBoxes,
+    enrichedFaces,
+    cues.explicitBoxes,
     settings.visualStrictness,
     settings.nsfwEnabled,
+    cues.extraForcedBoxes,
   );
 }
 

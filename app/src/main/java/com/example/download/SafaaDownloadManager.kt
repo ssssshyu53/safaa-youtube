@@ -6,8 +6,11 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -242,7 +245,7 @@ class SafaaDownloadManager(
 
   fun openDownloadedFile(context: Context, task: SafaaDownloadTask): Boolean {
     val uriStr = task.savedUri ?: return false
-    val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return false
+    val uri = normalizeShareableUri(uriStr) ?: return false
     val mime = if (task.isAudioOnly) "audio/mp4" else "video/mp4"
     val intent = Intent(Intent.ACTION_VIEW).apply {
       setDataAndType(uri, mime)
@@ -746,10 +749,16 @@ class SafaaDownloadManager(
         ),
       )
 
-    val thread = HandlerThread("safaa-dl-export").apply { start() }
-    val handler = Handler(thread.looper)
     val done = CountDownLatch(1)
     val failure = AtomicReference<Throwable?>()
+    val thread = HandlerThread("safaa-dl-export").apply {
+      setUncaughtExceptionHandler { _, err ->
+        failure.compareAndSet(null, err)
+        done.countDown()
+      }
+      start()
+    }
+    val handler = Handler(thread.looper)
     val musiclessProcessor = if (removeMusic) MusiclessAudioProcessor(appContext, true) else null
     val processors = if (musiclessProcessor != null) {
       listOf(musiclessProcessor)
@@ -797,33 +806,48 @@ class SafaaDownloadManager(
     try {
       while (!done.await(250, TimeUnit.MILLISECONDS)) {
         checkCancelled()
+        if (done.count == 0L) break
         handler.post {
-          val holder = ProgressHolder()
-          val available = transformer?.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE
-          val computedPct = if (available) {
-            holder.progress
-          } else if (musiclessProcessor != null && expectedDurationUs > 0L) {
-            ((musiclessProcessor.emittedDurationUs * 100L) / expectedDurationUs).toInt().coerceIn(1, 99)
-          } else {
-            -1
-          }
-          if (computedPct > lastReportedPct) {
-            lastReportedPct = computedPct
-            progress(computedPct)
+          try {
+            if (done.count == 0L) return@post
+            val holder = ProgressHolder()
+            val available = transformer?.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE
+            val computedPct = if (available) {
+              holder.progress
+            } else if (musiclessProcessor != null && expectedDurationUs > 0L) {
+              ((musiclessProcessor.emittedDurationUs * 100L) / expectedDurationUs).toInt().coerceIn(1, 99)
+            } else {
+              -1
+            }
+            if (computedPct > lastReportedPct) {
+              lastReportedPct = computedPct
+              progress(computedPct)
+            }
+          } catch (_: Throwable) {
+            // Never let progress polling throw uncaught on HandlerThread
           }
         }
       }
       failure.get()?.let { throw it }
     } finally {
       val released = CountDownLatch(1)
-      handler.post {
+      val posted = handler.post {
         try {
-          transformer?.cancel()
-          processors.forEach { it.reset() }
+          try {
+            transformer?.cancel()
+          } catch (_: Throwable) {
+          }
+          processors.forEach { proc ->
+            runCatching { proc.reset() }
+          }
         } finally {
           released.countDown()
-          thread.quitSafely()
+          runCatching { thread.quitSafely() }
         }
+      }
+      if (!posted) {
+        released.countDown()
+        runCatching { thread.quitSafely() }
       }
       val interrupted = Thread.interrupted()
       try {
@@ -910,8 +934,10 @@ class SafaaDownloadManager(
       }
       val outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
       muxer.start()
+      var muxerStarted = true
+      var samplesWritten = 0L
 
-      var buffer = ByteBuffer.allocate(1024 * 1024)
+      var buffer = ByteBuffer.allocate(2 * 1024 * 1024)
       val bufferInfo = MediaCodec.BufferInfo()
       var lastReportedPct = 0
 
@@ -919,10 +945,12 @@ class SafaaDownloadManager(
         var lastPtsUs = -1L
         while (true) {
           checkCancelled()
+          buffer.clear()
           val sampleSize = extractor.readSampleData(buffer, 0)
           if (sampleSize < 0) break
           if (sampleSize >= buffer.capacity() - 1024 && buffer.capacity() < 8 * 1024 * 1024) {
             buffer = ByteBuffer.allocate(buffer.capacity() * 2)
+            continue
           }
           val sampleFlags = extractor.sampleFlags
           if ((sampleFlags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
@@ -938,6 +966,7 @@ class SafaaDownloadManager(
               0
             }
             muxer.writeSampleData(outTrack, buffer, bufferInfo)
+            samplesWritten++
             if (expectedDurationUs > 0L) {
               val pct = (basePct + (safePts * spanPct) / expectedDurationUs).toInt().coerceIn(0, 100)
               if (pct > lastReportedPct) {
@@ -957,7 +986,9 @@ class SafaaDownloadManager(
         copyTrack(audioExtractor, outAudioTrack, 0, 100)
       }
       onProgress(100)
-      muxer.stop()
+      if (muxerStarted && samplesWritten > 0L) {
+        runCatching { muxer.stop() }
+      }
     } finally {
       runCatching { muxer?.release() }
       runCatching { videoExtractor?.release() }
@@ -1004,11 +1035,38 @@ class SafaaDownloadManager(
       }
     }
 
-    val dir = File(Environment.getExternalStoragePublicDirectory(folder), "Safaa").apply { mkdirs() }
-    val destFile = resolveUniqueFile(dir, fileName)
-    source.copyTo(destFile, overwrite = true)
-    MediaScannerConnection.scanFile(appContext, arrayOf(destFile.absolutePath), arrayOf(mime), null)
-    return Uri.fromFile(destFile)
+    val destFile = try {
+      val publicDir = File(Environment.getExternalStoragePublicDirectory(folder), "Safaa")
+      if (!publicDir.exists()) publicDir.mkdirs()
+      if (!publicDir.exists() || !publicDir.canWrite()) {
+        throw IOException("Public Downloads directory unavailable")
+      }
+      val candidate = resolveUniqueFile(publicDir, fileName)
+      source.copyTo(candidate, overwrite = true)
+      candidate
+    } catch (_: Throwable) {
+      val appDownloads = appContext.getExternalFilesDir(folder) ?: appContext.filesDir
+      val fallbackDir = File(appDownloads, "Safaa").apply { mkdirs() }
+      val candidate = resolveUniqueFile(fallbackDir, fileName)
+      source.copyTo(candidate, overwrite = true)
+      candidate
+    }
+    runCatching {
+      MediaScannerConnection.scanFile(appContext, arrayOf(destFile.absolutePath), arrayOf(mime), null)
+    }
+    return safeContentUriForFile(destFile)
+  }
+
+  private fun safeContentUriForFile(file: File): Uri =
+    FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+
+  private fun normalizeShareableUri(uriStr: String): Uri? {
+    val parsed = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+    if (parsed.scheme.equals("file", ignoreCase = true)) {
+      val path = parsed.path ?: return null
+      return runCatching { safeContentUriForFile(File(path)) }.getOrNull()
+    }
+    return parsed
   }
 
   private fun resolveUniqueFile(dir: File, desiredName: String): File {
@@ -1091,6 +1149,15 @@ class SafaaDownloadManager(
         return
       }
 
+      val canNotify = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(
+          appContext,
+          android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+      if (!canNotify) {
+        return
+      }
+
       val builder = NotificationCompat.Builder(appContext, DOWNLOAD_CHANNEL_ID)
         .setContentTitle(task.title)
         .setOnlyAlertOnce(true)
@@ -1100,9 +1167,11 @@ class SafaaDownloadManager(
         DownloadStatus.COMPLETED -> {
           lastNotifiedState.remove(task.id)
           val viewIntent = task.savedUri?.let { uriStr ->
-            Intent(Intent.ACTION_VIEW).apply {
-              setDataAndType(Uri.parse(uriStr), if (task.isAudioOnly) "audio/mp4" else "video/mp4")
-              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            normalizeShareableUri(uriStr)?.let { safeUri ->
+              Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(safeUri, if (task.isAudioOnly) "audio/mp4" else "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+              }
             }
           } ?: appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
           val openPending = viewIntent?.let {
@@ -1188,6 +1257,10 @@ class SafaaDownloadManager(
       }
       return bundle.audioStreamUrl to bundle.audioMimeType
     }
+
+    /** Converts legacy `file://` URIs to safe shareable scheme check for Robolectric/JVM tests. */
+    fun requiresFileProviderUpgrade(uriStr: String?): Boolean =
+      uriStr?.trim()?.startsWith("file://", ignoreCase = true) == true
 
     /** Extracts exact `clen` byte size from YouTube `/videoplayback` URLs for instant multi-thread chunking. */
     fun extractContentLengthFromUrl(url: String?): Long {

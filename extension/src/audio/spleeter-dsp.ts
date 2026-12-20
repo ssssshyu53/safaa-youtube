@@ -11,49 +11,39 @@ export const SPLEETER_SLICE_START = 30 * SPLEETER_HOP; // 30,720
 export const SPLEETER_CROSSFADE = 1024; // ~23ms smooth crossfade between consecutive windows
 
 /**
- * Smooth continuous Wiener separation mask matching Safaa Android `MusiclessAudioProcessor.java` v8.2
- * (`Balanced` = 2.0, `Strong` = 2.6, `Maximum` = 3.2), eliminating discontinuous frame buzz.
+ * Exact linear Wiener separation mask matching Sawn & Safaa Android v9.2+ (`MusiclessModelHolder.java`):
+ * `(v + 5e-11) / (v + w * a + 1e-10)` where `w` is `1.45` (balanced), `2.15` (strong), or `3.40` (maximum).
+ * Eliminates metallic/robotic frame buzz while suppressing accompaniment cleanly.
  */
 export function computeSeparationMask(
   vocalMag: number,
   musicMag: number,
-  exponent: number,
+  musicWeight: number,
 ): number {
   const v = Math.max(0, vocalMag);
   const a = Math.max(0, musicMag);
-  if (exponent <= 2.05) {
-    return (v + 5e-11) / (v + 2 * a + 1e-10);
-  }
-  const sum = v + a;
-  if (sum <= 1e-10) {
-    return 1.0;
-  }
-  const vn = v / sum;
-  const an = a / sum;
-  if (exponent >= 3.0) {
-    const vp = vn * vn * vn;
-    const ap = an * an * an;
-    return vp / (vp + 4.5 * ap + 1e-12);
-  }
-  const vp = vn * vn * Math.sqrt(vn);
-  const ap = an * an * Math.sqrt(an);
-  return vp / (vp + 2.8 * ap + 1e-12);
+  const w = Math.max(0.5, musicWeight);
+  const mask = (v + 5e-11) / (v + w * a + 1e-10);
+  return Math.max(0, Math.min(1, mask));
 }
 
 /**
- * Converts suppression setting label to Wiener exponent.
+ * Converts suppression setting label to linear Wiener accompaniment weight (`1.45 / 2.15 / 3.40`).
  */
-export function strengthToExponent(strength: "balanced" | "strong" | "max"): number {
+export function strengthToMusicWeight(strength: "balanced" | "strong" | "max"): number {
   switch (strength) {
     case "balanced":
-      return 2.0;
+      return 1.45;
     case "max":
-      return 3.2;
+      return 3.4;
     case "strong":
     default:
-      return 2.6;
+      return 2.15;
   }
 }
+
+/** Backward-compatible alias for [strengthToMusicWeight]. */
+export const strengthToExponent = strengthToMusicWeight;
 
 /**
  * 35 Hz first-order high-pass DC-blocking filter (matches `MusiclessAudioProcessor.java` `a = 0.995f`)

@@ -385,7 +385,8 @@ fun ShortsScreen(
       bundle = activeBundle,
       initialRemoveMusic = playbackSnapshot.audioMode == AudioMode.AI_VOCALS,
       onStartDownload = { chosenVideo, chosenAudio, audioOnly, removeMusic ->
-        requestNotificationPermissionIfNeeded()
+        showDownloadSheet = false
+        runCatching { requestNotificationPermissionIfNeeded() }
         downloadManager.enqueueDownload(
           bundle = activeBundle,
           selectedVideo = chosenVideo,
@@ -394,11 +395,13 @@ fun ShortsScreen(
           removeMusic = removeMusic,
         )
         showDownloadsManagerSheet = true
-        android.widget.Toast.makeText(
-          context,
-          if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
-          android.widget.Toast.LENGTH_SHORT,
-        ).show()
+        runCatching {
+          android.widget.Toast.makeText(
+            context,
+            if (removeMusic) "بدأ التحميل وعزل الموسيقى في الخلفية..." else "بدأ التحميل...",
+            android.widget.Toast.LENGTH_SHORT,
+          ).show()
+        }
       },
       onDismiss = { showDownloadSheet = false },
     )

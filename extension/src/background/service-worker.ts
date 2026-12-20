@@ -1,4 +1,9 @@
 import {
+  areSpleeterModelsReady,
+  clearCachedSpleeterModels,
+  ensureSpleeterModelsCached,
+} from "../offscreen/model-cache";
+import {
   getSessionState,
   getSettings,
   incrementStats,
@@ -146,34 +151,58 @@ async function broadcastSpleeterModelsReady(): Promise<void> {
   }
 }
 
-async function triggerModelDownloadAndBroadcast(): Promise<{
+let modelSeedPromise: Promise<{ ok: boolean; status?: string; error?: string }> | null = null;
+
+async function triggerModelDownloadAndBroadcast(forceReload = false): Promise<{
   ok: boolean;
   status?: string;
   error?: string;
 }> {
-  const current = await getSessionState();
-  if (current.modelStatus === "downloading") {
-    return { ok: true, status: "downloading" };
+  if (modelSeedPromise && !forceReload) {
+    return modelSeedPromise;
   }
-  const statusRes = await sendToOffscreen<{ ok: boolean; status?: string }>("GET_MODEL_STATUS");
-  if (statusRes?.status === "ready") {
-    await updateSessionState({ modelStatus: "ready", modelProgress: 100, modelError: null });
-    await broadcastSpleeterModelsReady();
-    return { ok: true, status: "ready" };
-  }
-  await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
-  const res = await sendToOffscreen<{ ok: boolean; status?: string; error?: string }>(
-    "DOWNLOAD_SPLEETER_MODELS",
-  );
-  await updateSessionState({
-    modelStatus: res?.ok ? "ready" : "error",
-    modelProgress: res?.ok ? 100 : 0,
-    modelError: res?.error ?? null,
-  });
-  if (res?.ok) {
-    await broadcastSpleeterModelsReady();
-  }
-  return res;
+  modelSeedPromise = (async () => {
+    try {
+      if (forceReload) {
+        await clearCachedSpleeterModels();
+        await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
+      } else {
+        const alreadyReady = await areSpleeterModelsReady();
+        if (alreadyReady) {
+          await updateSessionState({ modelStatus: "ready", modelProgress: 100, modelError: null });
+          await sendToOffscreen("RELOAD_SPLEETER_MODELS").catch(() => null);
+          await broadcastSpleeterModelsReady();
+          return { ok: true, status: "ready" };
+        }
+        await updateSessionState({ modelStatus: "downloading", modelProgress: 1, modelError: null });
+      }
+
+      // Run unpacking/download directly in Service Worker (instant offline bundled .onnx.gz + MV3 CORS bypass)
+      await ensureSpleeterModelsCached((percent) => {
+        void updateSessionState({
+          modelStatus: percent >= 100 ? "ready" : "downloading",
+          modelProgress: percent,
+          modelError: null,
+        });
+      }, true);
+
+      await sendToOffscreen("RELOAD_SPLEETER_MODELS").catch(() => null);
+      await updateSessionState({ modelStatus: "ready", modelProgress: 100, modelError: null });
+      await broadcastSpleeterModelsReady();
+      return { ok: true, status: "ready" };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : "";
+      const friendly =
+        rawMsg.includes("fetch") || rawMsg.includes("Failed")
+          ? "تعذّر تجهيز ملفات العزل — تأكد من تحديث الإضافة أو الإنترنت ثم أعد المحاولة"
+          : rawMsg || "تعذّر تجهيز ملفات العزل";
+      await updateSessionState({ modelStatus: "error", modelProgress: 0, modelError: friendly });
+      return { ok: false, status: "error", error: friendly };
+    } finally {
+      modelSeedPromise = null;
+    }
+  })();
+  return modelSeedPromise;
 }
 
 async function showTabToast(tabId: number | undefined, text: string): Promise<void> {
@@ -368,12 +397,16 @@ chrome.runtime.onInstalled.addListener(async () => {
   registerContextMenus();
   const settings = await getSettings();
   await syncAdBlockRules(settings.adBlockEnabled);
+  await updateSessionState({ modelError: null });
+  void triggerModelDownloadAndBroadcast(false);
   await injectAllOpenYouTubeTabs();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   const settings = await getSettings();
   await syncAdBlockRules(settings.adBlockEnabled);
+  await updateSessionState({ modelError: null });
+  void triggerModelDownloadAndBroadcast(false);
   await injectAllOpenYouTubeTabs();
 });
 
@@ -609,17 +642,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
         case "GET_MODEL_STATUS": {
-          const res = await sendToOffscreen<{ ok: boolean; status?: string }>("GET_MODEL_STATUS");
-          if (res?.status) {
-            await updateSessionState({
-              modelStatus: res.status as "not_downloaded" | "downloading" | "ready" | "error",
-            });
+          const ready = await areSpleeterModelsReady();
+          if (ready) {
+            await updateSessionState({ modelStatus: "ready", modelProgress: 100, modelError: null });
+            sendResponse({ ok: true, status: "ready" });
+          } else {
+            const cur = await getSessionState();
+            if (cur.modelStatus !== "downloading") {
+              void triggerModelDownloadAndBroadcast(false);
+            }
+            sendResponse({ ok: true, status: "downloading" });
           }
-          sendResponse(res);
           break;
         }
         case "DOWNLOAD_SPLEETER_MODELS": {
-          const res = await triggerModelDownloadAndBroadcast();
+          const res = await triggerModelDownloadAndBroadcast(false);
+          sendResponse(res);
+          break;
+        }
+        case "RESET_SPLEETER_MODELS": {
+          const res = await triggerModelDownloadAndBroadcast(true);
           sendResponse(res);
           break;
         }

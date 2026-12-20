@@ -78,20 +78,20 @@ function renderSidePanel(): void {
   const modelProg = document.getElementById("sp-model-progress") as HTMLProgressElement | null;
   if (modelStatusEl && downloadBtn && modelProg) {
     if (currentSession.modelStatus === "ready") {
-      modelStatusEl.textContent = "الملفات جاهزة ومحفوظة على جهازك";
-      downloadBtn.textContent = "جاهز ✓";
-      downloadBtn.disabled = true;
+      modelStatusEl.textContent = "جاهزة مدمجةً وتعمل محلياً على جهازك ✓";
+      downloadBtn.textContent = "إعادة تهيئة";
+      downloadBtn.disabled = false;
       modelProg.classList.add("sp-hidden");
     } else if (currentSession.modelStatus === "downloading") {
-      modelStatusEl.textContent = `جاري التنزيل (${currentSession.modelProgress}%)…`;
-      downloadBtn.textContent = "جاري التنزيل";
+      modelStatusEl.textContent = `جاري التهيئة (${currentSession.modelProgress}%)…`;
+      downloadBtn.textContent = "جاري التجهيز";
       downloadBtn.disabled = true;
       modelProg.classList.remove("sp-hidden");
       modelProg.value = currentSession.modelProgress;
     } else {
       modelStatusEl.textContent =
-        currentSession.modelError ?? "غير محمّلة — اختيارية لعزل الإيقاعات القوية";
-      downloadBtn.textContent = "تنزيل الملفات";
+        currentSession.modelError ?? "اضغط تجهيز لتفعيل ملفات العزل المدمجة";
+      downloadBtn.textContent = "تجهيز الملفات";
       downloadBtn.disabled = false;
       modelProg.classList.add("sp-hidden");
     }
@@ -213,12 +213,18 @@ async function initSidePanel(): Promise<void> {
   });
 
   document.getElementById("sp-download-models")?.addEventListener("click", async () => {
-    setLiveStatus("جاري تنزيل ملفات العزل العميق…");
-    currentSession = { ...currentSession, modelStatus: "downloading", modelProgress: 1 };
+    const isReset = currentSession.modelStatus === "ready";
+    setLiveStatus(isReset ? "جاري إعادة تهيئة ملفات العزل المحلية…" : "جاري تجهيز ملفات العزل المحلية…");
+    currentSession = { ...currentSession, modelStatus: "downloading", modelProgress: 1, modelError: null };
     renderSidePanel();
-    await safeSendMessage({ type: "DOWNLOAD_SPLEETER_MODELS" });
+    await safeSendMessage({
+      type: isReset ? "RESET_SPLEETER_MODELS" : "DOWNLOAD_SPLEETER_MODELS",
+    });
     currentSession = await getSessionState();
     renderSidePanel();
+    if (currentSession.modelStatus === "ready") {
+      setLiveStatus("تم تجهيز ملفات العزل الذكي بنجاح ✓");
+    }
   });
 
   document.getElementById("sp-visual-toggle")?.addEventListener("click", async () => {
