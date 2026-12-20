@@ -691,8 +691,7 @@ class NewPipeRepository(
       .mapNotNull { item ->
         val vid = extractYouTubeVideoId(item.url).orEmpty()
         if (vid.isBlank()) return@mapNotNull null
-        val thumb = item.thumbnails.maxByOrNull { it.width }?.url
-          ?: item.thumbnails.lastOrNull()?.url
+        val thumb = item.thumbnailUrl?.takeIf { it.isNotBlank() }
           ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
         val isShort = forceShorts || isShortsUrl(item.url) || item.isShortFormContent
         VideoSearchResult(
@@ -705,9 +704,7 @@ class NewPipeRepository(
           viewCount = item.viewCount,
           isShort = isShort,
           channelUrl = runCatching { item.uploaderUrl.orEmpty() }.getOrDefault(""),
-          channelAvatarUrl = runCatching {
-            item.uploaderAvatars.maxByOrNull { it.width }?.url.orEmpty()
-          }.getOrDefault(""),
+          channelAvatarUrl = runCatching { item.uploaderAvatarUrl.orEmpty() }.getOrDefault(""),
         )
       }
       .distinctBy { it.videoId }

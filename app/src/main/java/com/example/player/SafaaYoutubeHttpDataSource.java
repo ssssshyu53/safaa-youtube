@@ -766,6 +766,16 @@ public final class SafaaYoutubeHttpDataSource extends BaseDataSource implements 
     }
 
     @NonNull
+    public static String resolveUserAgentForUrl(@NonNull final String requestUrl) {
+        return resolveUserAgent(requestUrl);
+    }
+
+    public static boolean isWebOrTvStreamingUrl(@NonNull final String requestUrl) {
+        return isWebStreamingUrl(requestUrl)
+                || isTvHtml5SimplyEmbeddedPlayerStreamingUrl(requestUrl);
+    }
+
+    @NonNull
     static String resolveUserAgent(@NonNull final String requestUrl) {
         // Safari fallback URLs still identify as c=WEB. Check their client version first so they
         // are not replayed with WizeStream's default Firefox user agent, which YouTube may reject.
