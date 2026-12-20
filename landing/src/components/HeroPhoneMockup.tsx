@@ -50,7 +50,7 @@ export function HeroPhoneMockup({ theme, onToggleTheme }: HeroPhoneMockupProps) 
                 مشغّل صفاء المباشر
               </p>
               <p className="font-mono-tech text-[10px] text-[var(--text-secondary)]">
-                {theme === "light" ? "Daylight UI" : "Obsidian UI"} · H.264 720p
+                {theme === "light" ? "الوضع النهاري" : "الوضع الداكن"} · 720p HD
               </p>
             </div>
           </div>
@@ -75,10 +75,10 @@ export function HeroPhoneMockup({ theme, onToggleTheme }: HeroPhoneMockupProps) 
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--accent)]">
               <ShieldCheck size={14} weight="fill" aria-hidden="true" />
-              <span>صَون البصري · 5/5</span>
+              <span>صفاء البصري · ذكي</span>
             </span>
             <span className="font-mono-tech rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]">
-              DASH +08.4s Lookahead
+              فحص استباقي محلي
             </span>
           </div>
 
@@ -99,8 +99,8 @@ export function HeroPhoneMockup({ theme, onToggleTheme }: HeroPhoneMockupProps) 
               </div>
 
               <div className="font-mono-tech flex items-center justify-between text-[10px] text-[var(--accent)]">
-                <span>SAFE</span>
-                <span>5/5</span>
+                <span>واضح</span>
+                <span>تحقق مزدوج</span>
               </div>
             </div>
 
@@ -154,8 +154,8 @@ export function HeroPhoneMockup({ theme, onToggleTheme }: HeroPhoneMockupProps) 
               </div>
 
               <div className="font-mono-tech flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                <span>{coverStyle}</span>
-                <span>GLES20</span>
+                <span>{COVER_STYLES.find((c) => c.id === coverStyle)?.label}</span>
+                <span>مباشر</span>
               </div>
 
               {coverStyle === "FRAME" && (
@@ -206,7 +206,7 @@ export function HeroPhoneMockup({ theme, onToggleTheme }: HeroPhoneMockupProps) 
               {musicRemoved ? (
                 <>
                   <SpeakerHigh size={13} weight="bold" aria-hidden="true" />
-                  <span>بدون موسيقى (ONNX)</span>
+                  <span>بدون موسيقى (محلي)</span>
                 </>
               ) : (
                 <>

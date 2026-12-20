@@ -34,6 +34,9 @@ class SafaaModestyManager(private val appContext: Context) {
 
   // Main-thread only
   private var renderer: CensorRenderer? = null
+  private var activeInputSurface: Surface? = null
+  @Volatile private var manualOverrideMode: Int = CensorRenderer.OVERRIDE_AUTO
+  @Volatile private var activeStrictness: VisualShieldStrictness = VisualShieldStrictness.STRICT
 
   val modelStore: VerifiedModelStore
     get() = SafaaModelStores.modesty(appContext)
@@ -76,7 +79,8 @@ class SafaaModestyManager(private val appContext: Context) {
       modelStore.start()
 
       val tokenId = UUID.randomUUID().toString()
-      val nextTimeline = FaceTimeline(who, style, nsfwEnabled, tokenId)
+      activeStrictness = strictness
+      val nextTimeline = FaceTimeline(who, style, nsfwEnabled, tokenId, VIDEO_MALE_VOTE_CAP)
       val uri = Uri.parse(format.url)
       val source = DashSource(
         DashSource.Ranges { start, end ->
@@ -84,7 +88,7 @@ class SafaaModestyManager(private val appContext: Context) {
         },
         format.indexEnd,
       )
-      val nextAnalyzer = FaceAnalyzer(appContext, source, nextTimeline, nsfwStrict)
+      val nextAnalyzer = FaceAnalyzer(appContext, source, nextTimeline, nsfwStrict, strictness)
       timeline = nextTimeline
       analyzer = nextAnalyzer
       nextAnalyzer.start()
@@ -121,14 +125,29 @@ class SafaaModestyManager(private val appContext: Context) {
     timeline = FaceTimeline()
   }
 
+  fun setManualOverrideMode(mode: Int) {
+    manualOverrideMode = mode
+    renderer?.setOverrideMode(mode)
+  }
+
   fun connectSurface(
     player: ExoPlayer,
     output: Surface,
     onFailure: () -> Unit,
     onReady: () -> Unit,
   ) {
-    if (renderer != null && renderer?.output() === output) return
-    player.clearVideoSurface()
+    val existing = renderer
+    if (existing != null && existing.output() === output) {
+      existing.setOverrideMode(manualOverrideMode)
+      val owned = activeInputSurface ?: existing.inputSurface()
+      if (owned != null && owned.isValid) {
+        activeInputSurface = owned
+        player.setVideoFrameMetadataListener(existing)
+        player.setVideoSurface(owned)
+      }
+      onReady()
+      return
+    }
     releaseRenderer(player)
     val next = CensorRenderer(
       output,
@@ -138,9 +157,11 @@ class SafaaModestyManager(private val appContext: Context) {
       },
       onFailure,
     )
+    next.setOverrideMode(manualOverrideMode)
     renderer = next
     next.connect { inputSurface ->
       if (renderer !== next || !output.isValid) return@connect
+      activeInputSurface = inputSurface
       player.setVideoFrameMetadataListener(next)
       player.setVideoSurface(inputSurface)
       onReady()
@@ -149,12 +170,21 @@ class SafaaModestyManager(private val appContext: Context) {
 
   fun releaseRenderer(player: ExoPlayer) {
     val active = renderer ?: return
-    player.clearVideoFrameMetadataListener(active)
-    active.release()
+    val ownedSurface = activeInputSurface ?: active.inputSurface()
     renderer = null
+    activeInputSurface = null
+    player.clearVideoFrameMetadataListener(active)
+    if (ownedSurface != null) {
+      player.clearVideoSurface(ownedSurface)
+    }
+    active.release()
   }
 
   companion object {
+    const val OVERRIDE_AUTO = CensorRenderer.OVERRIDE_AUTO
+    const val OVERRIDE_FORCE_SHOW = CensorRenderer.OVERRIDE_FORCE_SHOW
+    const val OVERRIDE_FORCE_BLUR = CensorRenderer.OVERRIDE_FORCE_BLUR
+    const val VIDEO_MALE_VOTE_CAP = 2
     fun mapWho(mode: VisualShieldMode): Int = when (mode) {
       VisualShieldMode.WOMEN_ONLY -> FaceTimeline.WOMEN
       VisualShieldMode.ALL_FACES -> FaceTimeline.EVERYONE

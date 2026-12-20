@@ -166,9 +166,12 @@ class PlayerViewModel(
 
         // Fetch SponsorBlock skip segments asynchronously without delaying video start
         launch {
-          val categories = currentSettings.enabledSponsorCategories()
-          val segments = sponsorBlockManager.fetchSegments(bundle.videoId, categories)
-          playbackController.applySponsorSegments(segments)
+          val allSegments = sponsorBlockManager.fetchSegments(
+            bundle.videoId,
+            com.example.data.SponsorCategory.entries.toSet(),
+          )
+          val enabled = settingsRepository.settingsFlow.first().enabledSponsorCategories()
+          playbackController.setFetchedSponsorSegments(allSegments, enabled)
         }
       } catch (err: Throwable) {
         if (err.isCoroutineCancellation()) throw err.asCancellationException()
@@ -203,6 +206,8 @@ class PlayerViewModel(
     if (channelName.isBlank()) return
     viewModelScope.launch {
       val nowWhitelisted = settingsRepository.toggleWhitelistedChannel(channelName)
+      visualShieldEngine.clearThumbnailCache()
+      com.example.vision.modesty.SafaaThumbnailsCensor.clearCache()
       if (nowWhitelisted && settings.value.whitelistAutoOriginalAudio) {
         playbackController.setAudioMode(AudioMode.ORIGINAL)
       }

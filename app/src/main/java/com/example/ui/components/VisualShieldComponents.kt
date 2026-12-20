@@ -333,16 +333,17 @@ fun SafaaVideoViewport(
                     output = surface,
                     onFailure = {
                       sv.visibility = View.INVISIBLE
-                      player.clearVideoSurface()
+                      sv.overlay.remove(curtain)
                       modestyManager.releaseRenderer(player)
                     },
                     onReady = {
+                      sv.visibility = View.VISIBLE
                       sv.overlay.remove(curtain)
                     },
                   )
                 } catch (_: RuntimeException) {
                   sv.visibility = View.INVISIBLE
-                  player.clearVideoSurface()
+                  sv.overlay.remove(curtain)
                   modestyManager.releaseRenderer(player)
                 }
               }
@@ -358,11 +359,7 @@ fun SafaaVideoViewport(
 
               override fun surfaceDestroyed(holder: SurfaceHolder) {
                 sv.overlay.remove(curtain)
-                try {
-                  player.clearVideoSurface()
-                } finally {
-                  modestyManager.releaseRenderer(player)
-                }
+                modestyManager.releaseRenderer(player)
               }
             }
             sv.holder.addCallback(callback)
@@ -375,7 +372,6 @@ fun SafaaVideoViewport(
               sv.holder.removeCallback(callback)
             }
             sv.overlay.clear()
-            player.clearVideoSurface()
             modestyManager.releaseRenderer(player)
           },
           modifier = surfaceModifier.testTag("watch_sawn_censor_surface"),

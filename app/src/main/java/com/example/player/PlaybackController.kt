@@ -49,6 +49,7 @@ import com.example.audio.MusiclessModelHolder
 import com.example.audio.MusiclessSeparationException
 import com.example.audio.MusiclessSource
 import com.example.audio.SafaaRenderersFactory
+import com.example.data.AppSettings
 import com.example.data.AudioSeparationEngine
 import com.example.data.AudioTrackOption
 import com.example.data.CloudVocalRepository
@@ -58,6 +59,7 @@ import com.example.data.InnerTubeFallbackExtractor
 import com.example.data.NewPipeRepository
 import com.example.data.OkHttpDownloader
 import com.example.data.SettingsRepository
+import com.example.data.SponsorCategory
 import com.example.data.SponsorSegment
 import com.example.data.VideoQualityOption
 import com.example.data.VisualShieldMode
@@ -65,6 +67,7 @@ import com.example.vision.modesty.ModelStoreState
 import com.example.vision.modesty.ModestySource
 import com.example.vision.modesty.SafaaModelStores
 import com.example.vision.modesty.SafaaModestyManager
+import com.example.vision.modesty.SafaaThumbnailsCensor
 import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -177,7 +180,9 @@ class PlaybackController(
 
   private val activeSponsorMessages = mutableListOf<PlayerMessage>()
   private val ignoredSponsorUuids = mutableSetOf<String>()
+  private var rawFetchedSponsorSegments: List<SponsorSegment> = emptyList()
   private val resolvedHlsStreams = mutableMapOf<String, String>()
+  private var lastObservedSettings: AppSettings? = null
 
   private val downloadGate = MusiclessDownloadGate()
   private var separationWaiting = false
@@ -327,6 +332,99 @@ class PlaybackController(
     MusiclessHold.addListener(holdListener)
     musiclessModels.addListener(musiclessStoreListener)
     mdxNetModels.addListener(musiclessStoreListener)
+    observeSettingsLive()
+  }
+
+  private fun observeSettingsLive() {
+    controllerScope.launch {
+      settingsRepository.settingsFlow.collect { next ->
+        MusiclessModelHolder.setMusicWeight(next.musicSuppressionStrength.exponent)
+        val prev = lastObservedSettings
+        lastObservedSettings = next
+        if (prev == null) return@collect
+
+        val bundle = activeBundle ?: return@collect
+        val visualChanged = prev.visualShieldMode != next.visualShieldMode ||
+          prev.visualShieldCoverStyle != next.visualShieldCoverStyle ||
+          prev.visualShieldStrictness != next.visualShieldStrictness ||
+          prev.modestyNsfwEnabled != next.modestyNsfwEnabled ||
+          prev.whitelistedChannels != next.whitelistedChannels
+
+        if (visualChanged) {
+          SafaaThumbnailsCensor.clearCache()
+          restartModestyAnalysisForSettings(next)
+        }
+
+        val sponsorChanged = prev.skipSponsor != next.skipSponsor ||
+          prev.skipSelfPromo != next.skipSelfPromo ||
+          prev.skipInteraction != next.skipInteraction
+        if (sponsorChanged && rawFetchedSponsorSegments.isNotEmpty()) {
+          val enabled = next.enabledSponsorCategories()
+          applySponsorSegments(rawFetchedSponsorSegments.filter { it.category in enabled })
+        }
+
+        if (prev.disableAutoDubbing != next.disableAutoDubbing && bundle.audioTracks.size > 1) {
+          val preferred = NewPipeRepository.selectPreferredAudioTrack(
+            tracks = bundle.audioTracks,
+            disableAutoDubbing = next.disableAutoDubbing,
+          )
+          if (preferred != null && preferred.url != bundle.audioStreamUrl) {
+            selectAudioTrack(preferred)
+            return@collect
+          }
+        }
+
+        val qualitySettingChanged = prev.defaultVideoQualityHeight != next.defaultVideoQualityHeight ||
+          (prev.dataSaverEnabled != next.dataSaverEnabled && next.defaultVideoQualityHeight == 0)
+        if (qualitySettingChanged && bundle.videoOptions.isNotEmpty()) {
+          val targetHeight = when {
+            next.defaultVideoQualityHeight > 0 -> next.defaultVideoQualityHeight
+            next.dataSaverEnabled -> 360
+            else -> 720
+          }
+          val chosen = NewPipeRepository.selectVideoForPreferredHeight(
+            options = bundle.videoOptions,
+            preferredHeight = targetHeight,
+          )
+          if (chosen.url != activeQualityOption?.url) {
+            selectVideoQuality(chosen)
+          }
+        }
+      }
+    }
+  }
+
+  private fun restartModestyAnalysisForSettings(settings: AppSettings) {
+    val bundle = activeBundle ?: return
+    val quality = activeQualityOption ?: return
+    val dashFactory = activeYoutubeDashDataSourceFactory ?: activeRawHttpFactory ?: return
+    val posMs = player.currentPosition.coerceAtLeast(0L)
+    val shouldPlay = downloadGate.playIntent(player.playWhenReady)
+    val isWhitelisted = settings.isChannelWhitelisted(bundle.uploaderName)
+    val nextToken = if (!isWhitelisted && settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY) {
+      modestyManager.startAnalysis(
+        bundle = bundle,
+        youtubeHttpFactory = dashFactory,
+        mode = settings.visualShieldMode,
+        coverStyle = settings.visualShieldCoverStyle,
+        strictness = settings.visualShieldStrictness,
+        nsfwEnabled = settings.modestyNsfwEnabled,
+        requestHeaders = activeRequestHeaders,
+      )
+    } else {
+      modestyManager.stopAnalysis()
+      null
+    }
+    val hadToken = activeModestyToken != null
+    activeModestyToken = nextToken
+    _snapshot.update { it.copy(hasDashModestyAnalysis = nextToken != null) }
+    if (nextToken != null || hadToken) {
+      if (desiredAudioMode == AudioMode.AI_VOCALS) {
+        attachOnDeviceAiMediaSourceAndPlay(positionMs = posMs, shouldAutoPlay = shouldPlay)
+      } else {
+        attachOriginalMediaSourceAndPlay(positionMs = posMs, shouldAutoPlay = shouldPlay)
+      }
+    }
   }
 
   private fun updateOnDeviceHoldAndState() {
@@ -392,9 +490,32 @@ class PlaybackController(
     updateOnDeviceHoldAndState()
   }
 
+  fun resetOnDeviceVocalModels() {
+    MusiclessModelHolder.closeSessions()
+    controllerScope.launch(Dispatchers.IO) {
+      musiclessModels.deleteAllModels()
+      musiclessModels.start()
+      mainHandler.post { updateOnDeviceHoldAndState() }
+    }
+  }
+
   fun retryModestyModels() {
     modestyManager.modelStore.retry()
   }
+
+  fun resetModestyModels() {
+    SafaaThumbnailsCensor.clearCache()
+    SafaaThumbnailsCensor.closeAll()
+    modestyManager.stopAnalysis()
+    controllerScope.launch(Dispatchers.IO) {
+      modestyManager.modelStore.deleteAllModels()
+      modestyManager.modelStore.start()
+    }
+  }
+
+  fun vocalModelsDiskBytes(): Long = musiclessModels.totalDiskBytes()
+
+  fun modestyModelsDiskBytes(): Long = modestyManager.modelStore.totalDiskBytes()
 
   fun startBackgroundService() {
     runCatching {
@@ -568,7 +689,7 @@ class PlaybackController(
       }
       activeBundle = effectiveBundle
 
-      activeAudioEngine = currentSettings.audioSeparationEngine
+      activeAudioEngine = AudioSeparationEngine.ON_DEVICE
       val isWhitelisted = currentSettings.isChannelWhitelisted(effectiveBundle.uploaderName)
       val modestyToken = if (!isWhitelisted &&
         currentSettings.visualShieldMode != VisualShieldMode.MANUAL_ONLY
@@ -609,18 +730,10 @@ class PlaybackController(
       }
 
       if (desiredAudioMode == AudioMode.AI_VOCALS) {
-        if (activeAudioEngine == AudioSeparationEngine.ON_DEVICE) {
-          attachOnDeviceAiMediaSourceAndPlay(
-            positionMs = startPositionMs,
-            shouldAutoPlay = true,
-          )
-        } else {
-          activateCloudAiVocalsMode(
-            targetPositionMs = startPositionMs,
-            forceRetry = false,
-            allowLargeFallbackUpload = false,
-          )
-        }
+        attachOnDeviceAiMediaSourceAndPlay(
+          positionMs = startPositionMs,
+          shouldAutoPlay = true,
+        )
       } else {
         attachOriginalMediaSourceAndPlay(
           positionMs = startPositionMs,
@@ -1087,16 +1200,9 @@ class PlaybackController(
   fun retryCloudVocalSeparation() {
     val posMs = player.currentPosition.coerceAtLeast(0L)
     desiredAudioMode = AudioMode.AI_VOCALS
-    if (activeAudioEngine == AudioSeparationEngine.ON_DEVICE) {
-      retryOnDeviceVocalModels()
-      attachOnDeviceAiMediaSourceAndPlay(positionMs = posMs, shouldAutoPlay = true)
-    } else {
-      activateCloudAiVocalsMode(
-        targetPositionMs = posMs,
-        forceRetry = true,
-        allowLargeFallbackUpload = false,
-      )
-    }
+    activeAudioEngine = AudioSeparationEngine.ON_DEVICE
+    retryOnDeviceVocalModels()
+    attachOnDeviceAiMediaSourceAndPlay(positionMs = posMs, shouldAutoPlay = true)
   }
 
   /** User explicitly confirmed uploading a large (> 12 MB) audio file after HTTP 422. */
@@ -1137,24 +1243,12 @@ class PlaybackController(
 
       AudioMode.AI_VOCALS -> {
         if (!hasActiveStream) return
-        controllerScope.launch {
-          val engine = settingsRepository.settingsFlow.first().audioSeparationEngine
-          if (desiredAudioMode != AudioMode.AI_VOCALS) return@launch
-          activeAudioEngine = engine
-          _snapshot.update { it.copy(audioEngine = engine) }
-          if (engine == AudioSeparationEngine.ON_DEVICE) {
-            attachOnDeviceAiMediaSourceAndPlay(
-              positionMs = posMs,
-              shouldAutoPlay = true,
-            )
-          } else {
-            activateCloudAiVocalsMode(
-              targetPositionMs = posMs,
-              forceRetry = false,
-              allowLargeFallbackUpload = false,
-            )
-          }
-        }
+        activeAudioEngine = AudioSeparationEngine.ON_DEVICE
+        _snapshot.update { it.copy(audioEngine = AudioSeparationEngine.ON_DEVICE) }
+        attachOnDeviceAiMediaSourceAndPlay(
+          positionMs = posMs,
+          shouldAutoPlay = true,
+        )
       }
     }
   }
@@ -1178,6 +1272,14 @@ class PlaybackController(
         .build()
       player.trackSelectionParameters = params
     }
+  }
+
+  fun setFetchedSponsorSegments(
+    allSegments: List<SponsorSegment>,
+    enabledCategories: Set<SponsorCategory>,
+  ) {
+    rawFetchedSponsorSegments = allSegments
+    applySponsorSegments(allSegments.filter { it.category in enabledCategories })
   }
 
   fun applySponsorSegments(segments: List<SponsorSegment>) {
@@ -1291,6 +1393,7 @@ class PlaybackController(
   fun stopAndClear() {
     resetForNewMedia()
     ignoredSponsorUuids.clear()
+    rawFetchedSponsorSegments = emptyList()
     desiredAudioMode = AudioMode.AI_VOCALS
     activeBundle = null
     activeQualityOption = null

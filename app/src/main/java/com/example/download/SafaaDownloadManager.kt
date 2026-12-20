@@ -180,7 +180,7 @@ class SafaaDownloadManager(
   ): String {
     val taskId = UUID.randomUUID().toString()
     val videoOption = if (audioOnly) null else (selectedVideo ?: bundle.selectedVideo)
-    val audioUrl = selectedAudio?.url?.takeIf { it.isNotBlank() } ?: bundle.audioStreamUrl
+    val (audioUrl, audioMime) = selectBestDownloadAudioUrlAndMime(bundle, selectedAudio)
     val formatLabel = buildString {
       if (audioOnly) {
         append("صوت عالي الجودة")
@@ -213,6 +213,7 @@ class SafaaDownloadManager(
         bundle = bundle,
         videoOption = videoOption,
         audioUrl = audioUrl,
+        audioMime = audioMime,
         audioOnly = audioOnly,
         removeMusic = removeMusic,
       )
@@ -259,11 +260,18 @@ class SafaaDownloadManager(
     bundle: ExtractedStreamBundle,
     videoOption: VideoQualityOption?,
     audioUrl: String,
+    audioMime: String,
     audioOnly: Boolean,
     removeMusic: Boolean,
   ) {
     val stageDir = File(File(appContext.cacheDir, "safaa_downloads"), taskId).apply { mkdirs() }
     val cancelFlag = cancelFlags[taskId] ?: AtomicBoolean(false)
+    val expectedDurationUs = bundle.durationMs.coerceAtLeast(1_000L) * 1_000L
+    val audioIsMp4 = audioMime.contains("mp4", ignoreCase = true) ||
+      audioMime.contains("m4a", ignoreCase = true) ||
+      audioUrl.contains("mime=audio%2Fmp4", ignoreCase = true) ||
+      audioUrl.contains("itag=140", ignoreCase = true)
+    val audioExt = if (audioIsMp4) "m4a" else "webm"
     fun checkCancelled() {
       if (cancelFlag.get() || Thread.currentThread().isInterrupted) {
         throw InterruptedIOException("Download cancelled")
@@ -280,38 +288,64 @@ class SafaaDownloadManager(
       val outputFile = File(stageDir, if (audioOnly) "final.m4a" else "final.mp4")
 
       if (audioOnly) {
-        val rawAudio = File(stageDir, "source_audio")
+        val rawAudio = File(stageDir, "source_audio.$audioExt")
         updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = 5) }
         downloadStream(audioUrl, rawAudio, { checkCancelled() }) { pct ->
-          val scaled = if (removeMusic) (5 + pct * 0.35f).toInt() else (5 + pct * 0.85f).toInt()
-          updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = scaled.coerceIn(5, 90)) }
+          val scaled = if (removeMusic) (5 + pct * 0.35f).toInt() else (5 + pct * 0.83f).toInt()
+          updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = scaled.coerceIn(5, 88)) }
         }
         checkCancelled()
-        updateTask(taskId) {
-          it.copy(
-            status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
-            progressPercent = if (removeMusic) 40 else 90,
-          )
-        }
-        exportMediaWithTransformer(
-          input = rawAudio,
-          output = outputFile,
-          audioOnly = true,
-          fallbackAudioBitrate = bundle.audioBitrateKbps * 1000,
-          removeMusic = removeMusic,
-          checkCancelled = { checkCancelled() },
-        ) { pct ->
-          val base = if (removeMusic) 40 else 90
-          val span = if (removeMusic) 55f else 8f
+        if (!removeMusic && audioIsMp4) {
+          // Fast lossless stream-copy remux (< 1s, zero 90% stall from Transformer AAC re-encoding!)
+          updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progressPercent = 90) }
+          val remuxed = runCatching {
+            muxTracksToMp4(
+              videoFile = null,
+              audioFile = rawAudio,
+              outputFile = outputFile,
+              checkCancelled = { checkCancelled() },
+              expectedDurationUs = expectedDurationUs,
+              onProgress = { pct ->
+                updateTask(taskId) {
+                  it.copy(status = DownloadStatus.MUXING, progressPercent = (90 + pct * 0.08f).toInt().coerceIn(90, 98))
+                }
+              },
+            )
+          }.isSuccess
+          if (!remuxed) {
+            rawAudio.copyTo(outputFile, overwrite = true)
+          }
+        } else {
           updateTask(taskId) {
             it.copy(
               status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
-              progressPercent = (base + pct * (span / 100f)).toInt().coerceIn(base, 98),
+              progressPercent = if (removeMusic) 40 else 88,
             )
+          }
+          exportMediaWithTransformer(
+            input = rawAudio,
+            output = outputFile,
+            audioOnly = true,
+            fallbackAudioBitrate = bundle.audioBitrateKbps * 1000,
+            removeMusic = removeMusic,
+            expectedDurationUs = expectedDurationUs,
+            checkCancelled = { checkCancelled() },
+          ) { pct ->
+            val base = if (removeMusic) 40 else 88
+            val span = if (removeMusic) 56f else 10f
+            updateTask(taskId) {
+              it.copy(
+                status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
+                progressPercent = (base + pct * (span / 100f)).toInt().coerceIn(base, 98),
+              )
+            }
           }
         }
       } else {
         val chosenVideo = videoOption ?: throw IOException("No downloadable video format available")
+        val videoIsMp4 = chosenVideo.mimeType.contains("mp4", ignoreCase = true) ||
+          chosenVideo.url.contains("mime=video%2Fmp4", ignoreCase = true)
+        val videoExt = if (videoIsMp4) "mp4" else "webm"
         val videoIsSeparate = chosenVideo.isVideoOnly && audioUrl.isNotBlank()
         if (!videoIsSeparate) {
           // Progressive muxed stream (usually 360p MP4)
@@ -330,6 +364,7 @@ class SafaaDownloadManager(
               audioOnly = false,
               fallbackAudioBitrate = bundle.audioBitrateKbps * 1000,
               removeMusic = true,
+              expectedDurationUs = expectedDurationUs,
               checkCancelled = { checkCancelled() },
             ) { pct ->
               updateTask(taskId) {
@@ -341,44 +376,82 @@ class SafaaDownloadManager(
           }
         } else {
           // Adaptive separate video + audio streams
-          val rawVideo = File(stageDir, "source_video")
-          val rawAudio = File(stageDir, "source_audio")
+          val rawVideo = File(stageDir, "source_video.$videoExt")
+          val rawAudio = File(stageDir, "source_audio.$audioExt")
           val processedAudio = File(stageDir, "clean_audio.m4a")
 
           updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = 5) }
+          val videoSpan = if (removeMusic) 30f else 53f
+          val audioStart = if (removeMusic) 35 else 58
+          val audioSpan = if (removeMusic) 15f else 26f
           downloadStream(chosenVideo.url, rawVideo, { checkCancelled() }) { pct ->
-            updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = (5 + pct * 0.30f).toInt().coerceIn(5, 35)) }
-          }
-          checkCancelled()
-          downloadStream(audioUrl, rawAudio, { checkCancelled() }) { pct ->
-            updateTask(taskId) { it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = (35 + pct * 0.15f).toInt().coerceIn(35, 50)) }
-          }
-          checkCancelled()
-
-          updateTask(taskId) {
-            it.copy(
-              status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
-              progressPercent = 50,
-            )
-          }
-          exportMediaWithTransformer(
-            input = rawAudio,
-            output = processedAudio,
-            audioOnly = true,
-            fallbackAudioBitrate = bundle.audioBitrateKbps * 1000,
-            removeMusic = removeMusic,
-            checkCancelled = { checkCancelled() },
-          ) { pct ->
             updateTask(taskId) {
               it.copy(
-                status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
-                progressPercent = (50 + pct * 0.35f).toInt().coerceIn(50, 85),
+                status = DownloadStatus.DOWNLOADING,
+                progressPercent = (5 + pct * (videoSpan / 100f)).toInt().coerceIn(5, audioStart),
               )
             }
           }
           checkCancelled()
-          updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progressPercent = 88) }
-          muxVideoAndAudioToMp4(rawVideo, processedAudio, outputFile) { checkCancelled() }
+          downloadStream(audioUrl, rawAudio, { checkCancelled() }) { pct ->
+            updateTask(taskId) {
+              it.copy(
+                status = DownloadStatus.DOWNLOADING,
+                progressPercent = (audioStart + pct * (audioSpan / 100f)).toInt().coerceIn(audioStart, audioStart + audioSpan.toInt()),
+              )
+            }
+          }
+          checkCancelled()
+
+          val muxAudioSource = if (!removeMusic && audioIsMp4 && videoIsMp4) {
+            // Fast direct MP4 muxing without slow Transformer re-encode!
+            rawAudio
+          } else {
+            val base = if (removeMusic) 50 else 84
+            val span = if (removeMusic) 36f else 8f
+            updateTask(taskId) {
+              it.copy(
+                status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
+                progressPercent = base,
+              )
+            }
+            exportMediaWithTransformer(
+              input = rawAudio,
+              output = processedAudio,
+              audioOnly = true,
+              fallbackAudioBitrate = bundle.audioBitrateKbps * 1000,
+              removeMusic = removeMusic,
+              expectedDurationUs = expectedDurationUs,
+              checkCancelled = { checkCancelled() },
+            ) { pct ->
+              updateTask(taskId) {
+                it.copy(
+                  status = if (removeMusic) DownloadStatus.SEPARATING_MUSIC else DownloadStatus.MUXING,
+                  progressPercent = (base + pct * (span / 100f)).toInt().coerceIn(base, 94),
+                )
+              }
+            }
+            processedAudio
+          }
+          checkCancelled()
+          val muxStart = if (removeMusic) 88 else 85
+          val muxSpan = if (removeMusic) 10f else 13f
+          updateTask(taskId) { it.copy(status = DownloadStatus.MUXING, progressPercent = muxStart) }
+          muxTracksToMp4(
+            videoFile = rawVideo,
+            audioFile = muxAudioSource,
+            outputFile = outputFile,
+            checkCancelled = { checkCancelled() },
+            expectedDurationUs = expectedDurationUs,
+            onProgress = { pct ->
+              updateTask(taskId) {
+                it.copy(
+                  status = DownloadStatus.MUXING,
+                  progressPercent = (muxStart + pct * (muxSpan / 100f)).toInt().coerceIn(muxStart, 98),
+                )
+              }
+            },
+          )
         }
       }
 
@@ -625,6 +698,7 @@ class SafaaDownloadManager(
     audioOnly: Boolean,
     fallbackAudioBitrate: Int,
     removeMusic: Boolean,
+    expectedDurationUs: Long = 0L,
     checkCancelled: () -> Unit,
     progress: (Int) -> Unit,
   ) {
@@ -676,12 +750,14 @@ class SafaaDownloadManager(
     val handler = Handler(thread.looper)
     val done = CountDownLatch(1)
     val failure = AtomicReference<Throwable?>()
-    val processors = if (removeMusic) {
-      listOf(MusiclessAudioProcessor(appContext, true))
+    val musiclessProcessor = if (removeMusic) MusiclessAudioProcessor(appContext, true) else null
+    val processors = if (musiclessProcessor != null) {
+      listOf(musiclessProcessor)
     } else {
       emptyList()
     }
     var transformer: Transformer? = null
+    var lastReportedPct = 0
 
     handler.post {
       try {
@@ -723,8 +799,17 @@ class SafaaDownloadManager(
         checkCancelled()
         handler.post {
           val holder = ProgressHolder()
-          if (transformer?.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
-            progress(holder.progress)
+          val available = transformer?.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE
+          val computedPct = if (available) {
+            holder.progress
+          } else if (musiclessProcessor != null && expectedDurationUs > 0L) {
+            ((musiclessProcessor.emittedDurationUs * 100L) / expectedDurationUs).toInt().coerceIn(1, 99)
+          } else {
+            -1
+          }
+          if (computedPct > lastReportedPct) {
+            lastReportedPct = computedPct
+            progress(computedPct)
           }
         }
       }
@@ -768,30 +853,34 @@ class SafaaDownloadManager(
     }
   }
 
-  private fun muxVideoAndAudioToMp4(
-    videoFile: File,
+  private fun muxTracksToMp4(
+    videoFile: File?,
     audioFile: File,
     outputFile: File,
     checkCancelled: () -> Unit,
+    expectedDurationUs: Long = 0L,
+    onProgress: (Int) -> Unit = {},
   ) {
-    val videoExtractor = MediaExtractor()
+    val videoExtractor = if (videoFile != null) MediaExtractor() else null
     val audioExtractor = MediaExtractor()
     var muxer: MediaMuxer? = null
     try {
-      videoExtractor.setDataSource(videoFile.path)
-      audioExtractor.setDataSource(audioFile.path)
-
       var videoTrackIndex = -1
-      for (i in 0 until videoExtractor.trackCount) {
-        val format = videoExtractor.getTrackFormat(i)
-        if (format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
-          videoTrackIndex = i
-          break
+      var outVideoTrack = -1
+      if (videoExtractor != null && videoFile != null) {
+        videoExtractor.setDataSource(videoFile.path)
+        for (i in 0 until videoExtractor.trackCount) {
+          val format = videoExtractor.getTrackFormat(i)
+          if (format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+            videoTrackIndex = i
+            break
+          }
         }
+        if (videoTrackIndex < 0) throw IOException("لم يتم العثور على مسار الفيديو")
+        videoExtractor.selectTrack(videoTrackIndex)
       }
-      if (videoTrackIndex < 0) throw IOException("لم يتم العثور على مسار الفيديو")
-      videoExtractor.selectTrack(videoTrackIndex)
 
+      audioExtractor.setDataSource(audioFile.path)
       var audioTrackIndex = -1
       for (i in 0 until audioExtractor.trackCount) {
         val format = audioExtractor.getTrackFormat(i)
@@ -804,52 +893,74 @@ class SafaaDownloadManager(
       audioExtractor.selectTrack(audioTrackIndex)
 
       muxer = MediaMuxer(outputFile.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-      val outVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrackIndex))
-      val outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
-      val rotation = runCatching {
-        val retriever = MediaMetadataRetriever()
-        try {
-          retriever.setDataSource(videoFile.path)
-          retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
-        } finally {
-          runCatching { retriever.release() }
+      if (videoExtractor != null && videoFile != null && videoTrackIndex >= 0) {
+        outVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrackIndex))
+        val rotation = runCatching {
+          val retriever = MediaMetadataRetriever()
+          try {
+            retriever.setDataSource(videoFile.path)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+          } finally {
+            runCatching { retriever.release() }
+          }
+        }.getOrNull()
+        if (rotation != null && (rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)) {
+          muxer.setOrientationHint(rotation)
         }
-      }.getOrNull()
-      if (rotation != null && (rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)) {
-        muxer.setOrientationHint(rotation)
       }
+      val outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrackIndex))
       muxer.start()
 
-      val buffer = ByteBuffer.allocate(1024 * 1024)
+      var buffer = ByteBuffer.allocate(1024 * 1024)
       val bufferInfo = MediaCodec.BufferInfo()
+      var lastReportedPct = 0
 
-      fun copyTrack(extractor: MediaExtractor, outTrack: Int) {
+      fun copyTrack(extractor: MediaExtractor, outTrack: Int, basePct: Int, spanPct: Int) {
+        var lastPtsUs = -1L
         while (true) {
           checkCancelled()
           val sampleSize = extractor.readSampleData(buffer, 0)
           if (sampleSize < 0) break
+          if (sampleSize >= buffer.capacity() - 1024 && buffer.capacity() < 8 * 1024 * 1024) {
+            buffer = ByteBuffer.allocate(buffer.capacity() * 2)
+          }
           val sampleFlags = extractor.sampleFlags
           if ((sampleFlags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+            val rawPts = extractor.sampleTime.coerceAtLeast(0L)
+            val safePts = if (lastPtsUs >= 0L && rawPts <= lastPtsUs) lastPtsUs + 1L else rawPts
+            lastPtsUs = safePts
             bufferInfo.offset = 0
             bufferInfo.size = sampleSize
-            bufferInfo.presentationTimeUs = extractor.sampleTime
+            bufferInfo.presentationTimeUs = safePts
             bufferInfo.flags = if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
               MediaCodec.BUFFER_FLAG_KEY_FRAME
             } else {
               0
             }
             muxer.writeSampleData(outTrack, buffer, bufferInfo)
+            if (expectedDurationUs > 0L) {
+              val pct = (basePct + (safePts * spanPct) / expectedDurationUs).toInt().coerceIn(0, 100)
+              if (pct > lastReportedPct) {
+                lastReportedPct = pct
+                onProgress(pct)
+              }
+            }
           }
           if (!extractor.advance()) break
         }
       }
 
-      copyTrack(videoExtractor, outVideoTrack)
-      copyTrack(audioExtractor, outAudioTrack)
+      if (videoExtractor != null && outVideoTrack >= 0) {
+        copyTrack(videoExtractor, outVideoTrack, 0, 65)
+        copyTrack(audioExtractor, outAudioTrack, 65, 35)
+      } else {
+        copyTrack(audioExtractor, outAudioTrack, 0, 100)
+      }
+      onProgress(100)
       muxer.stop()
     } finally {
       runCatching { muxer?.release() }
-      runCatching { videoExtractor.release() }
+      runCatching { videoExtractor?.release() }
       runCatching { audioExtractor.release() }
     }
   }
@@ -1046,6 +1157,37 @@ class SafaaDownloadManager(
     private const val DOWNLOAD_CHUNK_BYTES = 2L * 1024L * 1024L // 2 MB chunks bypass YouTube single-stream throttle
     private const val PARALLEL_DOWNLOAD_THREADS = 4
     private val CLEN_PARAM_REGEX = Regex("""(?:[?&])clen=(\d+)""", RegexOption.IGNORE_CASE)
+
+    /** Prefers `audio/mp4` (`m4a`) matching [selectedAudio]'s track/language so downloads fast-remux without hanging at 90%. */
+    fun selectBestDownloadAudioUrlAndMime(
+      bundle: ExtractedStreamBundle,
+      selectedAudio: AudioTrackOption?,
+    ): Pair<String, String> {
+      val preferredLang = selectedAudio?.locale?.lowercase()?.trim().orEmpty()
+      val preferredOrig = selectedAudio?.isOriginal
+      val pool = bundle.audioTracks.filter { it.url.isNotBlank() }
+      val mp4Match = pool.firstOrNull { track ->
+        val isMp4 = track.mimeType.contains("mp4", ignoreCase = true) ||
+          track.mimeType.contains("m4a", ignoreCase = true)
+        val langMatch = preferredLang.isBlank() || track.locale.lowercase().trim() == preferredLang
+        val origMatch = preferredOrig == null || track.isOriginal == preferredOrig
+        isMp4 && langMatch && origMatch
+      } ?: if (selectedAudio == null) {
+        pool.firstOrNull {
+          it.mimeType.contains("mp4", ignoreCase = true) || it.mimeType.contains("m4a", ignoreCase = true)
+        }
+      } else {
+        null
+      }
+
+      if (mp4Match != null) {
+        return mp4Match.url to mp4Match.mimeType
+      }
+      if (selectedAudio != null && selectedAudio.url.isNotBlank()) {
+        return selectedAudio.url to selectedAudio.mimeType
+      }
+      return bundle.audioStreamUrl to bundle.audioMimeType
+    }
 
     /** Extracts exact `clen` byte size from YouTube `/videoplayback` URLs for instant multi-thread chunking. */
     fun extractContentLengthFromUrl(url: String?): Long {

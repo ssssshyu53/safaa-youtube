@@ -40,12 +40,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,6 +90,7 @@ import com.example.download.DownloadStatus
 import com.example.player.AudioMode
 import com.example.player.PlaybackUiSnapshot
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.ui.components.rememberSafaaWindowLayout
 import com.example.ui.downloads.DownloadsManagerSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.HomeViewModel
@@ -204,44 +209,95 @@ fun HybridMainScreen(
   val showMiniPlayer = selectedTab != SafaaBottomTab.SHORTS &&
     playbackSnapshot.currentBundle != null &&
     !playbackSnapshot.isShortsMode
+  val windowLayout = rememberSafaaWindowLayout()
 
   Scaffold(
     containerColor = colors.background,
     contentWindowInsets = WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     bottomBar = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(colors.background),
-      ) {
-        if (showMiniPlayer) {
-          SafaaMiniPlayerBar(
-            snapshot = playbackSnapshot,
-            visualShieldEngine = container.visualShieldEngine,
-            settings = settings,
-            onExpand = {
-              val url = playbackSnapshot.currentBundle?.canonicalUrl ?: return@SafaaMiniPlayerBar
-              webController.pauseAllMediaAndWebView()
-              onOpenWatchScreen(url)
-            },
-            onTogglePlayPause = { container.playbackController.togglePlayPause() },
-            onClose = { container.playbackController.stopAndClear() },
-          )
+      if (!windowLayout.useNavigationRail) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background),
+        ) {
+          if (showMiniPlayer) {
+            SafaaMiniPlayerBar(
+              snapshot = playbackSnapshot,
+              visualShieldEngine = container.visualShieldEngine,
+              settings = settings,
+              onExpand = {
+                val url = playbackSnapshot.currentBundle?.canonicalUrl ?: return@SafaaMiniPlayerBar
+                webController.pauseAllMediaAndWebView()
+                onOpenWatchScreen(url)
+              },
+              onTogglePlayPause = { container.playbackController.togglePlayPause() },
+              onClose = { container.playbackController.stopAndClear() },
+            )
+          }
+
+          HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
+
+          NavigationBar(
+            containerColor = colors.background,
+            contentColor = colors.onBackground,
+            windowInsets = WindowInsets.navigationBars,
+            tonalElevation = 0.dp,
+            modifier = Modifier.testTag("safaa_bottom_nav_bar"),
+          ) {
+            SafaaBottomTab.entries.forEach { tab ->
+              val selected = selectedTab == tab
+              NavigationBarItem(
+                selected = selected,
+                onClick = { selectedTab = tab },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                    contentDescription = stringResource(tab.labelRes),
+                  )
+                },
+                label = {
+                  Text(
+                    text = stringResource(tab.labelRes),
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                  )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                  selectedIconColor = colors.primary,
+                  selectedTextColor = colors.primary,
+                  indicatorColor = colors.primary.copy(alpha = 0.14f),
+                  unselectedIconColor = colors.onSurfaceVariant,
+                  unselectedTextColor = colors.onSurfaceVariant,
+                ),
+                modifier = Modifier.testTag("bottom_tab_${tab.routeTag}"),
+              )
+            }
+          }
         }
-
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
-
-        NavigationBar(
+      }
+    },
+  ) { innerPadding ->
+    Row(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding)
+        .background(colors.background),
+    ) {
+      if (windowLayout.useNavigationRail) {
+        NavigationRail(
           containerColor = colors.background,
           contentColor = colors.onBackground,
-          windowInsets = WindowInsets.navigationBars,
-          tonalElevation = 0.dp,
-          modifier = Modifier.testTag("safaa_bottom_nav_bar"),
+          modifier = Modifier
+            .statusBarsPadding()
+            .testTag("safaa_side_nav_rail"),
         ) {
+          Spacer(modifier = Modifier.weight(1f))
           SafaaBottomTab.entries.forEach { tab ->
             val selected = selectedTab == tab
-            NavigationBarItem(
+            NavigationRailItem(
               selected = selected,
               onClick = { selectedTab = tab },
               icon = {
@@ -258,7 +314,7 @@ fun HybridMainScreen(
                   maxLines = 1,
                 )
               },
-              colors = NavigationBarItemDefaults.colors(
+              colors = NavigationRailItemDefaults.colors(
                 selectedIconColor = colors.primary,
                 selectedTextColor = colors.primary,
                 indicatorColor = colors.primary.copy(alpha = 0.14f),
@@ -268,16 +324,21 @@ fun HybridMainScreen(
               modifier = Modifier.testTag("bottom_tab_${tab.routeTag}"),
             )
           }
+          Spacer(modifier = Modifier.weight(1f))
         }
+        VerticalDivider(color = colors.outline.copy(alpha = 0.65f))
       }
-    },
-  ) { innerPadding ->
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding)
-        .background(colors.background),
-    ) {
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxSize(),
+      ) {
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+        ) {
       if (hasMountedWebTab) {
         val isWebActive = selectedTab == SafaaBottomTab.WEB
         val activeChannelLabel = webController.activeChannelName.ifBlank { webController.activeChannelHandle }
@@ -392,6 +453,22 @@ fun HybridMainScreen(
 
             SafaaBottomTab.WEB -> Unit
           }
+        }
+      }
+        }
+        if (windowLayout.useNavigationRail && showMiniPlayer) {
+          SafaaMiniPlayerBar(
+            snapshot = playbackSnapshot,
+            visualShieldEngine = container.visualShieldEngine,
+            settings = settings,
+            onExpand = {
+              val url = playbackSnapshot.currentBundle?.canonicalUrl ?: return@SafaaMiniPlayerBar
+              webController.pauseAllMediaAndWebView()
+              onOpenWatchScreen(url)
+            },
+            onTogglePlayPause = { container.playbackController.togglePlayPause() },
+            onClose = { container.playbackController.stopAndClear() },
+          )
         }
       }
     }

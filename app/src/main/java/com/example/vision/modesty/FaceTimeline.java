@@ -31,7 +31,7 @@ public final class FaceTimeline {
     public static final long TRACK_GAP_US = 2_000_000;
     public static final int VOTE_CAP = 5;
 
-    private final int who, style;
+    private final int who, style, voteCap;
     private final String sourceId;
     private final boolean nsfw, still;
     private final TreeMap<Long, Sample> samples = new TreeMap<>();
@@ -56,19 +56,24 @@ public final class FaceTimeline {
     }
 
     public FaceTimeline(int who, int style, boolean nsfw, String sourceId) {
-        this(who, style, nsfw, sourceId, false);
+        this(who, style, nsfw, sourceId, false, VOTE_CAP);
+    }
+
+    public FaceTimeline(int who, int style, boolean nsfw, String sourceId, int customVoteCap) {
+        this(who, style, nsfw, sourceId, false, Math.max(1, customVoteCap));
     }
 
     public static FaceTimeline forStill(int who, int style, boolean nsfw) {
-        return new FaceTimeline(who, style, nsfw, null, true);
+        return new FaceTimeline(who, style, nsfw, null, true, 1);
     }
 
-    private FaceTimeline(int who, int style, boolean nsfw, String sourceId, boolean still) {
+    private FaceTimeline(int who, int style, boolean nsfw, String sourceId, boolean still, int voteCap) {
         this.sourceId = sourceId;
         this.who = who;
         this.style = style;
         this.nsfw = nsfw;
         this.still = still;
+        this.voteCap = Math.max(1, voteCap);
     }
 
     public synchronized void observeSeek(long targetUs) {
@@ -136,6 +141,15 @@ public final class FaceTimeline {
     }
 
     public synchronized int[] add(long timeUs, float[] boxes, List<PersonDetector.Person> people, boolean flagged) {
+        return add(timeUs, boxes, people, flagged, NONE);
+    }
+
+    public synchronized int[] add(
+            long timeUs,
+            float[] boxes,
+            List<PersonDetector.Person> people,
+            boolean flagged,
+            float[] forcedCoverBoxes) {
         if (!samples.isEmpty() && timeUs - untilUs > 2 * SPAN_US) {
             restart(timeUs);
         }
@@ -187,7 +201,34 @@ public final class FaceTimeline {
         if (samples.isEmpty()) {
             fromUs = timeUs;
         }
-        samples.put(timeUs, new Sample(boxes, ids, people, owners(people, boxes), flagged));
+        float[] forced = forcedCoverBoxes == null ? NONE : forcedCoverBoxes;
+        int[] personOwners = owners(people, boxes);
+        // Preserve spared male body continuity across brief head turns when no forced female cue overlaps
+        if (who == WOMEN) {
+            for (int p = 0; p < people.size(); p++) {
+                if (personOwners[p] != -1) {
+                    continue;
+                }
+                float[] pb = people.get(p).box;
+                if (overlapsAnyBox(pb, forced)) {
+                    continue;
+                }
+                for (Track t : live) {
+                    if (!spared(t) || timeUs - t.lastUs > 1_200_000L) {
+                        continue;
+                    }
+                    float mid = (pb[0] + pb[2]) / 2f;
+                    float half = 0.35f * (pb[2] - pb[0]);
+                    float cx = (t.box[0] + t.box[2]) / 2f;
+                    float cy = (t.box[1] + t.box[3]) / 2f;
+                    if (Math.abs(cx - mid) <= half && cy >= pb[1] && cy <= pb[1] + 0.50f * (pb[3] - pb[1])) {
+                        personOwners[p] = -100 - t.id;
+                        break;
+                    }
+                }
+            }
+        }
+        samples.put(timeUs, new Sample(boxes, ids, people, personOwners, flagged, forced));
         if (prunedThroughUs != Long.MIN_VALUE) {
             long lookbackUs = nsfw ? NSFW_AFTER_US : SPAN_US;
             fromUs = Math.max(samples.firstKey(), prunedThroughUs + lookbackUs + 1);
@@ -235,7 +276,28 @@ public final class FaceTimeline {
     }
 
     private boolean covered(Sample sample, int face) {
-        return who != 0 && (face < 0 || !sample.agreed[face] || !spared(tracks.get(sample.tracks[face])));
+        if (who == 0) {
+            return false;
+        }
+        if (face <= -100) {
+            int trackId = -100 - face;
+            Track t = tracks.get(trackId);
+            return !spared(t);
+        }
+        return face < 0 || !sample.agreed[face] || !spared(tracks.get(sample.tracks[face]));
+    }
+
+    private static boolean overlapsAnyBox(float[] target, float[] flatBoxes) {
+        if (flatBoxes == null || flatBoxes.length < 4) {
+            return false;
+        }
+        for (int i = 0; i + 3 < flatBoxes.length; i += 4) {
+            if (target[0] <= flatBoxes[i + 2] && flatBoxes[i] <= target[2]
+                    && target[1] <= flatBoxes[i + 3] && flatBoxes[i + 1] <= target[3]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public synchronized boolean wantsVote(int track) {
@@ -259,7 +321,7 @@ public final class FaceTimeline {
         Sample sample = samples.get(t.lastUs);
         if (sample != null && !sample.agreed[t.faceIndex]) {
             sample.agreed[t.faceIndex] = true;
-            if (t.agreed < VOTE_CAP) {
+            if (t.agreed < voteCap) {
                 t.agreed++;
             }
         }
@@ -270,7 +332,7 @@ public final class FaceTimeline {
     }
 
     private boolean spared(Track t) {
-        return t != null && !t.contested && t.agreed >= (still ? 1 : VOTE_CAP);
+        return t != null && !t.contested && t.agreed >= (still ? 1 : voteCap);
     }
 
     public synchronized float[] boxesAt(long timeUs) {
@@ -299,6 +361,14 @@ public final class FaceTimeline {
         }
         List<float[]> out = new ArrayList<>();
         for (Sample s : samples.subMap(timeUs - SPAN_US, true, timeUs + SPAN_US, true).values()) {
+            if (who != 0 && s.forcedCoverBoxes.length >= 4) {
+                if (style == FRAME) {
+                    return ALL;
+                }
+                for (int i = 0; i + 3 < s.forcedCoverBoxes.length; i += 4) {
+                    merge(out, pad(s.forcedCoverBoxes, i, PAD));
+                }
+            }
             float[] b = s.boxes;
             for (int i = 0; i + 3 < b.length; i += 4) {
                 if (!covered(s, i / 4)) {
@@ -451,14 +521,16 @@ public final class FaceTimeline {
         final int[] owners;
         final boolean[] agreed;
         final boolean flagged;
+        final float[] forcedCoverBoxes;
 
-        Sample(float[] boxes, int[] tracks, List<PersonDetector.Person> people, int[] owners, boolean flagged) {
+        Sample(float[] boxes, int[] tracks, List<PersonDetector.Person> people, int[] owners, boolean flagged, float[] forcedCoverBoxes) {
             this.boxes = boxes;
             this.tracks = tracks;
             this.people = people;
             this.owners = owners;
             this.agreed = new boolean[tracks.length];
             this.flagged = flagged;
+            this.forcedCoverBoxes = forcedCoverBoxes == null ? NONE : forcedCoverBoxes;
         }
     }
 

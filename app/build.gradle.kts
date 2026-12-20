@@ -18,9 +18,9 @@ android {
     applicationId = "com.aistudio.safaavocal.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    val ciBuildNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 36
-    versionCode = 9_100_000 + ciBuildNum
-    versionName = "9.1.0"
+    val ciBuildNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 40
+    versionCode = 9_200_000 + ciBuildNum
+    versionName = "9.2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

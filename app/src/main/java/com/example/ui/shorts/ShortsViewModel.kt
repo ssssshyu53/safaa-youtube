@@ -266,19 +266,10 @@ class ShortsViewModel(
         return@launch
       }
 
-      // Sequentially pre-extract H.264 stream (for <1s swipe start) and, in Cloud HLS mode only,
-      // upload tiny Opus audio via POST /prefetch for the next 1-2 Shorts.
+      // Sequentially pre-extract H.264 stream for <1s swipe start (on-device audio needs no upload).
       for (nextId in upcomingIds) {
         currentCoroutineContext().ensureActive()
-        val bundle = newPipeRepository.prefetchAndReturnStreamBundle(nextId) ?: continue
-        currentCoroutineContext().ensureActive()
-        if (currentSettings.audioSeparationEngine == AudioSeparationEngine.CLOUD_HLS) {
-          cloudVocalRepository.prefetchVideoWithClientAudio(
-            bundle = bundle,
-            baseUrl = currentSettings.cloudApiBaseUrl,
-            apiKey = currentSettings.cloudApiKey,
-          )
-        }
+        newPipeRepository.prefetchAndReturnStreamBundle(nextId) ?: continue
       }
     }
   }

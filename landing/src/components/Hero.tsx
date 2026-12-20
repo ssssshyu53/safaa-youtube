@@ -22,16 +22,16 @@ export function Hero({ theme, onToggleTheme }: HeroProps) {
         >
           <span className="font-mono-tech inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-[11px] font-medium whitespace-nowrap text-[var(--accent)] sm:text-xs">
             <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-            <span>الإصدار 8.2.1 · أندرويد 7.0+ · Safaa.apk سريع وصافي الصوت</span>
+            <span>الإصدار {SAFAA_LINKS.version} · هواتف وتابلت أندرويد · Safaa.apk</span>
           </span>
 
           <h1 className="mt-5 max-w-[18ch] text-4xl font-bold leading-[1.18] tracking-tight text-[var(--text-primary)] sm:text-5xl xl:text-[3.35rem]">
-            يوتيوب صافٍ بلا موسيقى وبحجبٍ بصري دقيق
+            يوتيوب صافٍ بلا موسيقى وبحجبٍ بصري ذكي
           </h1>
 
           <p className="mt-5 max-w-[48ch] text-base leading-relaxed text-[var(--text-secondary)] sm:text-lg">
-            عزل احترافي محلي للموسيقى، تظليل دقيق للنساء، تحميل فيديوهات وصوتيات
-            بدون موسيقى في التنزيلات، تصفح غير محدود للقنوات والريلز، وتحديث تلقائي مباشر.
+            عزل محلي 100% للموسيقى بثلاث درجات قوة قابلة للتعديل فوراً، حجب أدق يميّز الرجال
+            والمشايخ ويحجب النساء، تحميل سريع يكتمل حتى 100%، وتصميم متجاوب لكل أحجام الشاشات.
           </p>
 
           <div className="mt-8 flex flex-wrap items-center gap-3.5">

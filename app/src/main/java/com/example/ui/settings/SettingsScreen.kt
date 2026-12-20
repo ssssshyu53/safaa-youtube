@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,23 +63,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppThemeMode
-import com.example.data.AudioSeparationEngine
-import com.example.data.LocalVocalModel
 import com.example.data.MusicSuppressionStrength
 import com.example.data.SponsorCategory
 import com.example.data.VisualShieldCoverStyle
 import com.example.data.VisualShieldMode
 import com.example.data.VisualShieldStrictness
+import com.example.ui.components.rememberSafaaWindowLayout
 import com.example.update.SafaaUpdateState
 import com.example.vision.modesty.ModelStoreState
 import com.example.vision.modesty.VerifiedModelStore
@@ -92,13 +94,12 @@ fun SettingsScreen(
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val feedback by viewModel.feedback.collectAsStateWithLifecycle()
   val musiclessModelState by viewModel.musiclessModelState.collectAsStateWithLifecycle()
-  val mdxNetModelState by viewModel.mdxNetModelState.collectAsStateWithLifecycle()
   val modestyModelState by viewModel.modestyModelState.collectAsStateWithLifecycle()
   val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val windowLayout = rememberSafaaWindowLayout()
   val colors = MaterialTheme.colorScheme
 
-  var versionTapCount by remember { mutableIntStateOf(0) }
-  var showDeveloperDialog by remember { mutableStateOf(false) }
   var showAddChannelDialog by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
@@ -134,11 +135,17 @@ fun SettingsScreen(
 
     HorizontalDivider(color = colors.outline.copy(alpha = 0.65f))
 
-    LazyColumn(
+    Box(
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      contentAlignment = Alignment.TopCenter,
     ) {
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxSize()
+          .widthIn(max = windowLayout.maxContentWidth),
+        contentPadding = PaddingValues(if (windowLayout.isSmallPhone) 12.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+      ) {
       // 0. App Appearance ("المظهر: الوضع الليلي / النهاري / التلقائي")
       item(key = "section_theme_mode") {
         SettingsSectionCard(
@@ -175,7 +182,9 @@ fun SettingsScreen(
             notDownloadedText = "يُظلّل النساء تلقائياً (أو استخدام الحماية الأساسية حالاً)",
             state = modestyModelState,
             fallbackReady = viewModel.isDualAiVisualShieldReady,
+            diskSizeBytes = feedback.modestyModelsBytes,
             onDownloadOrRetry = { viewModel.retryModestyModelsDownload() },
+            onResetAndRedownload = { viewModel.resetModestyModelsDownload() },
           )
 
           VisualShieldMode.entries.forEachIndexed { index, mode ->
@@ -397,76 +406,30 @@ fun SettingsScreen(
         }
       }
 
-      // 3. Audio & AI Isolation Preferences (On-Device Spleeter Primary + Cloud Fallback)
+      // 3. Audio & On-Device AI Isolation Preferences (Unified local engine — Cloud disabled)
       item(key = "section_ai_audio") {
         SettingsSectionCard(
           icon = Icons.Filled.GraphicEq,
           title = stringResource(R.string.audio_preferences_section_title),
         ) {
-          Text(
-            text = stringResource(R.string.separation_engine_title),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
+          ModelStatusBanner(
+            readyTitle = "محرك عزل الموسيقى المحلي جاهز على جهازك ✓",
+            downloadingPrefix = "جاري تجهيز ملفات عزل الموسيقى (~36 MB)",
+            notDownloadedText = "جاهز لتحميل ملفات عزل الموسيقى على جهازك (~36 MB)",
+            state = musiclessModelState,
+            fallbackReady = false,
+            diskSizeBytes = feedback.vocalModelsBytes,
+            onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
+            onResetAndRedownload = { viewModel.resetMusiclessModelsDownload() },
           )
-          Spacer(modifier = Modifier.height(4.dp))
-          AudioSeparationEngine.entries.forEachIndexed { index, engine ->
-            UserAgentRadioRow(
-              title = engine.arabicTitle,
-              description = engine.arabicDescription,
-              selected = settings.audioSeparationEngine == engine,
-              onClick = { viewModel.setAudioSeparationEngine(engine) },
-              testTag = "audio_engine_${engine.id}",
-            )
-            if (index < AudioSeparationEngine.entries.lastIndex) {
-              HorizontalDivider(color = colors.outline.copy(alpha = 0.5f))
-            }
-          }
 
-          if (settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
-            HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
-            Text(
-              text = "نموذج العزل المحلي (على الجهاز)",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = colors.onSurface,
-              modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-            )
-            LocalVocalModel.entries.forEachIndexed { index, vocalModel ->
-              UserAgentRadioRow(
-                title = vocalModel.arabicLabel,
-                description = vocalModel.arabicDescription,
-                selected = settings.localVocalModel == vocalModel,
-                onClick = { viewModel.setLocalVocalModel(vocalModel) },
-                testTag = "local_vocal_model_${vocalModel.id}",
-              )
-              if (index < LocalVocalModel.entries.lastIndex) {
-                HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
-              }
-            }
+          Text(
+            text = "يعمل عزل الموسيقى محلياً 100% على جهازك بخصوصية تامة وبأسرع استجابة بدون أي خادم خارجي.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+          )
 
-            Spacer(modifier = Modifier.height(8.dp))
-            if (settings.localVocalModel == LocalVocalModel.MDX_NET_HQ) {
-              ModelStatusBanner(
-                readyTitle = "محرك العزل الاحترافي جاهز على جهازك ✓",
-                downloadingPrefix = "جاري تجهيز محرك العزل الاحترافي (~28 MB)",
-                notDownloadedText = "جاهز لتحميل محرك العزل الاحترافي (~28 MB)",
-                state = mdxNetModelState,
-                fallbackReady = false,
-                onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
-              )
-            } else {
-              ModelStatusBanner(
-                readyTitle = "محرك العزل السريع جاهز على جهازك ✓",
-                downloadingPrefix = "جاري تجهيز محرك العزل السريع (~36 MB)",
-                notDownloadedText = "جاهز لتحميل محرك العزل السريع (~36 MB)",
-                state = musiclessModelState,
-                fallbackReady = false,
-                onDownloadOrRetry = { viewModel.retryMusiclessModelsDownload() },
-              )
-            }
-          }
-
+          Spacer(modifier = Modifier.height(8.dp))
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           Text(
             text = "قوة عزل الموسيقى",
@@ -713,7 +676,7 @@ fun SettingsScreen(
           HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
           Spacer(modifier = Modifier.height(6.dp))
           OutlinedButton(
-            onClick = { viewModel.checkForUpdatesNow() },
+            onClick = { viewModel.onPrimaryUpdateAction(context) },
             border = BorderStroke(1.dp, colors.primary),
             modifier = Modifier
               .fillMaxWidth()
@@ -748,7 +711,7 @@ fun SettingsScreen(
         }
       }
 
-      // 8. App Version Footer (7 consecutive taps unlocks hidden Developer Server dialog)
+      // 8. App Version Footer
       item(key = "version_footer") {
         Surface(
           shape = RoundedCornerShape(14.dp),
@@ -756,13 +719,6 @@ fun SettingsScreen(
           border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.6f)),
           modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-              versionTapCount++
-              if (versionTapCount >= 7) {
-                versionTapCount = 0
-                showDeveloperDialog = true
-              }
-            }
             .testTag("settings_version_footer"),
         ) {
           Row(
@@ -781,19 +737,21 @@ fun SettingsScreen(
               )
               Spacer(modifier = Modifier.width(10.dp))
               Text(
-                text = stringResource(R.string.app_version_label),
+                text = "صفاء v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 fontWeight = FontWeight.Medium,
               )
             }
             Text(
-              text = if (settings.hasDeveloperServerOverride) "مخصص" else "جاهز",
+              text = "معالجة محلية 100%",
               style = MaterialTheme.typography.labelSmall,
-              color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+              color = colors.primary,
+              fontWeight = FontWeight.SemiBold,
             )
           }
         }
+      }
       }
     }
   }
@@ -845,90 +803,6 @@ fun SettingsScreen(
       },
     )
   }
-
-  // Hidden 7-tap Developer Server Override Dialog
-  if (showDeveloperDialog) {
-    var draftUrl by remember(settings.cloudApiBaseUrl) { mutableStateOf(settings.cloudApiBaseUrl) }
-    var draftKey by remember(settings.cloudApiKey) { mutableStateOf(settings.cloudApiKey) }
-
-    AlertDialog(
-      onDismissRequest = { showDeveloperDialog = false },
-      containerColor = colors.surface,
-      titleContentColor = colors.onSurface,
-      textContentColor = colors.onSurfaceVariant,
-      title = {
-        Text(
-          text = stringResource(R.string.developer_server_title),
-          fontWeight = FontWeight.Bold,
-        )
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          OutlinedTextField(
-            value = draftUrl,
-            onValueChange = { draftUrl = it },
-            label = { Text(stringResource(R.string.cloud_api_url_label)) },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = colors.primary,
-              unfocusedBorderColor = colors.outline,
-              focusedTextColor = colors.onSurface,
-              unfocusedTextColor = colors.onSurface,
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("dev_worker_url_input"),
-          )
-          OutlinedTextField(
-            value = draftKey,
-            onValueChange = { draftKey = it },
-            label = { Text(stringResource(R.string.cloud_api_key_label)) },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = colors.primary,
-              unfocusedBorderColor = colors.outline,
-              focusedTextColor = colors.onSurface,
-              unfocusedTextColor = colors.onSurface,
-            ),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("dev_worker_key_input"),
-          )
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            viewModel.saveDeveloperServerOverride(draftUrl, draftKey)
-            showDeveloperDialog = false
-          },
-          colors = ButtonDefaults.buttonColors(
-            containerColor = colors.primary,
-            contentColor = colors.onPrimary,
-          ),
-          modifier = Modifier.testTag("dev_server_save_button"),
-        ) {
-          Text(stringResource(R.string.cloud_api_save_button), fontWeight = FontWeight.Bold)
-        }
-      },
-      dismissButton = {
-        Row {
-          TextButton(
-            onClick = {
-              viewModel.resetDeveloperServerOverride()
-              showDeveloperDialog = false
-            },
-          ) {
-            Text(stringResource(R.string.cloud_api_reset_button), color = colors.error)
-          }
-          TextButton(onClick = { showDeveloperDialog = false }) {
-            Text("إغلاق", color = colors.onSurfaceVariant)
-          }
-        }
-      },
-    )
-  }
 }
 
 @Composable
@@ -938,9 +812,16 @@ private fun ModelStatusBanner(
   notDownloadedText: String,
   state: ModelStoreState,
   fallbackReady: Boolean,
+  diskSizeBytes: Long = 0L,
   onDownloadOrRetry: () -> Unit,
+  onResetAndRedownload: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.colorScheme
+  val diskMbText = if (diskSizeBytes > 0L) {
+    " (%.1f MB)".format(java.util.Locale.US, diskSizeBytes / (1024.0 * 1024.0))
+  } else {
+    ""
+  }
   when (state.status) {
     VerifiedModelStore.Status.READY -> {
       Surface(
@@ -954,20 +835,36 @@ private fun ModelStatusBanner(
         Row(
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Icon(
-            imageVector = Icons.Filled.Shield,
-            contentDescription = null,
-            tint = colors.primary,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = readyTitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.primary,
-            fontWeight = FontWeight.Bold,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Shield,
+              contentDescription = null,
+              tint = colors.primary,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "$readyTitle$diskMbText",
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.primary,
+              fontWeight = FontWeight.Bold,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          if (onResetAndRedownload != null) {
+            TextButton(
+              onClick = onResetAndRedownload,
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+              Text("إعادة تنزيل", color = colors.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+          }
         }
       }
     }

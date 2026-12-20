@@ -84,20 +84,20 @@ enum class MusicSuppressionStrength(
   BALANCED(
     id = "balanced",
     arabicLabel = "متوازن",
-    arabicDescription = "يحافظ على دفء الصوت مع عزل قياسي للموسيقى.",
-    exponent = 2.0f,
+    arabicDescription = "يحافظ على دفء الكلام مع عزل ناعم للموسيقى.",
+    exponent = 1.45f,
   ),
   STRONG(
     id = "strong",
     arabicLabel = "قوي (موصى به)",
     arabicDescription = "عزل أقوى للإيقاعات والخلفيات الموسيقية مع نقاء الكلام.",
-    exponent = 2.6f,
+    exponent = 2.15f,
   ),
   MAXIMUM(
     id = "maximum",
     arabicLabel = "أقصى عزل",
-    arabicDescription = "يخمد بقايا الموسيقى بأعلى درجة ممكنة دون إبقاء أي نغم.",
-    exponent = 3.2f,
+    arabicDescription = "يخمد بقايا الموسيقى بأعلى درجة عبر قناع طيفي متزن.",
+    exponent = 3.40f,
   );
 
   companion object {
@@ -254,8 +254,8 @@ class SettingsRepository(private val context: Context) {
     val savedApiKey = prefs[KEY_CLOUD_API_KEY]?.trim().orEmpty()
     AppSettings(
       themeMode = AppThemeMode.fromId(prefs[KEY_THEME_MODE]),
-      audioSeparationEngine = AudioSeparationEngine.fromId(prefs[KEY_AUDIO_SEPARATION_ENGINE]),
-      localVocalModel = LocalVocalModel.fromId(prefs[KEY_LOCAL_VOCAL_MODEL]),
+      audioSeparationEngine = AudioSeparationEngine.ON_DEVICE,
+      localVocalModel = LocalVocalModel.SPLEETER_FAST,
       musicSuppressionStrength = MusicSuppressionStrength.fromId(prefs[KEY_MUSIC_SUPPRESSION_STRENGTH]),
       aiVocalsByDefault = prefs[KEY_AI_VOCALS_BY_DEFAULT] ?: true,
       disableAutoDubbing = prefs[KEY_DISABLE_AUTO_DUBBING] ?: true,

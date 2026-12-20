@@ -90,9 +90,9 @@ class SafaaContainer private constructor(appContext: Context) {
     }
     containerScope.launch {
       settingsRepository.settingsFlow.collect { settings ->
-        MusiclessModelHolder.setSuppressionExponent(2.0f)
+        MusiclessModelHolder.setMusicWeight(settings.musicSuppressionStrength.exponent)
         MusiclessModelHolder.preferMdxNet = false
-        if (settings.aiVocalsByDefault && settings.audioSeparationEngine == AudioSeparationEngine.ON_DEVICE) {
+        if (settings.aiVocalsByDefault) {
           SafaaModelStores.musicless(applicationContext).start()
           MusiclessModelHolder.preload(applicationContext)
         }

@@ -21,13 +21,17 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,11 +39,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
@@ -75,6 +80,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -127,15 +133,18 @@ import com.example.ui.components.SponsorSeekBar
 import com.example.ui.components.VideoVisualShieldEffect
 import com.example.ui.components.VideoVisualShieldVeil
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.ui.components.rememberSafaaWindowLayout
 import com.example.ui.home.formatDurationSeconds
 import com.example.ui.home.formatViewsCount
 import com.example.vision.SafaaVisualShieldEngine
 import com.example.vision.ShieldTriggerReason
+import com.example.vision.modesty.SafaaModestyManager
 import com.example.vision.modesty.VerifiedModelStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
   viewModel: PlayerViewModel,
@@ -146,6 +155,7 @@ fun PlayerScreen(
 ) {
   val context = LocalContext.current
   val activity = context as? Activity
+  val windowLayout = rememberSafaaWindowLayout()
   val colors = MaterialTheme.colorScheme
 
   val loadState by viewModel.loadState.collectAsStateWithLifecycle()
@@ -191,8 +201,24 @@ fun PlayerScreen(
   val useSawnCensorSurface = snapshot.hasDashModestyAnalysis &&
     modestyModelState.status == VerifiedModelStore.Status.READY &&
     settings.visualShieldMode != VisualShieldMode.MANUAL_ONLY &&
-    !isChannelWhitelisted &&
-    manualVisualOverride != ManualVisualOverride.FORCE_SHOW
+    !isChannelWhitelisted
+
+  // Drive GPU override mode live so toggling the Eye button NEVER tears down the SurfaceView -> zero black screen!
+  LaunchedEffect(useSawnCensorSurface, manualVisualOverride) {
+    if (useSawnCensorSurface) {
+      val mode = when (manualVisualOverride) {
+        ManualVisualOverride.AUTO -> SafaaModestyManager.OVERRIDE_AUTO
+        ManualVisualOverride.FORCE_SHOW -> SafaaModestyManager.OVERRIDE_FORCE_SHOW
+        ManualVisualOverride.FORCE_BLUR -> SafaaModestyManager.OVERRIDE_FORCE_BLUR
+      }
+      viewModel.playbackController.modestyManager.setManualOverrideMode(mode)
+    }
+  }
+  DisposableEffect(currentVideoId) {
+    onDispose {
+      viewModel.playbackController.modestyManager.setManualOverrideMode(SafaaModestyManager.OVERRIDE_AUTO)
+    }
+  }
 
   // Fallback TextureView dual-ONNX scanner (for HLS / progressive streams or manual blur)
   VideoVisualShieldEffect(
@@ -251,18 +277,21 @@ fun PlayerScreen(
     isFullscreen = false
   }
 
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .background(colors.background)
-      .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
-      .testTag("watch_screen_root"),
-  ) {
+  val isShieldActiveNow = when (manualVisualOverride) {
+    ManualVisualOverride.FORCE_SHOW -> false
+    ManualVisualOverride.FORCE_BLUR -> true
+    ManualVisualOverride.AUTO -> useSawnCensorSurface || isVisualShieldActive
+  }
+  val isOnDeviceWaiting = isAiMode &&
+    (
+      onDeviceVocalState is OnDeviceVocalState.DownloadingModels ||
+        onDeviceVocalState is OnDeviceVocalState.PreparingAudio
+      )
+
+  val videoCanvas: @Composable (Modifier) -> Unit = { boxModifier ->
     // 1. 16:9 Video Canvas (Sawn EGL Surgical Censor Surface OR Fallback TextureView)
     Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+      modifier = boxModifier
         .background(Color.Black)
         .pointerInput(Unit) {
           detectTapGestures(
@@ -363,40 +392,14 @@ fun PlayerScreen(
         is StreamLoadState.Ready -> Unit
       }
 
-      // On-Device Spleeter OR Cloud Vocal Waiting Overlay
-      val isCloudWaiting = isAiMode &&
-        activeEngine == AudioSeparationEngine.CLOUD_HLS &&
-        (
-          cloudVocalState is CloudVocalState.CheckingCache ||
-            cloudVocalState is CloudVocalState.ServerProcessing ||
-            cloudVocalState is CloudVocalState.QueuedLongVideo ||
-            cloudVocalState is CloudVocalState.FallbackUploadRequired ||
-            cloudVocalState is CloudVocalState.FallbackUploading
-          )
-      val isOnDeviceWaiting = isAiMode &&
-        activeEngine == AudioSeparationEngine.ON_DEVICE &&
-        (
-          onDeviceVocalState is OnDeviceVocalState.DownloadingModels ||
-            onDeviceVocalState is OnDeviceVocalState.PreparingAudio
-          )
-
-      if ((isCloudWaiting || isOnDeviceWaiting) && loadState is StreamLoadState.Ready) {
-        val statusMsg = when {
-          isOnDeviceWaiting -> when (val ds = onDeviceVocalState) {
-            is OnDeviceVocalState.DownloadingModels ->
-              "جاري تحميل ملفات عزل الموسيقى (${ds.progressPercent}%)..."
-            is OnDeviceVocalState.PreparingAudio ->
-              "جاري عزل الموسيقى فورياً على جهازك..."
-            else -> ""
-          }
-          else -> when (val cs = cloudVocalState) {
-            is CloudVocalState.CheckingCache -> cs.message
-            is CloudVocalState.ServerProcessing -> cs.message
-            is CloudVocalState.QueuedLongVideo -> cs.message
-            is CloudVocalState.FallbackUploadRequired -> cs.message
-            is CloudVocalState.FallbackUploading -> cs.message
-            else -> ""
-          }
+      // On-Device Vocal Isolation Waiting Overlay
+      if (isOnDeviceWaiting && loadState is StreamLoadState.Ready) {
+        val statusMsg = when (val ds = onDeviceVocalState) {
+          is OnDeviceVocalState.DownloadingModels ->
+            "جاري تحميل ملفات عزل الموسيقى (${ds.progressPercent}%)..."
+          is OnDeviceVocalState.PreparingAudio ->
+            "جاري عزل الموسيقى فورياً على جهازك..."
+          else -> ""
         }
         Box(
           modifier = Modifier
@@ -408,14 +411,7 @@ fun PlayerScreen(
           Surface(
             shape = RoundedCornerShape(16.dp),
             color = colors.surface.copy(alpha = 0.95f),
-            border = BorderStroke(
-              width = 1.dp,
-              color = if (isCloudWaiting && cloudVocalState is CloudVocalState.FallbackUploadRequired) {
-                colors.tertiary.copy(alpha = 0.55f)
-              } else {
-                colors.primary.copy(alpha = 0.45f)
-              },
-            ),
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth(0.92f),
           ) {
             Column(
@@ -432,88 +428,49 @@ fun PlayerScreen(
                 textAlign = TextAlign.Center,
               )
               Spacer(modifier = Modifier.height(10.dp))
-              val fallbackUploadRequired = cloudVocalState as? CloudVocalState.FallbackUploadRequired
-              if (isCloudWaiting && fallbackUploadRequired != null) {
-                Row(
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Button(
-                    onClick = { viewModel.confirmLargeFallbackUpload() },
-                    colors = ButtonDefaults.buttonColors(
-                      containerColor = colors.primary,
-                      contentColor = colors.onPrimary,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("watch_confirm_fallback_upload_button"),
-                  ) {
-                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                      text = "رفع الصوت (~${fallbackUploadRequired.estimatedSizeMb} MB)",
-                      fontSize = 12.sp,
-                      fontWeight = FontWeight.Bold,
-                    )
-                  }
-                  OutlinedButton(
-                    onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                    border = BorderStroke(1.dp, colors.outline),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                  ) {
-                    Text("الصوت الأصلي", color = colors.onSurface, fontSize = 12.sp)
-                  }
-                }
+              val explicitPercent = (onDeviceVocalState as? OnDeviceVocalState.DownloadingModels)?.progressPercent
+              if (explicitPercent != null) {
+                LinearProgressIndicator(
+                  progress = { (explicitPercent / 100f).coerceIn(0f, 1f) },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                  color = colors.primary,
+                  trackColor = colors.surfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                  text = "$explicitPercent%",
+                  color = colors.onSurfaceVariant,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Medium,
+                )
               } else {
-                val explicitPercent: Int? = when {
-                  isOnDeviceWaiting && onDeviceVocalState is OnDeviceVocalState.DownloadingModels ->
-                    (onDeviceVocalState as OnDeviceVocalState.DownloadingModels).progressPercent
-                  isCloudWaiting && cloudVocalState is CloudVocalState.FallbackUploading ->
-                    (cloudVocalState as CloudVocalState.FallbackUploading).progressPercent
-                  else -> null
-                }
-                if (explicitPercent != null) {
-                  LinearProgressIndicator(
-                    progress = { (explicitPercent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .height(4.dp)
-                      .clip(RoundedCornerShape(999.dp)),
-                    color = colors.primary,
-                    trackColor = colors.surfaceVariant,
-                  )
-                  Spacer(modifier = Modifier.height(4.dp))
-                  Text(
-                    text = "$explicitPercent%",
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                  )
-                } else {
-                  LinearProgressIndicator(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .height(4.dp)
-                      .clip(RoundedCornerShape(999.dp)),
-                    color = colors.primary,
-                    trackColor = colors.surfaceVariant,
-                  )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                  onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
-                  border = BorderStroke(1.dp, colors.outline),
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                  modifier = Modifier.testTag("watch_play_original_now_button"),
-                ) {
-                  Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text(
-                    text = stringResource(R.string.play_original_now),
-                    color = colors.onSurface,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                  )
-                }
+                LinearProgressIndicator(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                  color = colors.primary,
+                  trackColor = colors.surfaceVariant,
+                )
+              }
+              Spacer(modifier = Modifier.height(10.dp))
+              OutlinedButton(
+                onClick = { viewModel.setAudioMode(AudioMode.ORIGINAL) },
+                border = BorderStroke(1.dp, colors.outline),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("watch_play_original_now_button"),
+              ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = colors.onSurface, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = stringResource(R.string.play_original_now),
+                  color = colors.onSurface,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.SemiBold,
+                )
               }
             }
           }
@@ -521,7 +478,7 @@ fun PlayerScreen(
       }
 
       // Active Sawn Surgical Shield subtle pill indicator (only when controls hidden so it never overlaps back button)
-      if (!showControls && useSawnCensorSurface && !showFullVeil && loadState is StreamLoadState.Ready) {
+      if (!showControls && useSawnCensorSurface && isShieldActiveNow && !showFullVeil && loadState is StreamLoadState.Ready) {
         Surface(
           shape = RoundedCornerShape(999.dp),
           color = Color.Black.copy(alpha = 0.62f),
@@ -572,7 +529,7 @@ fun PlayerScreen(
       }
 
       // Buffering Spinner
-      if (snapshot.isBuffering && !isCloudWaiting && !isOnDeviceWaiting && loadState is StreamLoadState.Ready) {
+      if (snapshot.isBuffering && !isOnDeviceWaiting && loadState is StreamLoadState.Ready) {
         CircularProgressIndicator(
           color = colors.primary,
           strokeWidth = 3.dp,
@@ -584,7 +541,7 @@ fun PlayerScreen(
 
       // Transport Controls Overlay
       androidx.compose.animation.AnimatedVisibility(
-        visible = showControls && !isCloudWaiting && !isOnDeviceWaiting && loadState is StreamLoadState.Ready,
+        visible = showControls && !isOnDeviceWaiting && loadState is StreamLoadState.Ready,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize(),
@@ -629,7 +586,7 @@ fun PlayerScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              if (useSawnCensorSurface) {
+              if (useSawnCensorSurface && isShieldActiveNow) {
                 Surface(
                   shape = RoundedCornerShape(999.dp),
                   color = Color.Black.copy(alpha = 0.62f),
@@ -655,18 +612,17 @@ fun PlayerScreen(
                   }
                 }
               }
-              val isProtectedNow = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
               Surface(
-                onClick = { manualVisualOverride = manualVisualOverride.next(isProtectedNow) },
+                onClick = { manualVisualOverride = manualVisualOverride.next(isShieldActiveNow) },
                 shape = CircleShape,
-                color = if (isProtectedNow) {
+                color = if (isShieldActiveNow) {
                   colors.primary
                 } else {
                   colors.surface.copy(alpha = 0.85f)
                 },
                 border = BorderStroke(
                   width = 1.dp,
-                  color = if (isProtectedNow) colors.primary else colors.outline,
+                  color = if (isShieldActiveNow) colors.primary else colors.outline,
                 ),
                 modifier = Modifier
                   .size(48.dp)
@@ -674,9 +630,9 @@ fun PlayerScreen(
               ) {
                 Box(contentAlignment = Alignment.Center) {
                   Icon(
-                    imageVector = if (isProtectedNow) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    imageVector = if (isShieldActiveNow) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = stringResource(R.string.visual_shield_manual_toggle_desc),
-                    tint = if (isProtectedNow) colors.onPrimary else colors.onSurface,
+                    tint = if (isShieldActiveNow) colors.onPrimary else colors.onSurface,
                     modifier = Modifier.size(20.dp),
                   )
                 }
@@ -820,22 +776,14 @@ fun PlayerScreen(
         }
       }
     }
+  }
 
-    // 2. Below-Player YouTube Watch Details + Safaa AI Action Bar + Related Videos (Light/Dark theme aware!)
-    if (!isFullscreen) {
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(colors.background)
-          .testTag("watch_details_and_related_list"),
-        contentPadding = PaddingValues(bottom = 24.dp),
-      ) {
-        item(key = "watch_header") {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 12.dp),
-          ) {
+  val watchHeaderContent: @Composable () -> Unit = {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
             Text(
               text = activeBundle?.title?.ifBlank { "جاري تحميل العنوان..." } ?: "جاري تحميل الفيديو...",
               style = MaterialTheme.typography.titleMedium,
@@ -903,11 +851,10 @@ fun PlayerScreen(
                     overflow = TextOverflow.Ellipsis,
                   )
                   Text(
-                    text = when {
-                      !isAiMode -> "الصوت الأصلي نشط · بدون إعلانات"
-                      activeEngine == AudioSeparationEngine.ON_DEVICE ->
-                        "عزل موسيقى فوري نشط · بدون إعلانات"
-                      else -> "عزل سحابي نشط · بدون إعلانات"
+                    text = if (!isAiMode) {
+                      "الصوت الأصلي نشط · بدون إعلانات"
+                    } else {
+                      "عزل موسيقى فوري نشط · بدون إعلانات"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isAiMode) colors.primary else colors.onSurfaceVariant,
@@ -1038,19 +985,19 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Secondary Action Pills: Manual Visual Eye + Quality + Share
-            Row(
+            // Secondary Action Pills: Manual Visual Eye + Quality + Share (FlowRow avoids clipping on 320dp)
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              val isShieldPillActive = useSawnCensorSurface || isVisualShieldActive || manualVisualOverride == ManualVisualOverride.FORCE_BLUR
               Surface(
-                onClick = { manualVisualOverride = manualVisualOverride.next(isShieldPillActive) },
+                onClick = { manualVisualOverride = manualVisualOverride.next(isShieldActiveNow) },
                 shape = RoundedCornerShape(999.dp),
-                color = if (isShieldPillActive) colors.primaryContainer else colors.surfaceVariant,
+                color = if (isShieldActiveNow) colors.primaryContainer else colors.surfaceVariant,
                 border = BorderStroke(
                   width = 1.dp,
-                  color = if (isShieldPillActive) colors.primary else colors.outline,
+                  color = if (isShieldActiveNow) colors.primary else colors.outline,
                 ),
                 modifier = Modifier
                   .height(44.dp)
@@ -1061,15 +1008,15 @@ fun PlayerScreen(
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
                   Icon(
-                    imageVector = if (isShieldPillActive) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    imageVector = if (isShieldActiveNow) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                     contentDescription = null,
-                    tint = if (isShieldPillActive) colors.primary else colors.onSurface,
+                    tint = if (isShieldActiveNow) colors.primary else colors.onSurface,
                     modifier = Modifier.size(17.dp),
                   )
                   Spacer(modifier = Modifier.width(5.dp))
                   Text(
-                    text = if (isShieldPillActive) "محجوب" else "تمويه",
-                    color = if (isShieldPillActive) colors.primary else colors.onSurface,
+                    text = if (isShieldActiveNow) "محجوب" else "تمويه",
+                    color = if (isShieldActiveNow) colors.primary else colors.onSurface,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                   )
@@ -1325,15 +1272,11 @@ fun PlayerScreen(
               }
             }
 
-            // On-Device OR Cloud Vocal Error Banner
-            val activeErrorMsg = when {
-              isAiMode && activeEngine == AudioSeparationEngine.ON_DEVICE &&
-                onDeviceVocalState is OnDeviceVocalState.Error ->
-                (onDeviceVocalState as OnDeviceVocalState.Error).message
-              isAiMode && activeEngine == AudioSeparationEngine.CLOUD_HLS &&
-                cloudVocalState is CloudVocalState.Error ->
-                (cloudVocalState as CloudVocalState.Error).message
-              else -> null
+            // On-Device Vocal Error Banner
+            val activeErrorMsg = if (isAiMode && onDeviceVocalState is OnDeviceVocalState.Error) {
+              (onDeviceVocalState as OnDeviceVocalState.Error).message
+            } else {
+              null
             }
 
             if (activeErrorMsg != null) {
@@ -1372,22 +1315,10 @@ fun PlayerScreen(
                   }
                 }
               }
-            } else if (isAiMode && activeEngine == AudioSeparationEngine.ON_DEVICE &&
-              onDeviceVocalState is OnDeviceVocalState.Active
-            ) {
+            } else if (isAiMode && onDeviceVocalState is OnDeviceVocalState.Active) {
               Spacer(modifier = Modifier.height(8.dp))
               Text(
                 text = "✨ عزل الموسيقى نشط على جهازك",
-                color = colors.primary,
-                style = MaterialTheme.typography.labelSmall,
-              )
-            } else if (isAiMode && activeEngine == AudioSeparationEngine.CLOUD_HLS &&
-              cloudVocalState is CloudVocalState.Ready
-            ) {
-              val readyState = cloudVocalState as CloudVocalState.Ready
-              Spacer(modifier = Modifier.height(8.dp))
-              Text(
-                text = if (readyState.fromCache) "✨ تم التشغيل الفوري بدون موسيقى" else "✨ تم عزل الموسيقى بنجاح",
                 color = colors.primary,
                 style = MaterialTheme.typography.labelSmall,
               )
@@ -1435,37 +1366,148 @@ fun PlayerScreen(
             }
           }
           HorizontalDivider(color = colors.outline.copy(alpha = 0.7f))
-        }
+  }
 
-        // Native Related Videos Section ("الفيديوهات المقترحة")
-        if (relatedVideos.isNotEmpty()) {
-          item(key = "related_header") {
-            Text(
-              text = stringResource(R.string.related_videos_title),
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color = colors.onBackground,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            )
+  // Adaptive root layout: Fullscreen | 2-Pane Split (Landscape / Tablet) | Stacked Portrait (Phones)
+  when {
+    isFullscreen -> {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(Color.Black)
+          .testTag("watch_screen_root"),
+      ) {
+        videoCanvas(Modifier.fillMaxSize())
+      }
+    }
+
+    windowLayout.useTwoPaneWatch -> {
+      Row(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(colors.background)
+          .statusBarsPadding()
+          .navigationBarsPadding()
+          .testTag("watch_screen_root"),
+      ) {
+        Column(
+          modifier = Modifier
+            .weight(0.58f)
+            .fillMaxHeight(),
+        ) {
+          videoCanvas(
+            Modifier
+              .fillMaxWidth()
+              .aspectRatio(16f / 9f)
+              .heightIn(max = (windowLayout.heightDp * 0.62f).dp.coerceAtLeast(200.dp)),
+          )
+          LazyColumn(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxWidth()
+              .background(colors.background)
+              .testTag("watch_details_and_related_list"),
+            contentPadding = PaddingValues(bottom = 24.dp),
+          ) {
+            item(key = "watch_header") {
+              watchHeaderContent()
+            }
           }
+        }
+        VerticalDivider(color = colors.outline.copy(alpha = 0.7f))
+        LazyColumn(
+          modifier = Modifier
+            .weight(0.42f)
+            .fillMaxHeight()
+            .background(colors.background),
+          contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+          if (relatedVideos.isNotEmpty()) {
+            item(key = "related_header") {
+              Text(
+                text = stringResource(R.string.related_videos_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onBackground,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+              )
+            }
+            items(relatedVideos, key = { it.videoId }) { related ->
+              RelatedVideoRow(
+                video = related,
+                visualShieldEngine = viewModel.visualShieldEngine,
+                visualShieldMode = settings.visualShieldMode,
+                visualShieldStrictness = settings.visualShieldStrictness,
+                coverStyle = settings.visualShieldCoverStyle,
+                nsfwEnabled = settings.modestyNsfwEnabled,
+                channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
+                onClick = {
+                  if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
+                    onOpenShorts(related.videoId)
+                  } else {
+                    viewModel.openAnotherVideo(NewPipeRepository.normalizeYouTubeUrl(related.url))
+                  }
+                },
+              )
+            }
+          }
+        }
+      }
+    }
 
-          items(relatedVideos, key = { it.videoId }) { related ->
-            RelatedVideoRow(
-              video = related,
-              visualShieldEngine = viewModel.visualShieldEngine,
-              visualShieldMode = settings.visualShieldMode,
-              visualShieldStrictness = settings.visualShieldStrictness,
-              coverStyle = settings.visualShieldCoverStyle,
-              nsfwEnabled = settings.modestyNsfwEnabled,
-              channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
-              onClick = {
-                if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
-                  onOpenShorts(related.videoId)
-                } else {
-                  viewModel.openAnotherVideo(NewPipeRepository.normalizeYouTubeUrl(related.url))
-                }
-              },
-            )
+    else -> {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(colors.background)
+          .statusBarsPadding()
+          .navigationBarsPadding()
+          .testTag("watch_screen_root"),
+      ) {
+        videoCanvas(
+          Modifier
+            .fillMaxWidth()
+            .heightIn(max = windowLayout.maxPlayerPortraitHeight)
+            .aspectRatio(16f / 9f),
+        )
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .testTag("watch_details_and_related_list"),
+          contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+          item(key = "watch_header") {
+            watchHeaderContent()
+          }
+          if (relatedVideos.isNotEmpty()) {
+            item(key = "related_header") {
+              Text(
+                text = stringResource(R.string.related_videos_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onBackground,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+              )
+            }
+            items(relatedVideos, key = { it.videoId }) { related ->
+              RelatedVideoRow(
+                video = related,
+                visualShieldEngine = viewModel.visualShieldEngine,
+                visualShieldMode = settings.visualShieldMode,
+                visualShieldStrictness = settings.visualShieldStrictness,
+                coverStyle = settings.visualShieldCoverStyle,
+                nsfwEnabled = settings.modestyNsfwEnabled,
+                channelWhitelisted = settings.isChannelWhitelisted(related.uploaderName),
+                onClick = {
+                  if (related.isShort || NewPipeRepository.isShortsUrl(related.url)) {
+                    onOpenShorts(related.videoId)
+                  } else {
+                    viewModel.openAnotherVideo(NewPipeRepository.normalizeYouTubeUrl(related.url))
+                  }
+                },
+              )
+            }
           }
         }
       }
@@ -1552,6 +1594,7 @@ private fun AudioTracksBottomSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .navigationBarsPadding()
         .padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1739,6 +1782,7 @@ private fun WatchQualityBottomSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
       Text(

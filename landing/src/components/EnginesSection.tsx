@@ -1,26 +1,28 @@
 import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import {
-  CloudArrowDown,
-  Cpu,
   EyeSlash,
   ShieldCheck,
+  Sliders,
   Waveform,
 } from "@phosphor-icons/react";
 import {
-  AUDIO_STAGES,
+  AUDIO_STRENGTH_STAGES,
   COVER_STYLES,
   MODESTY_PIPELINE_STEPS,
-  type AudioModeId,
+  SAFAA_LINKS,
+  type AudioStrengthId,
   type CoverStyleId,
 } from "../data/safaaData";
 
+const STRENGTH_IDS: AudioStrengthId[] = ["BALANCED", "STRONG", "MAXIMUM"];
+
 export function EnginesSection() {
-  const [audioMode, setAudioMode] = useState<AudioModeId>("ON_DEVICE");
+  const [audioStrength, setAudioStrength] = useState<AudioStrengthId>("STRONG");
   const [coverStyle, setCoverStyle] = useState<CoverStyleId>("OUTLINE");
   const reduceMotion = useReducedMotion();
 
-  const currentAudio = AUDIO_STAGES[audioMode];
+  const currentAudio = AUDIO_STRENGTH_STAGES[audioStrength];
   const currentCover =
     COVER_STYLES.find((c) => c.id === coverStyle) ?? COVER_STYLES[0];
 
@@ -28,14 +30,14 @@ export function EnginesSection() {
     <section id="engines" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-24">
       <div className="mb-14 max-w-2xl">
         <p className="font-mono-tech text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
-          SAFAA V8.2.1 PROTECTION ENGINE
+          SAFAA V{SAFAA_LINKS.version} PROTECTION SUITE
         </p>
         <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
-          محرّكان مستقلان يعملان في الخلفية قبل أن يصل الصوت والصورة إليك
+          تحكم حقيقي فوري في عزل الموسيقى والحجب البصري على جهازك بالكامل
         </h2>
       </div>
 
-      {/* Zig-zag Row 1: Real-Time Audio Removal */}
+      {/* Zig-zag Row 1: Local Audio Isolation + Live Strength Selector */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 20 }}
         whileInView={{ opacity: 1, y: 0 }}
@@ -46,7 +48,7 @@ export function EnginesSection() {
         <div className="lg:col-span-5">
           <div className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--accent)]">
             <Waveform size={16} weight="bold" aria-hidden="true" />
-            <span>01 · عزل الموسيقى</span>
+            <span>01 · عزل الموسيقى المحلي</span>
           </div>
           <h3 className="mt-4 text-2xl font-bold text-[var(--text-primary)] sm:text-3xl">
             {currentAudio.title}
@@ -55,42 +57,40 @@ export function EnginesSection() {
             {currentAudio.subtitle}
           </p>
 
-          <div className="mt-6 flex flex-wrap gap-2.5" role="group" aria-label="اختر محرك العزل الصوتي">
-            <button
-              type="button"
-              onClick={() => setAudioMode("ON_DEVICE")}
-              className={`btn-tactile inline-flex h-10 items-center gap-2 rounded-full px-4 text-xs font-bold whitespace-nowrap sm:text-sm ${
-                audioMode === "ON_DEVICE"
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
-              }`}
-            >
-              <Cpu size={16} weight="bold" aria-hidden="true" />
-              <span>محلي فوري · على جهازك</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAudioMode("CLOUD_HLS")}
-              className={`btn-tactile inline-flex h-10 items-center gap-2 rounded-full px-4 text-xs font-bold whitespace-nowrap sm:text-sm ${
-                audioMode === "CLOUD_HLS"
-                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                  : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
-              }`}
-            >
-              <CloudArrowDown size={16} weight="bold" aria-hidden="true" />
-              <span>عزل سحابي · بديل</span>
-            </button>
+          <div
+            className="mt-6 flex flex-wrap gap-2.5"
+            role="group"
+            aria-label="اختر قوة عزل الموسيقى"
+          >
+            {STRENGTH_IDS.map((id) => {
+              const active = audioStrength === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setAudioStrength(id)}
+                  className={`btn-tactile inline-flex h-10 items-center gap-2 rounded-full px-4 text-xs font-bold whitespace-nowrap sm:text-sm ${
+                    active
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Sliders size={15} weight="bold" aria-hidden="true" />
+                  <span>{AUDIO_STRENGTH_STAGES[id].label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         <div className="lg:col-span-7">
           <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
-            <div className="mb-4 flex items-center justify-between border-b border-[var(--border)] pb-3">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
               <span className="font-mono-tech text-xs font-semibold text-[var(--accent)]">
-                {currentAudio.latencyLabel}
+                {currentAudio.badge}
               </span>
               <span className="text-xs text-[var(--text-secondary)]">
-                صوت ستيريو عالي النقاء
+                بدون رفع الصوت لأي خادم
               </span>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -115,7 +115,7 @@ export function EnginesSection() {
         </div>
       </motion.div>
 
-      {/* Zig-zag Row 2: Surgical Women & Modesty Shield */}
+      {/* Zig-zag Row 2: Smart Women-Only Visual Shield */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 20 }}
         whileInView={{ opacity: 1, y: 0 }}
@@ -128,7 +128,7 @@ export function EnginesSection() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--accent)]">
                 <ShieldCheck size={16} weight="fill" aria-hidden="true" />
-                <span>الوضع الآمن المغلق افتراضياً</span>
+                <span>تحقق مزدوج يحمي الرجال والمشايخ</span>
               </span>
               <span className="font-mono-tech text-xs text-[var(--text-secondary)]">
                 {currentCover.engineTag}
@@ -155,7 +155,7 @@ export function EnginesSection() {
             </div>
 
             <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--elevated)]/60 px-4 py-3 text-xs text-[var(--text-secondary)]">
-              تعمل الحماية الأساسية المدمجة فوراً منذ اللحظة الأولى للتثبيت حتى قبل اكتمال تجهيز ملفات التظليل الدقيق.
+              إيقاف الحجب عبر زر العين يعمل فورياً على نفس شاشة العرض بدون شاشة سوداء أو إعادة تحميل للفيديو.
             </div>
           </div>
         </div>
@@ -166,7 +166,7 @@ export function EnginesSection() {
             <span>02 · صفاء البصري وتظليل الصور المصغرة</span>
           </div>
           <h3 className="mt-4 text-2xl font-bold text-[var(--text-primary)] sm:text-3xl">
-            تظليل جراحي على حدود الجسم وتعتيم فوري للصور المصغّرة
+            تظليل دقيق للنساء وإبقاء الرجال والمشايخ بوضوح تام
           </h3>
           <p className="mt-3 text-base leading-relaxed text-[var(--text-secondary)]">
             {currentCover.description}

@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChannelDetails
 import com.example.data.NewPipeRepository
 import com.example.ui.components.VisualShieldThumbnail
+import com.example.ui.components.rememberSafaaWindowLayout
 import com.example.ui.home.YouTubeFeedVideoCard
 import com.example.ui.home.formatViewsCount
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -81,6 +82,7 @@ fun ChannelScreen(
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
+  val windowLayout = rememberSafaaWindowLayout()
   val colors = MaterialTheme.colorScheme
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
@@ -310,61 +312,126 @@ fun ChannelScreen(
               Text("لا توجد فيديوهات ظاهرة حالياً", color = colors.onSurfaceVariant)
             }
           } else {
-            val videoListState = rememberLazyListState()
-            LaunchedEffect(videoListState, details.videos.size, details.hasMoreVideos, state.isLoadingMoreVideos) {
-              snapshotFlow {
-                val lastVisible = videoListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= (details.videos.size - 4).coerceAtLeast(0)
+            if (windowLayout.feedColumns >= 2) {
+              val videoGridState = rememberLazyGridState()
+              LaunchedEffect(videoGridState, details.videos.size, details.hasMoreVideos, state.isLoadingMoreVideos) {
+                snapshotFlow {
+                  val lastVisible = videoGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                  lastVisible >= (details.videos.size - 4).coerceAtLeast(0)
+                }
+                  .distinctUntilChanged()
+                  .collect { nearEnd ->
+                    if (nearEnd && details.hasMoreVideos && !state.isLoadingMoreVideos) {
+                      viewModel.loadMoreVideos()
+                    }
+                  }
               }
-                .distinctUntilChanged()
-                .collect { nearEnd ->
-                  if (nearEnd && details.hasMoreVideos && !state.isLoadingMoreVideos) {
-                    viewModel.loadMoreVideos()
+              LazyVerticalGrid(
+                state = videoGridState,
+                columns = GridCells.Fixed(windowLayout.feedColumns),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                items(details.videos, key = { it.videoId }) { video ->
+                  YouTubeFeedVideoCard(
+                    video = video,
+                    visualShieldEngine = viewModel.visualShieldEngine,
+                    visualShieldMode = settings.visualShieldMode,
+                    visualShieldStrictness = settings.visualShieldStrictness,
+                    coverStyle = settings.visualShieldCoverStyle,
+                    nsfwEnabled = settings.modestyNsfwEnabled,
+                    channelWhitelisted = whitelisted,
+                    onClick = {
+                      if (video.isShort || NewPipeRepository.isShortsUrl(video.url)) {
+                        onOpenShorts(video.videoId)
+                      } else {
+                        onOpenVideo(NewPipeRepository.normalizeYouTubeUrl(video.url))
+                      }
+                    },
+                  )
+                }
+                if (details.hasMoreVideos || state.isLoadingMoreVideos) {
+                  item(key = "channel_videos_footer", span = { GridItemSpan(windowLayout.feedColumns) }) {
+                    Box(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      if (state.isLoadingMoreVideos) {
+                        CircularProgressIndicator(
+                          modifier = Modifier.size(26.dp),
+                          color = colors.primary,
+                          strokeWidth = 2.5.dp,
+                        )
+                      } else {
+                        OutlinedButton(onClick = { viewModel.loadMoreVideos() }) {
+                          Text("تحميل المزيد من الفيديوهات", fontWeight = FontWeight.SemiBold)
+                        }
+                      }
+                    }
                   }
                 }
-            }
-
-            LazyColumn(
-              state = videoListState,
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(vertical = 8.dp),
-            ) {
-              items(details.videos, key = { it.videoId }) { video ->
-                YouTubeFeedVideoCard(
-                  video = video,
-                  visualShieldEngine = viewModel.visualShieldEngine,
-                  visualShieldMode = settings.visualShieldMode,
-                  visualShieldStrictness = settings.visualShieldStrictness,
-                  coverStyle = settings.visualShieldCoverStyle,
-                  nsfwEnabled = settings.modestyNsfwEnabled,
-                  channelWhitelisted = whitelisted,
-                  onClick = {
-                    if (video.isShort || NewPipeRepository.isShortsUrl(video.url)) {
-                      onOpenShorts(video.videoId)
-                    } else {
-                      onOpenVideo(NewPipeRepository.normalizeYouTubeUrl(video.url))
+              }
+            } else {
+              val videoListState = rememberLazyListState()
+              LaunchedEffect(videoListState, details.videos.size, details.hasMoreVideos, state.isLoadingMoreVideos) {
+                snapshotFlow {
+                  val lastVisible = videoListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                  lastVisible >= (details.videos.size - 4).coerceAtLeast(0)
+                }
+                  .distinctUntilChanged()
+                  .collect { nearEnd ->
+                    if (nearEnd && details.hasMoreVideos && !state.isLoadingMoreVideos) {
+                      viewModel.loadMoreVideos()
                     }
-                  },
-                )
+                  }
               }
 
-              if (details.hasMoreVideos || state.isLoadingMoreVideos) {
-                item(key = "channel_videos_footer") {
-                  Box(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    if (state.isLoadingMoreVideos) {
-                      CircularProgressIndicator(
-                        modifier = Modifier.size(26.dp),
-                        color = colors.primary,
-                        strokeWidth = 2.5.dp,
-                      )
-                    } else {
-                      OutlinedButton(onClick = { viewModel.loadMoreVideos() }) {
-                        Text("تحميل المزيد من الفيديوهات", fontWeight = FontWeight.SemiBold)
+              LazyColumn(
+                state = videoListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 8.dp),
+              ) {
+                items(details.videos, key = { it.videoId }) { video ->
+                  YouTubeFeedVideoCard(
+                    video = video,
+                    visualShieldEngine = viewModel.visualShieldEngine,
+                    visualShieldMode = settings.visualShieldMode,
+                    visualShieldStrictness = settings.visualShieldStrictness,
+                    coverStyle = settings.visualShieldCoverStyle,
+                    nsfwEnabled = settings.modestyNsfwEnabled,
+                    channelWhitelisted = whitelisted,
+                    onClick = {
+                      if (video.isShort || NewPipeRepository.isShortsUrl(video.url)) {
+                        onOpenShorts(video.videoId)
+                      } else {
+                        onOpenVideo(NewPipeRepository.normalizeYouTubeUrl(video.url))
+                      }
+                    },
+                  )
+                }
+
+                if (details.hasMoreVideos || state.isLoadingMoreVideos) {
+                  item(key = "channel_videos_footer") {
+                    Box(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      if (state.isLoadingMoreVideos) {
+                        CircularProgressIndicator(
+                          modifier = Modifier.size(26.dp),
+                          color = colors.primary,
+                          strokeWidth = 2.5.dp,
+                        )
+                      } else {
+                        OutlinedButton(onClick = { viewModel.loadMoreVideos() }) {
+                          Text("تحميل المزيد من الفيديوهات", fontWeight = FontWeight.SemiBold)
+                        }
                       }
                     }
                   }
@@ -394,7 +461,7 @@ fun ChannelScreen(
 
             LazyVerticalGrid(
               state = shortsGridState,
-              columns = GridCells.Fixed(2),
+              columns = GridCells.Fixed(windowLayout.shortsGridColumns),
               modifier = Modifier.fillMaxSize(),
               contentPadding = PaddingValues(12.dp),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -455,7 +522,7 @@ fun ChannelScreen(
               }
 
               if (details.hasMoreShorts || state.isLoadingMoreShorts) {
-                item(key = "channel_shorts_footer", span = { GridItemSpan(2) }) {
+                item(key = "channel_shorts_footer", span = { GridItemSpan(windowLayout.shortsGridColumns) }) {
                   Box(
                     modifier = Modifier
                       .fillMaxWidth()

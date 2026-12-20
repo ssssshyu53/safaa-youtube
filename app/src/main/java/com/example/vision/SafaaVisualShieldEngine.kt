@@ -264,9 +264,25 @@ class SafaaVisualShieldEngine(
     if (genderModelEngine.isModelAvailable && candidateRects.isNotEmpty()) {
       for (rect in candidateRects) {
         val pred = genderModelEngine.predictFaceInFrame(bitmap, rect) ?: continue
-        faceGenderProbs.add(pred.femaleProbability)
-        // Stop early as soon as any face confirms female above strictness threshold
-        if (pred.femaleProbability >= thresholds.genderFemaleDirect) {
+        val normRect = NudeNetDetection(
+          label = NudeNetClass.FACE_MALE,
+          score = 1f,
+          left = rect.left.toFloat() / bitmap.width.toFloat(),
+          top = rect.top.toFloat() / bitmap.height.toFloat(),
+          right = rect.right.toFloat() / bitmap.width.toFloat(),
+          bottom = rect.bottom.toFloat() / bitmap.height.toFloat(),
+        )
+        val overlappingMale = nudeNetDetections
+          .filter { it.label == NudeNetClass.FACE_MALE && AssetOnnxNudeNetDetector.computeIou(normRect, it) > 0.28f }
+          .maxOfOrNull { it.score } ?: 0f
+        val overlappingFemale = nudeNetDetections
+          .filter { it.label == NudeNetClass.FACE_FEMALE && AssetOnnxNudeNetDetector.computeIou(normRect, it) > 0.28f }
+          .maxOfOrNull { it.score } ?: 0f
+        val corroboratedMale = overlappingMale >= 0.52f && overlappingFemale < 0.28f && pred.femaleProbability < 0.68f
+        val effectiveFemaleProb = if (corroboratedMale) minOf(pred.femaleProbability, 0.25f) else pred.femaleProbability
+        faceGenderProbs.add(effectiveFemaleProb)
+        // Stop early only when female probability clears threshold AND isn't contradicted by strong FACE_MALE
+        if (effectiveFemaleProb >= thresholds.genderFemaleDirect) {
           return FrameScanResult(
             shouldBlur = true,
             faceCount = candidateRects.size,
@@ -354,7 +370,7 @@ class SafaaVisualShieldEngine(
         pixels[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)] and 0xffffff
     }
     val raw = synchronized(yuNetLock) {
-      runCatching { detector.detect(frame) }.getOrNull()
+      runCatching { detector.detect(frame, YuNet.ENSEMBLE_SCORE) }.getOrNull()
     } ?: return emptyList()
     val out = ArrayList<Rect>(raw.size / 4)
     var i = 0
@@ -378,7 +394,7 @@ class SafaaVisualShieldEngine(
     val coilBitmap = runCatching {
       val req = ImageRequest.Builder(appContext)
         .data(url)
-        .size(320)
+        .size(480)
         .allowHardware(false)
         .build()
       val result = appContext.imageLoader.execute(req)

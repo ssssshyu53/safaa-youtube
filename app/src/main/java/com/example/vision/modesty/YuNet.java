@@ -19,7 +19,7 @@ import java.util.List;
  */
 public final class YuNet implements AutoCloseable {
     public static final int SIDE = 640;
-    public static final float SCORE = 0.6f, NMS_IOU = 0.3f;
+    public static final float SCORE = 0.6f, ENSEMBLE_SCORE = 0.44f, NMS_IOU = 0.3f;
     private static final int[] STRIDES = {8, 16, 32};
 
     private final OrtEnvironment env = OrtEnvironment.getEnvironment();
@@ -46,8 +46,12 @@ public final class YuNet implements AutoCloseable {
 
     /** Faces in an upright frame, normalized to it, best first: x1,y1,x2,y2 each. */
     public float[] detect(Frame frame) throws OrtException {
+        return detect(frame, SCORE);
+    }
+
+    public float[] detect(Frame frame, float minScore) throws OrtException {
         fill(frame);
-        return run();
+        return run(minScore);
     }
 
     float[] detect(float[] canvasNchw, int w, int h) throws OrtException {
@@ -55,10 +59,10 @@ public final class YuNet implements AutoCloseable {
         input.put(canvasNchw);
         contentW = w;
         contentH = h;
-        return run();
+        return run(SCORE);
     }
 
-    private float[] run() throws OrtException {
+    private float[] run(float minScore) throws OrtException {
         input.rewind();
         try (OnnxTensor tensor = OnnxTensor.createTensor(env, input, new long[] {1, 3, SIDE, SIDE});
              OrtSession.Result r = session.run(Collections.singletonMap("input", tensor))) {
@@ -68,7 +72,7 @@ public final class YuNet implements AutoCloseable {
                 obj[s] = floats(r, "obj_" + STRIDES[s]);
                 box[s] = floats(r, "bbox_" + STRIDES[s]);
             }
-            return normalize(decode(cls, obj, box), contentW, contentH);
+            return normalize(decode(cls, obj, box, minScore), contentW, contentH);
         }
     }
 
@@ -110,12 +114,16 @@ public final class YuNet implements AutoCloseable {
 
     /** YuNet's anchor-free decode then greedy NMS; boxes in canvas pixels, best score first. */
     public static List<float[]> decode(float[][] cls, float[][] obj, float[][] box) {
+        return decode(cls, obj, box, SCORE);
+    }
+
+    public static List<float[]> decode(float[][] cls, float[][] obj, float[][] box, float minScore) {
         List<float[]> found = new ArrayList<>(); // score, x1, y1, x2, y2
         for (int s = 0; s < STRIDES.length; s++) {
             int stride = STRIDES[s], cols = SIDE / stride;
             for (int i = 0; i < cls[s].length; i++) {
                 float score = (float) Math.sqrt(clamp01(cls[s][i]) * clamp01(obj[s][i]));
-                if (score < SCORE) {
+                if (score < minScore) {
                     continue;
                 }
                 float cx = (i % cols + box[s][4 * i]) * stride;

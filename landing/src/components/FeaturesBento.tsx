@@ -169,23 +169,23 @@ export function FeaturesBento({ theme, onSetTheme }: FeaturesBentoProps) {
                 <span>ثبات وسلاسة التشغيل</span>
               </span>
               <h3 className="mt-4 text-xl font-bold text-[var(--text-primary)]">
-                جلب فوري مستقر يمنع انقطاع الصوت أو توقف البث
+                عرض متجاوب لكل الأجهزة من الهاتف الصغير حتى التابلت
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                أولوية تلقائية لأكثر صيغ الفيديو توافقاً لضمان عمل البث والتظليل والتنزيل
-                بسلاسة على جميع أجهزة الأندرويد.
+                شبكة فيديوهات تلقائية العمودين أو الثلاثة، شريط تنقل جانبي على التابلت، ومشغّل بشاشتين
+                للفيديو والاقتراحات في الوضع الأفقي.
               </p>
             </div>
 
             <div className="mt-6 flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)]">
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                جلب فوري للمقاطع
+                هواتف صغيرة 320dp
               </span>
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                قنوات وريلز كاملة
+                وضع أفقي بشاشتين
               </span>
               <span className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1">
-                مزامنة الحساب المسجّل
+                أجهزة لوحية وقابلة للطي
               </span>
             </div>
           </motion.article>

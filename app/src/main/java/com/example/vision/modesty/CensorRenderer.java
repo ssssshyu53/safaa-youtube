@@ -32,6 +32,7 @@ import java.util.function.Function;
 @UnstableApi
 final class CensorRenderer implements SurfaceTexture.OnFrameAvailableListener, VideoFrameMetadataListener {
     private static final String TAG = "Modesty";
+    static final int OVERRIDE_AUTO = 0, OVERRIDE_FORCE_SHOW = 1, OVERRIDE_FORCE_BLUR = 2;
     static final int MAX_BOXES = 8;
     static final int MASK_W = 64, MASK_H = 64;
     private static final int TIMES = 64;
@@ -95,6 +96,7 @@ final class CensorRenderer implements SurfaceTexture.OnFrameAvailableListener, V
     @Nullable private Object lastSource;
     private boolean haveFrame, released, failed;
     private volatile boolean closing;
+    private volatile int overrideMode = OVERRIDE_AUTO;
 
     CensorRenderer(
             Surface output,
@@ -110,6 +112,18 @@ final class CensorRenderer implements SurfaceTexture.OnFrameAvailableListener, V
 
     Surface output() {
         return output;
+    }
+
+    @Nullable
+    Surface inputSurface() {
+        return inputSurface;
+    }
+
+    void setOverrideMode(int mode) {
+        overrideMode = mode;
+        if (!closing) {
+            gl.post(this::drawSafely);
+        }
     }
 
     void connect(Consumer<Surface> ready) {
@@ -244,9 +258,23 @@ final class CensorRenderer implements SurfaceTexture.OnFrameAvailableListener, V
                     ? timeline.coversSeekFrame(lastMediaUs, mask, MASK_W, MASK_H)
                     : timeline.coversAt(lastMediaUs, mask, MASK_W, MASK_H);
         }
-        boolean all = timeline == null || found == FaceTimeline.ALL || found.length / 4 > MAX_BOXES;
-        int count = all ? 0 : found.length / 4;
-        boolean useMask = !all && timeline.usesMask();
+        int mode = overrideMode;
+        boolean all;
+        int count;
+        boolean useMask;
+        if (mode == OVERRIDE_FORCE_SHOW) {
+            all = false;
+            count = 0;
+            useMask = false;
+        } else if (mode == OVERRIDE_FORCE_BLUR) {
+            all = true;
+            count = 0;
+            useMask = false;
+        } else {
+            all = timeline == null || found == FaceTimeline.ALL || found.length / 4 > MAX_BOXES;
+            count = all ? 0 : found.length / 4;
+            useMask = !all && timeline.usesMask();
+        }
         for (int i = 0; i < count; i++) {
             boxes[4 * i] = found[4 * i];
             boxes[4 * i + 1] = 1 - found[4 * i + 3];

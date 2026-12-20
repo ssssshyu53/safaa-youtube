@@ -7,6 +7,8 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Process;
 import android.util.Log;
+import com.example.data.VisualShieldStrictness;
+import com.example.vision.NudeNetDetection;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
@@ -43,6 +45,7 @@ final class FaceAnalyzer {
     private final Source source;
     private final FaceTimeline timeline;
     private final int nsfwStrictness;
+    private final VisualShieldStrictness strictness;
     private volatile boolean stopped, failed;
     private static final ThreadPoolExecutor WORKER = new ThreadPoolExecutor(
             1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
@@ -50,10 +53,20 @@ final class FaceAnalyzer {
     private Future<?> task;
 
     FaceAnalyzer(Context context, Source source, FaceTimeline timeline, int nsfwStrictness) {
+        this(context, source, timeline, nsfwStrictness, VisualShieldStrictness.STRICT);
+    }
+
+    FaceAnalyzer(
+            Context context,
+            Source source,
+            FaceTimeline timeline,
+            int nsfwStrictness,
+            VisualShieldStrictness strictness) {
         this.context = context.getApplicationContext();
         this.source = source;
         this.timeline = timeline;
         this.nsfwStrictness = nsfwStrictness;
+        this.strictness = strictness == null ? VisualShieldStrictness.STRICT : strictness;
     }
 
     void start() {
@@ -106,6 +119,7 @@ final class FaceAnalyzer {
         PersonDetector persons = null;
         GenderVoter voter = null;
         NsfwDetector nsfw = null;
+        NudeNetFrameDetector nudeNet = null;
         try {
             SafaaModelStores.modesty(context).awaitReady();
             if (stopped) {
@@ -122,6 +136,13 @@ final class FaceAnalyzer {
             }
             if (timeline.wantsNsfw()) {
                 nsfw = new NsfwDetector(context);
+            }
+            if (timeline.wantsFaces() || timeline.wantsNsfw()) {
+                try {
+                    nudeNet = new NudeNetFrameDetector(context);
+                } catch (Exception | LinkageError ignored) {
+                    nudeNet = null;
+                }
             }
             MediaFormat format = source.open(startUs);
             if (format == null) {
@@ -209,7 +230,7 @@ final class FaceAnalyzer {
                             }
                             grid = g;
                             if (yunet != null) {
-                                boxes = yunet.detect(frame);
+                                boxes = yunet.detect(frame, YuNet.ENSEMBLE_SCORE);
                             }
                             if (persons != null) {
                                 people = persons.detect(frame);
@@ -217,15 +238,35 @@ final class FaceAnalyzer {
                             if (nsfw != null) {
                                 flagged = nsfw.fires(frame, nsfwStrictness);
                             }
+                            NudeNetFrameCues cues = null;
+                            if (nudeNet != null && nudeNet.isAvailable()) {
+                                List<NudeNetDetection> nnDets = nudeNet.detect(frame, 0.20f);
+                                cues = NudeNetFrameDetector.Companion.evaluateFrameCues(boxes, nnDets, strictness);
+                                if (timeline.wantsNsfw() && cues.getExplicitFlagged()) {
+                                    flagged = true;
+                                }
+                            }
+                            float[] forcedBoxes = cues != null ? cues.getExtraForcedCoverBoxes() : FaceTimeline.NONE;
+                            int[] ids = timeline.add(pts, boxes, people, flagged, forcedBoxes);
+                            float maleClear = NudeNetFrameDetector.Companion.maleClearFloorFor(strictness);
+                            float femaleBlock = NudeNetFrameDetector.Companion.femaleBlockFloorFor(strictness);
+                            for (int i = 0; voter != null && i < ids.length; i++) {
+                                if (!timeline.wantsVote(ids[i])) {
+                                    continue;
+                                }
+                                float pFemale = voter.predictFemaleProbability(frame, boxes, 4 * i);
+                                float nnFem = cues != null && i < cues.getPerFaceFemaleFaceScore().length
+                                        ? cues.getPerFaceFemaleFaceScore()[i] : 0f;
+                                float nnMale = cues != null && i < cues.getPerFaceMaleFaceScore().length
+                                        ? cues.getPerFaceMaleFaceScore()[i] : 0f;
+                                boolean femBody = cues != null && i < cues.getPerFaceHasFemaleBody().length
+                                        && cues.getPerFaceHasFemaleBody()[i];
+                                int verdict = GenderVoter.decideEnsemble(
+                                        pFemale, nnFem, nnMale, femBody, maleClear, femaleBlock);
+                                timeline.vote(ids[i], verdict);
+                            }
                         } else {
                             throw new IOException("Unreadable analysis frame");
-                        }
-                        int[] ids = timeline.add(pts, boxes, people, flagged);
-                        for (int i = 0; voter != null && i < ids.length; i++) {
-                            if (!timeline.wantsVote(ids[i])) {
-                                continue;
-                            }
-                            timeline.vote(ids[i], voter.vote(frame, boxes, 4 * i));
                         }
                     }
                     long tookUs = (System.nanoTime() - t0) / 1000;
@@ -240,7 +281,7 @@ final class FaceAnalyzer {
             }
         } finally {
             timeline.restart(0);
-            for (AutoCloseable model : new AutoCloseable[] {yunet, voter, persons, nsfw}) {
+            for (AutoCloseable model : new AutoCloseable[] {yunet, voter, persons, nsfw, nudeNet}) {
                 try {
                     if (model != null) {
                         model.close();

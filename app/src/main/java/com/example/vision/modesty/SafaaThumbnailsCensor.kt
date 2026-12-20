@@ -43,6 +43,13 @@ object SafaaThumbnailsCensor {
   @Volatile private var gender: GenderVoter? = null
   @Volatile private var people: PersonDetector? = null
   @Volatile private var indecent: NsfwDetector? = null
+  @Volatile private var nudeNet: NudeNetFrameDetector? = null
+
+  fun clearCache() {
+    synchronized(coverCache) {
+      coverCache.evictAll()
+    }
+  }
 
   data class Policy(
     val who: Int,
@@ -50,10 +57,11 @@ object SafaaThumbnailsCensor {
     val nsfw: Boolean,
     val nsfwStrictness: Int,
     val ready: Boolean,
+    val strictnessLevel: VisualShieldStrictness = VisualShieldStrictness.STRICT,
   ) {
     val enabled: Boolean get() = who != 0 || nsfw
     val signature: String
-      get() = if (enabled) "sawn:$who:$style:$nsfw:$nsfwStrictness:$ready" else "off"
+      get() = if (enabled) "sawn:$who:$style:$nsfw:$nsfwStrictness:${strictnessLevel.id}:$ready" else "off"
   }
 
   data class Cover(
@@ -90,6 +98,7 @@ object SafaaThumbnailsCensor {
       nsfw = nsfw,
       nsfwStrictness = SafaaModestyManager.mapNsfwStrictness(strictness),
       ready = ready,
+      strictnessLevel = strictness,
     )
   }
 
@@ -177,7 +186,7 @@ object SafaaThumbnailsCensor {
   private fun analyze(context: Context, policy: Policy, frame: Frame): Cover {
     val timeline = FaceTimeline.forStill(policy.who, policy.style, policy.nsfw)
     val boxes = if (timeline.wantsFaces()) {
-      (faces ?: YuNet(context).also { faces = it }).detect(frame)
+      (faces ?: YuNet(context).also { faces = it }).detect(frame, YuNet.ENSEMBLE_SCORE)
     } else {
       FaceTimeline.NONE
     }
@@ -186,12 +195,40 @@ object SafaaThumbnailsCensor {
     } else {
       emptyList()
     }
-    val flagged = timeline.wantsNsfw() &&
+    var flagged = timeline.wantsNsfw() &&
       (indecent ?: NsfwDetector(context).also { indecent = it }).fires(frame, policy.nsfwStrictness)
-    return singleSample(timeline, boxes, persons, flagged) { offset ->
-      (gender ?: GenderVoter(context).also { gender = it })
-        .vote(frame, boxes, offset, GenderVoter.PICTURE_FLOOR)
+    val nnDetector = if (timeline.wantsFaces() || timeline.wantsNsfw()) {
+      nudeNet ?: runCatching { NudeNetFrameDetector(context) }.getOrNull()?.also { nudeNet = it }
+    } else {
+      null
     }
+    val cues = if (nnDetector != null && nnDetector.isAvailable) {
+      val nnDets = nnDetector.detect(frame, 0.20f)
+      NudeNetFrameDetector.evaluateFrameCues(boxes, nnDets, policy.strictnessLevel)
+    } else {
+      null
+    }
+    if (timeline.wantsNsfw() && cues?.explicitFlagged == true) {
+      flagged = true
+    }
+    val forcedBoxes = cues?.extraForcedCoverBoxes ?: FaceTimeline.NONE
+    val maleClear = NudeNetFrameDetector.maleClearFloorFor(policy.strictnessLevel)
+    val femaleBlock = NudeNetFrameDetector.femaleBlockFloorFor(policy.strictnessLevel)
+    val ids = timeline.add(0L, boxes, persons, flagged, forcedBoxes)
+    ids.forEachIndexed { index, id ->
+      if (timeline.wantsVote(id)) {
+        val pFemale = (gender ?: GenderVoter(context).also { gender = it })
+          .predictFemaleProbability(frame, boxes, 4 * index)
+        val nnFem = cues?.perFaceFemaleFaceScore?.getOrNull(index) ?: 0f
+        val nnMale = cues?.perFaceMaleFaceScore?.getOrNull(index) ?: 0f
+        val femBody = cues?.perFaceHasFemaleBody?.getOrNull(index) ?: false
+        timeline.vote(
+          id,
+          GenderVoter.decideEnsemble(pFemale, nnFem, nnMale, femBody, maleClear, femaleBlock),
+        )
+      }
+    }
+    return coverAt(timeline, 0L)
   }
 
   internal fun singleSample(
@@ -220,13 +257,14 @@ object SafaaThumbnailsCensor {
 
   fun closeAll() {
     worker.execute {
-      for (model in listOf(faces, gender, people, indecent)) {
+      for (model in listOf(faces, gender, people, indecent, nudeNet)) {
         runCatching { model?.close() }
       }
       faces = null
       gender = null
       people = null
       indecent = null
+      nudeNet = null
     }
   }
 

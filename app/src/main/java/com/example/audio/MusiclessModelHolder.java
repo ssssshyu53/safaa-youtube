@@ -34,14 +34,32 @@ public class MusiclessModelHolder {
             new java.util.concurrent.atomic.AtomicInteger();
     private long loadMs;
 
-    /** Compatibility fields retained for settings/tests; Sawn's verbatim engine uses Spleeter Wiener masking. */
+    /** Live music suppression weight in Sawn's linear Wiener mask: (v + 5e-11) / (v + w * a + 1e-10). */
+    public static volatile float musicWeight = 2.15f;
     public static volatile float suppressionExponent = 2.0f;
     public static volatile boolean preferMdxNet = false;
+
+    public static void setMusicWeight(float weight) {
+        if (Float.isFinite(weight) && weight >= 1.0f && weight <= 5.0f) {
+            musicWeight = weight;
+        }
+    }
+
+    public static float applyLinearWienerMask(float vocalMag, float musicMag, float weight) {
+        float safeWeight = Float.isFinite(weight) && weight >= 1.0f && weight <= 5.0f ? weight : 2.15f;
+        float v = Math.max(0f, vocalMag);
+        float m = Math.max(0f, musicMag);
+        return (v + 5e-11f) / (v + safeWeight * m + 1e-10f);
+    }
 
     public static void setSuppressionExponent(float exponent) {
         if (Float.isFinite(exponent) && exponent >= 1.0f && exponent <= 4.0f) {
             suppressionExponent = exponent;
         }
+    }
+
+    public static void closeSessions() {
+        INSTANCE.executor.execute(INSTANCE::close);
     }
 
     public static void preload(Context context) {

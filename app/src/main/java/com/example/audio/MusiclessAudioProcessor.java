@@ -40,7 +40,8 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
     private final ArrayDeque<float[]> ready = new ArrayDeque<>();
     private float[] input = new float[MusiclessDsp.WINDOW * 2];
     private int filled, window = FIRST_WINDOW;
-    private long sourceFrame, receivedFrames, submittedFrames, emittedFrames;
+    private long sourceFrame, receivedFrames, submittedFrames;
+    private volatile long emittedFrames;
     private double nextSample;
     private float previousLeft, previousRight;
     private volatile boolean failed;
@@ -269,6 +270,10 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             }
             return frames;
         }
+    }
+
+    public long getEmittedDurationUs() {
+        return emittedFrames * 1_000_000L / MusiclessDsp.RATE;
     }
 
     void checkFailure() {
@@ -519,8 +524,9 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                     accompanimentNs = System.nanoTime() - runStart;
                     long maskStart = System.nanoTime();
                     FloatBuffer music = ((OnnxTensor) result.get(0)).getFloatBuffer();
+                    float w = MusiclessModelHolder.musicWeight;
                     for (int i = 0; i < mask.length; i++) {
-                        mask[i] = (mask[i] + 5e-11f) / (mask[i] + 2 * music.get() + 1e-10f);
+                        mask[i] = MusiclessModelHolder.applyLinearWienerMask(mask[i], music.get(), w);
                     }
                     maskNs = System.nanoTime() - maskStart;
                 }

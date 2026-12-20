@@ -21,7 +21,7 @@ const INSTALL_STEPS = [
   {
     num: "03",
     title: "تحديث تلقائي متوافق دائماً",
-    detail: "لو مثبت عندك v8.1 أو v8.2 التحديث يتثبت فوقه تلقائياً، وللإصدارات الأقدم احذفها أولاً لمرة واحدة فقط.",
+    detail: "لو مثبت عندك أي إصدار سابق من v8 أو v9.1 التحديث يتثبت فوقه تلقائياً مع حفظ كل إعداداتك.",
   },
 ] as const;
 
@@ -50,7 +50,7 @@ export function DownloadSection() {
                 className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
               >
                 <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-                <span>حمّل Safaa.apk (v8.2.1)</span>
+                <span>حمّل Safaa.apk (v{SAFAA_LINKS.version})</span>
               </a>
 
               <a
@@ -67,7 +67,7 @@ export function DownloadSection() {
             <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
-                <span>Safaa.apk · 65.3 MB</span>
+                <span>Safaa.apk · {SAFAA_LINKS.apkSizeLabel}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
@@ -77,7 +77,7 @@ export function DownloadSection() {
                 href={SAFAA_LINKS.debugApkUrl}
                 className="font-mono-tech underline decoration-[var(--border)] underline-offset-4 hover:text-[var(--text-primary)]"
               >
-                Safaa-debug.apk (118.5 MB)
+                Safaa-debug.apk ({SAFAA_LINKS.debugApkSizeLabel})
               </a>
             </div>
           </div>
