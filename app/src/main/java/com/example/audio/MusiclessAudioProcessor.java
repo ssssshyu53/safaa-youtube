@@ -400,6 +400,14 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             }
         }
 
+        private static long safeThreadCpuTimeNanos() {
+            try {
+                return android.os.Debug.threadCpuTimeNanos();
+            } catch (RuntimeException ignored) {
+                return 0L;
+            }
+        }
+
         @Override
         Callable<float[]> prepare(float[] block, BooleanSupplier current) {
             // Submission and retirement are FIFO, even on seek. At most two slots are live.
@@ -422,7 +430,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             });
             Callable<float[]> process = () -> {
                 long start = System.nanoTime();
-                long cpuStart = context == null ? 0 : android.os.Debug.threadCpuTimeNanos();
+                long cpuStart = safeThreadCpuTimeNanos();
                 if (analyzer == null) {
                     analysis.run();
                 }
@@ -456,7 +464,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                         + " maskMs=" + maskNs / 1000000 + " synthesizeMs=" + (end - synthesizeStart) / 1000000
                         + " otherMs=" + (elapsed - analyzeWait - vocalsNs - accompanimentNs
                                 - maskNs - (end - synthesizeStart)) / 1000000
-                        + " cpuMs=" + (context == null ? 0 : (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000000);
+                        + " cpuMs=" + (safeThreadCpuTimeNanos() - cpuStart) / 1000000;
                 return output;
             };
             if (analyzer != null) {
