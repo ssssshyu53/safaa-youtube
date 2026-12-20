@@ -1,11 +1,11 @@
 {
-  "tag_name": "v9.2.0-40",
-  "version_name": "9.2.0",
-  "version_code": 9200040,
-  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa.apk",
-  "apk_size": 61827935,
-  "sha256": "6444b965bccdd0f60e4b53e45c799a24356c1e0ba9122e6316d1621f914f2a8d",
-  "published_at": "2026-12-20T21:39:56Z",
-  "release_page_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.2.0-40",
-  "notes": "صفاء v9.2.0: تفعيل جميع أزرار الإعدادات والنماذج لحظياً، إزالة العزل السحابي مؤقتاً، إصلاح الشاشة السوداء عند إيقاف الحجب، تحسين دقة التمييز بين الرجال والمشايخ والنساء، إصلاح توقف التحميل عند 90%، وواجهة متجاوبة لجميع الأجهزة."
+    "tag_name":  "v9.3.0-41",
+    "version_name":  "9.3.0",
+    "version_code":  9300041,
+    "apk_url":  "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.3.0-41/Safaa.apk",
+    "apk_size":  62250359,
+    "sha256":  "446657f895ba267a25efc2b75a1919a84da617c0f27555df4eb0e616f71c8aec",
+    "published_at":  "2026-12-20T22:36:46Z",
+    "release_page_url":  "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.3.0-41",
+    "notes":  "صفاء v9.3.0: إصلاح انهيار التحميل على الهواتف، توحيد خط التطبيق على IBM Plex Sans Arabic مثل صفحة الهبوط، وإضافة الكمبيوتر v1.3.0 بملفات عزل مدمجة محلياً بلا خطأ Failed to fetch."
 }

@@ -3,26 +3,26 @@ export type CoverStyleId = "OUTLINE" | "BODY" | "FACE" | "FRAME";
 export type AudioStrengthId = "BALANCED" | "STRONG" | "MAXIMUM";
 
 export const SAFAA_LINKS = {
-  version: "9.2.0",
-  releaseTag: "v9.2.0-40",
-  apkSizeLabel: "59.0 MB",
-  debugApkSizeLabel: "104.3 MB",
+  version: "9.3.0",
+  releaseTag: "v9.3.0-41",
+  apkSizeLabel: "59.4 MB",
+  debugApkSizeLabel: "104.7 MB",
   releaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.2.0-40",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.3.0-41",
   releaseApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.3.0-41/Safaa.apk",
   debugApkUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.2.0-40/Safaa-debug.apk",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.3.0-41/Safaa-debug.apk",
   repoUrl: "https://github.com/ssssshyu53/safaa-youtube",
   modelReleaseUrl:
     "https://github.com/ssssshyu53/safaa-youtube/releases/latest",
-  extensionVersion: "1.2.0",
-  extensionTag: "extension-v1.2.0-5",
+  extensionVersion: "1.3.0",
+  extensionTag: "extension-v1.3.0-7",
   extensionReleaseUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/extension-v1.2.0-5",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/tag/extension-v1.3.0-7",
   extensionZipUrl:
-    "https://github.com/ssssshyu53/safaa-youtube/releases/download/extension-v1.2.0-5/Safaa-Chrome-Extension.zip",
-  extensionSizeLabel: "22.3 MB",
+    "https://github.com/ssssshyu53/safaa-youtube/releases/download/extension-v1.3.0-7/Safaa-Chrome-Extension.zip",
+  extensionSizeLabel: "57.1 MB",
 } as const;
 
 export const SAFAA_METRICS = [
@@ -87,7 +87,7 @@ export const AUDIO_STRENGTH_STAGES: Record<
     label: "قوي (موصى به)",
     title: "عزل قوي ومتوازن للموسيقى والإيقاعات",
     subtitle:
-      "الخيار الافتراضي في صفاء v9.2.0: يقمع الخلفيات الموسيقية والإيقاعات مع إبقاء الكلام نقياً ومستقراً.",
+      "الخيار الافتراضي في صفاء v9.3.0: يقمع الخلفيات الموسيقية والإيقاعات مع إبقاء الكلام نقياً ومستقراً.",
     badge: "الخيار الموصى به للاستخدام اليومي",
     steps: [
       {
