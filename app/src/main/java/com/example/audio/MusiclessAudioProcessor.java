@@ -166,15 +166,17 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                 float[] vocals = target.separate(output, token, outputFrames);
                 queueMs = queuedMs;
                 inferMs = target.pipelineMs;
-                Log.i(TAG, "Window pipeline ms=" + target.pipelineMs + " processor=" + id
-                        + " generation=" + token + " window=" + number
-                        + " frames=" + frames
-                        + " outputStartFrame=" + (endFrame - outputFrames) + " outputFrames=" + outputFrames
-                        + " queueMs=" + queuedMs + " waitModelMs=" + target.modelMs + target.timings
-                        + " users=" + (context == null ? 0 : MusiclessModelHolder.get().userCount())
-                        + " thread=" + Thread.currentThread().getName()
-                        + " priority=" + android.os.Process.getThreadPriority(android.os.Process.myTid())
-                        + " main=" + (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()));
+                if (context != null) {
+                    Log.i(TAG, "Window pipeline ms=" + target.pipelineMs + " processor=" + id
+                            + " generation=" + token + " window=" + number
+                            + " frames=" + frames
+                            + " outputStartFrame=" + (endFrame - outputFrames) + " outputFrames=" + outputFrames
+                            + " queueMs=" + queuedMs + " waitModelMs=" + target.modelMs + target.timings
+                            + " users=" + MusiclessModelHolder.get().userCount()
+                            + " thread=" + Thread.currentThread().getName()
+                            + " priority=" + android.os.Process.getThreadPriority(android.os.Process.myTid())
+                            + " main=" + (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()));
+                }
                 synchronized (ready) {
                     if (generation.get() == token && !failed) {
                         ready.add(vocals);
@@ -211,8 +213,10 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             outstanding.addAndGet(-ready.size());
             ready.clear();
         }
-        Log.e(TAG, waitingForDownload ? "Waiting for voice models; output remains silent"
-                : "Couldn't remove the music; stopping playback", error);
+        if (context != null) {
+            Log.e(TAG, waitingForDownload ? "Waiting for voice models; output remains silent"
+                    : "Couldn't remove the music; stopping playback", error);
+        }
     }
 
     @Override
@@ -418,7 +422,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
             });
             Callable<float[]> process = () -> {
                 long start = System.nanoTime();
-                long cpuStart = android.os.Debug.threadCpuTimeNanos();
+                long cpuStart = context == null ? 0 : android.os.Debug.threadCpuTimeNanos();
                 if (analyzer == null) {
                     analysis.run();
                 }
@@ -452,7 +456,7 @@ public final class MusiclessAudioProcessor extends BaseAudioProcessor {
                         + " maskMs=" + maskNs / 1000000 + " synthesizeMs=" + (end - synthesizeStart) / 1000000
                         + " otherMs=" + (elapsed - analyzeWait - vocalsNs - accompanimentNs
                                 - maskNs - (end - synthesizeStart)) / 1000000
-                        + " cpuMs=" + (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000000;
+                        + " cpuMs=" + (context == null ? 0 : (android.os.Debug.threadCpuTimeNanos() - cpuStart) / 1000000);
                 return output;
             };
             if (analyzer != null) {

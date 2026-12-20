@@ -104,6 +104,10 @@ class SawnMusiclessEngineTest {
   @Test
   fun integratedSawnDashManifestCreator_generatesValidMpdForVideoAndAudioItags() {
     val videoItag = ItagItem.getItag(136).apply {
+      setCodec("avc1.4d401f")
+      setWidth(1280)
+      setHeight(720)
+      setFps(30)
       setBitrate(1_200_000)
       setInitStart(0)
       setInitEnd(739)
@@ -122,6 +126,9 @@ class SawnMusiclessEngineTest {
     assertTrue("Expected video index range", videoMpd.contains("740-1500"))
 
     val audioItag = ItagItem.getItag(140).apply {
+      setCodec("mp4a.40.2")
+      setAudioChannels(2)
+      setSampleRate(44100)
       setBitrate(128_000)
       setInitStart(0)
       setInitEnd(631)
