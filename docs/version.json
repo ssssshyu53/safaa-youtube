@@ -1,10 +1,10 @@
 {
-  "tag_name": "v8.2.1-28",
-  "version_name": "8.2.1",
-  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v8.2.1-28/Safaa.apk",
-  "apk_size": 68466463,
-  "sha256": "669d208f185b02cad859e51d6e6b8354e5002a8cdec6dd4621b156596cde16af",
-  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v8.2.1-28",
-  "published_at": "2026-12-17T12:54:04Z",
-  "notes": "Safaa v8.2.1: إصلاح توقف الصوت بعد ثوانٍ (تجاوز المخزن)، التبديل التلقائي عند خطأ البث 403، وإضافة زر إعادة المحاولة الفوري."
+  "tag_name": "v9.1.0-39",
+  "version_name": "9.1.0",
+  "apk_url": "https://github.com/ssssshyu53/safaa-youtube/releases/download/v9.1.0-39/Safaa.apk",
+  "apk_size": 61805015,
+  "sha256": "92f0afa521c51d6b2e49b49693f6e1899b89f696bccaedf897c11bd5d842ae10",
+  "release_url": "https://github.com/ssssshyu53/safaa-youtube/releases/tag/v9.1.0-39",
+  "published_at": "2026-12-20T20:20:09Z",
+  "notes": "Safaa v9.1.0: الحفاظ الكامل على واجهة صفاء الأصلية مع نسخ محركات صون حرفياً (عزل الموسيقى Musicless النقي بدون زنة، الحجب البصري بدون ML Kit مع YuNet المدمج، وبث DASH السريع ضد أخطاء 403)."
 }
