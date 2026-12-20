@@ -1,157 +1,62 @@
-# https://developer.android.com/build/shrink-code
+# ====================================================================
+# Safaa Release ProGuard / R8 Hardening Rules
+# ====================================================================
 
-## Helps debug release versions
--dontobfuscate
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod,JavascriptInterface
 
-# ONNX Runtime constructs Java tensor/value objects from JNI; its AAR only keeps telemetry.
--keep class ai.onnxruntime.** { *; }
-
-## Rules for NewPipeExtractor
--keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
-
-## Keep extractor image APIs that are accessed reflectively by ExtractorImageCompat.
-## Debug builds work without these rules, but release shrinking can remove otherwise
-## unused thumbnail/avatar fallback accessors before Coil receives an image URL.
--keep class org.schabi.newpipe.extractor.Image { *; }
--keepclassmembers class org.schabi.newpipe.extractor.InfoItem {
-    public void setThumbnailUrl(java.lang.String);
-    public java.lang.String getThumbnailUrl();
+# 1. WebView @JavascriptInterface Bridge (AndroidBridge)
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
 }
--keepclassmembers class org.schabi.newpipe.extractor.stream.StreamInfo {
-    public java.util.List getThumbnails();
-    public void setThumbnails(java.util.List);
-    public java.lang.String getThumbnailUrl();
-    public void setThumbnailUrl(java.lang.String);
-    public java.util.List getUploaderAvatars();
-    public void setUploaderAvatars(java.util.List);
-    public java.lang.String getUploaderAvatarUrl();
-    public void setUploaderAvatarUrl(java.lang.String);
-    public java.util.List getSubChannelAvatars();
-    public void setSubChannelAvatars(java.util.List);
-    public java.lang.String getSubChannelAvatarUrl();
-    public void setSubChannelAvatarUrl(java.lang.String);
-    public java.util.List getRelatedItems();
-    public void setRelatedItems(java.util.List);
-}
--keepclassmembers class org.schabi.newpipe.extractor.stream.StreamInfoItem {
-    public java.util.List getThumbnails();
-    public void setThumbnails(java.util.List);
-    public java.lang.String getThumbnailUrl();
-    public void setThumbnailUrl(java.lang.String);
-    public java.util.List getUploaderAvatars();
-    public void setUploaderAvatars(java.util.List);
-    public java.lang.String getUploaderAvatarUrl();
-    public void setUploaderAvatarUrl(java.lang.String);
-}
--keepclassmembers class org.schabi.newpipe.extractor.comments.CommentsInfoItem {
-    public java.lang.String getUploaderAvatarUrl();
-    public void setUploaderAvatarUrl(java.lang.String);
-    public java.util.Collection getPictures();
-    public void setPictures(java.util.Collection);
-}
+-keep class com.example.web.YouTubeAndroidBridge { *; }
+-keepclassmembers class com.example.web.YouTubeAndroidBridge { *; }
 
-## Rules for Rhino and Rhino Engine
--keep class org.mozilla.javascript.* { *; }
+# 2. Integrated Sawn YouTube Extractor, Protobuf, Nanojson, Rhino & Commons
+-keep class org.schabi.newpipe.** { *; }
+-keep interface org.schabi.newpipe.extractor.** { *; }
+-keep class com.github.bravenewpipe.** { *; }
+-keep class com.grack.nanojson.** { *; }
+-keep class org.apache.commons.lang3.** { *; }
+-dontwarn org.apache.commons.lang3.**
 -keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.javascript.engine.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter
--dontwarn org.mozilla.javascript.JavaToJSONConverters
--dontwarn org.mozilla.javascript.tools.**
--keep class javax.script.** { *; }
--dontwarn javax.script.**
--keep class jdk.dynalink.** { *; }
--dontwarn jdk.dynalink.**
-
-## Rules for ExoPlayer
--keep class androidx.media3.** { *; }
-
-## Rules for OkHttp. Copy pasted from https://github.com/square/okhttp
--dontwarn okhttp3.**
--dontwarn okio.**
-
-## SLF4J looks for an optional runtime binding class. The app does not ship one.
--dontwarn org.slf4j.impl.StaticLoggerBinder
-
-## Netty probes for optional desktop logging and BlockHound integrations.
--dontwarn com.aayushatharva.brotli4j.**
--dontwarn com.github.luben.zstd.**
--dontwarn com.google.protobuf.nano.**
--dontwarn com.jcraft.jzlib.**
--dontwarn com.ning.compress.**
--dontwarn com.oracle.svm.core.annotate.**
--dontwarn io.netty.internal.tcnative.**
--dontwarn lzma.sdk.**
--dontwarn net.jpountz.**
--dontwarn org.jboss.marshalling.**
--dontwarn org.apache.log4j.**
--dontwarn org.apache.logging.log4j.**
--dontwarn org.eclipse.jetty.alpn.**
--dontwarn org.eclipse.jetty.npn.**
--dontwarn org.osgi.annotation.bundle.**
--dontwarn reactor.blockhound.**
--dontwarn reactor.blockhound.integration.BlockHoundIntegration
--dontwarn sun.security.x509.**
-
-## jvm-libp2p assembles its transport, security, multiplexing, and protocol
-## pipeline dynamically and does not publish Android consumer R8 rules. It also
-## depends on Netty runtime factories, pipeline handlers, and channel types that
-## are selected reflectively. Debug builds work without this, but release R8 can
-## remove members that are only reached by Netty/libp2p at pairing time.
--keep class io.libp2p.** { *; }
--keep class com.southernstorm.noise.** { *; }
--keep class io.netty.** { *; }
-
-## See https://github.com/TeamNewPipe/NewPipe/pull/1441
--keepclassmembers class * implements java.io.Serializable {
-    static final long serialVersionUID;
-    !static !transient <fields>;
-    private void writeObject(java.io.ObjectOutputStream);
-    private void readObject(java.io.ObjectInputStream);
-}
-
-## Preserve the legacy persistent queue representation, including in minified builds.
--keepclassmembers class org.schabi.newpipe.player.playqueue.LazyQueueItems {
-    private java.lang.Object writeReplace();
-}
-
-## For some reason NotificationModeConfigFragment wasn't kept (only referenced in a preference xml)
--keep class org.schabi.newpipe.settings.notifications.** { *; }
-
-# Prevent R8 from stripping or renaming Protobuf internal fields
+-keep class org.mozilla.classfile.** { *; }
+-dontwarn org.schabi.newpipe.**
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.jsoup.**
+-keep class org.jsoup.** { *; }
+-dontwarn org.slf4j.**
 -keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
     <fields>;
 }
 
-## Keep Kotlinx Serialization classes
+# 3. Cloud Vocal API, InnerTube Fallback & Kotlinx Serialization Models
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
 }
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class org.schabi.newpipe.**$$serializer { *; }
--keepclassmembers class org.schabi.newpipe.** {
-    *** Companion;
-}
--keepclasseswithmembers class org.schabi.newpipe.** {
+-keep,includedescriptorclasses class com.example.data.** { *; }
+-keep,includedescriptorclasses class com.example.ui.navigation.** { *; }
+-keep,includedescriptorclasses class **$serializer { *; }
+-keepclassmembers class * {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# See https://github.com/TeamNewPipe/NewPipe/issues/13508
--keep class org.ocpsoft.prettytime.i18n.Resources* { *; }
+# 4. Obfuscated Secure Config & OkHttp / Media3 HLS / DASH / AndroidX WebKit
+-keep class com.example.data.SafaaSecureConfig { *; }
+-keepclassmembers class com.example.data.SafaaSecureConfig { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keep class androidx.webkit.** { *; }
 
-# External service packages link against these public APIs at runtime. Their callers
-# are absent from the app's R8 input, so retain the complete published plugin surface.
-# DesugarPluginApi materializes API-23 interface companions before R8. These rules
-# must keep those real inputs too: R8 9 no longer keeps compiler-generated $-CC
-# methods merely because the original interface is kept.
--keep class org.schabi.newpipe.extractor.** { *; }
--keep interface org.schabi.newpipe.extractor.** { *; }
--keep class com.grack.nanojson.** { *; }
--keep class org.jsoup.** { *; }
--dontwarn org.jsoup.**
--keep class org.apache.commons.lang3.** { *; }
--dontwarn org.apache.commons.lang3.**
-# The WizeStream native template also compiles against the host Kotlin standard library.
--keep class kotlin.** { *; }
--keep interface kotlin.** { *; }
+# 5. On-Device Visual Shield (Sawn Modesty) + On-Device Musicless + Downloads + Updater
+-keep class com.example.vision.** { *; }
+-keep class com.example.audio.** { *; }
+-keep class com.example.download.** { *; }
+-keep class com.example.update.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+-keep class androidx.media3.** { *; }

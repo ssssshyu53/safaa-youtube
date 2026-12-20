@@ -37,7 +37,7 @@ export function Navbar({ theme, onToggleTheme }: NavbarProps) {
               صفاء
             </span>
             <span className="font-mono-tech rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-xs font-medium text-[var(--accent)]">
-              v{SAFAA_LINKS.version}
+              v8.2.1
             </span>
           </div>
         </a>
@@ -97,7 +97,7 @@ export function Navbar({ theme, onToggleTheme }: NavbarProps) {
             className="btn-tactile hidden h-10 items-center gap-2 rounded-full bg-[var(--accent)] px-5 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:inline-flex"
           >
             <DownloadSimple size={17} weight="bold" aria-hidden="true" />
-            <span>حمّل صفاء v{SAFAA_LINKS.version}</span>
+            <span>حمّل صفاء v8.2.1</span>
           </a>
 
           <button
@@ -150,7 +150,7 @@ export function Navbar({ theme, onToggleTheme }: NavbarProps) {
               className="btn-tactile mt-1 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-[var(--accent)] px-5 font-bold whitespace-nowrap text-[var(--on-accent)]"
             >
               <DownloadSimple size={18} weight="bold" aria-hidden="true" />
-              <span>حمّل صفاء v{SAFAA_LINKS.version}</span>
+              <span>حمّل صفاء v8.2.1</span>
             </a>
           </div>
         </div>

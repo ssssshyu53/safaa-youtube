@@ -33,7 +33,7 @@ export function DownloadSection() {
           <div className="lg:col-span-7">
             <span className="font-mono-tech inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent)]">
               <AndroidLogo size={16} weight="fill" aria-hidden="true" />
-              <span>{SAFAA_LINKS.releaseTag} · أندرويد 6.0 والأحدث</span>
+              <span>{SAFAA_LINKS.releaseTag} · أندرويد 7.0 والأحدث</span>
             </span>
 
             <h2 className="mt-5 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
@@ -50,7 +50,7 @@ export function DownloadSection() {
                 className="btn-tactile inline-flex h-12 items-center gap-2.5 rounded-full bg-[var(--accent)] px-6 text-sm font-bold whitespace-nowrap text-[var(--on-accent)] sm:px-7 sm:text-base"
               >
                 <DownloadSimple size={20} weight="bold" aria-hidden="true" />
-                <span>حمّل Safaa.apk (v{SAFAA_LINKS.version})</span>
+                <span>حمّل Safaa.apk (v8.2.1)</span>
               </a>
 
               <a
@@ -67,7 +67,7 @@ export function DownloadSection() {
             <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
-                <span>Safaa.apk · {SAFAA_LINKS.apkSizeLabel}</span>
+                <span>Safaa.apk · 65.3 MB</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle size={15} weight="fill" className="text-[var(--accent)]" />
@@ -77,7 +77,7 @@ export function DownloadSection() {
                 href={SAFAA_LINKS.debugApkUrl}
                 className="font-mono-tech underline decoration-[var(--border)] underline-offset-4 hover:text-[var(--text-primary)]"
               >
-                Safaa_arm64-v8a.apk ({SAFAA_LINKS.arm64SizeLabel})
+                Safaa-debug.apk (118.5 MB)
               </a>
             </div>
           </div>

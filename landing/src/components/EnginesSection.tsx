@@ -11,7 +11,6 @@ import {
   AUDIO_STAGES,
   COVER_STYLES,
   MODESTY_PIPELINE_STEPS,
-  SAFAA_LINKS,
   type AudioModeId,
   type CoverStyleId,
 } from "../data/safaaData";
@@ -29,7 +28,7 @@ export function EnginesSection() {
     <section id="engines" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8 lg:py-24">
       <div className="mb-14 max-w-2xl">
         <p className="font-mono-tech text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
-          SAFAA V{SAFAA_LINKS.version} PROTECTION ENGINE
+          SAFAA V8.2.1 PROTECTION ENGINE
         </p>
         <h2 className="mt-3 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
           محرّكان مستقلان يعملان في الخلفية قبل أن يصل الصوت والصورة إليك

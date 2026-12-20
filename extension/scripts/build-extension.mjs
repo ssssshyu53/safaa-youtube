@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(extRoot, "..");
 const distDir = path.join(extRoot, "dist");
 const publicDir = path.join(extRoot, "public");
 

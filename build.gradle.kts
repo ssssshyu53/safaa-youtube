@@ -1,21 +1,10 @@
-/*
- * SPDX-FileCopyrightText: 2025 NewPipe e.V. <https://newpipe-ev.de>
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
-
-buildscript {
-    dependencies {
-        // https://developer.android.com/build/releases/agp-9-0-0-release-notes#runtime-dependency-on-kotlin-gradle-plugin-upgrade
-        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:${libs.versions.kotlin.get()}")
-    }
-}
-
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
 plugins {
-    alias(libs.plugins.android.application) apply false
-    alias(libs.plugins.android.legacy.kapt) apply false
-    alias(libs.plugins.google.ksp) apply false
-    alias(libs.plugins.jetbrains.kotlin.parcelize) apply false
-    alias(libs.plugins.jetbrains.kotlinx.serialization) apply false
-    alias(libs.plugins.squareup.wire) apply false
+  alias(libs.plugins.android.application) apply false
+  alias(libs.plugins.kotlin.compose) apply false
+  alias(libs.plugins.kotlin.serialization) apply false
+  alias(libs.plugins.google.devtools.ksp) apply false
+  alias(libs.plugins.secrets) apply false
+  alias(libs.plugins.google.services) apply false
+  alias(libs.plugins.squareup.wire) apply false
 }
-
